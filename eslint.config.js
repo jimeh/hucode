@@ -2198,7 +2198,8 @@ export default [
 						'vs/workbench/api/~',
 						'vs/workbench/services/*/~',
 						'vs/workbench/contrib/*/~',
-						'vs/sessions/sessions.common.main.js'
+						'vs/sessions/sessions.common.main.js',
+						'vs/hucode/electron-browser/omniWindowService.js'
 					]
 				},
 				{
@@ -3133,6 +3134,22 @@ export default [
 				},
 			],
 		}
+	},
+	// Hucode tests that predate `local/code-no-timeout-polling-loop`. They poll
+	// a bounded number of event-loop turns where no completion signal exists.
+	// Remove a file once it awaits a signal instead.
+	{
+		files: [
+			'src/vs/hucode/test/browser/projectSwitcher/createProjectWorktreeRouting.test.ts',
+			'src/vs/hucode/test/browser/webShellService.test.ts',
+			'src/vs/hucode/test/electron-main/desktopWorkbenchOwnership.test.ts',
+			'src/vs/hucode/test/electron-main/hostedWorkspacesController.test.ts',
+			'src/vs/platform/projectManager/test/electron-main/projectManagerMainService.test.ts',
+			'src/vs/server/test/node/hucodeWebProjectManagerServer.test.ts',
+		],
+		rules: {
+			'local/code-no-timeout-polling-loop': 'off',
+		},
 	},
 	// hucode-setup-ui renderer.
 	//
