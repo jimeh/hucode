@@ -24,6 +24,7 @@ import { asJson, IRequestService } from '../../request/common/request.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AvailableForDownload, ENABLE_EARLY_STAGING_SETTING, IQuitAndInstallOptions, IUpdate, State, StateType, UpdateType } from '../common/update.js';
+import { mergeHucodeUpdateMetadata } from '../common/hucodeUpdateVersion.js';
 import { IMeteredConnectionService } from '../../meteredConnection/common/meteredConnection.js';
 import { AbstractUpdateService, createUpdateURL, getUpdateRequestHeaders, IUpdateURLOptions, UpdateErrorCategory, UpdateErrorClassification, UpdateErrorEvent } from './abstractUpdateService.js';
 
@@ -539,6 +540,8 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 	private nextQuitUnattended = false;
 	private pendingRestart: { readonly restartId: string; readonly expectedCommit: string; readonly earlyStaging: boolean; readonly unattended: boolean } | undefined;
 	private writtenBreadcrumb: IPendingRestartBreadcrumb | undefined;
+	private updateFeedUrl: string | undefined;
+	private updateMetadata: IUpdate | undefined;
 
 	@memoize protected get host(): IDarwinUpdateHost { return createElectronHost(); }
 
@@ -918,6 +921,8 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 				this.setState(State.Idle(UpdateType.Archive));
 				return;
 			}
+			this.updateFeedUrl = url;
+			this.updateMetadata = undefined;
 			this.logService.info('update#doCheckForUpdates - checking for update without auto-download because connection is metered');
 			this.checkForUpdateNoDownload(url);
 			return;
@@ -929,6 +934,8 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 			this.setState(State.Idle(UpdateType.Archive));
 			return;
 		}
+		this.updateFeedUrl = url;
+		this.updateMetadata = undefined;
 
 		this.logService.trace('update#doCheckForUpdates - using Electron autoUpdater', { url, explicit, background });
 		this.host.checkForUpdates();
@@ -940,21 +947,15 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 	 * @param canInstall When false, signals that the update cannot be installed from this app.
 	 */
 	private async checkForUpdateNoDownload(url: string, canInstall?: boolean): Promise<void> {
-		const headers = getUpdateRequestHeaders(this.productService.version);
-		this.logService.trace('update#checkForUpdateNoDownload - checking update server', { url, headers });
-
 		try {
-			const context = await this.requestService.request({ url, headers, callSite: 'updateService.darwin.checkForUpdates' }, CancellationToken.None);
-			const statusCode = context.res.statusCode;
-			this.logService.trace('update#checkForUpdateNoDownload - response', { statusCode });
-
-			const update = await asJson<IUpdate>(context);
-			if (!update || !update.url || !update.version || !update.productVersion) {
+			const update = await this.requestUpdateMetadata(url, 'updateService.darwin.checkForUpdates');
+			if (!update) {
 				this.logService.trace('update#checkForUpdateNoDownload - no update available');
 				const notAvailable = this.state.type === StateType.CheckingForUpdates && this.state.explicit;
 				this.setState(State.Idle(UpdateType.Archive, undefined, notAvailable || undefined));
 			} else {
 				this.logService.trace('update#checkForUpdateNoDownload - update available', { version: update.version, productVersion: update.productVersion });
+				this.updateMetadata = update;
 				this.setState(State.AvailableForDownload(update, canInstall));
 			}
 		} catch (err) {
@@ -982,10 +983,16 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 			earlyStaging: this.activeDownload.earlyStaging,
 			isOverwrite: this.activeDownload.isOverwrite,
 		});
-		this.setState(State.Downloading(this.state.type === StateType.Overwriting ? this.state.update : undefined, this.state.explicit, this._overwrite));
+		const update = this.state.type === StateType.Overwriting ? this.state.update : this.updateMetadata;
+		this.setState(State.Downloading(update, this.state.explicit, this._overwrite));
 	}
 
-	private onUpdateDownloaded(update: IUpdate): void {
+	private async onUpdateDownloaded(update: IUpdate): Promise<void> {
+		if (this.state.type !== StateType.Downloading) {
+			return;
+		}
+
+		update = await this.resolveDownloadedUpdateMetadata(update, this.state.update);
 		if (this.state.type !== StateType.Downloading) {
 			return;
 		}
@@ -1025,8 +1032,42 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 			this.setState(State.Idle(UpdateType.Archive));
 			return;
 		}
+		this.updateFeedUrl = url;
+		this.updateMetadata = state.update;
 		this.setState(State.CheckingForUpdates(true));
 		this.host.checkForUpdates();
+	}
+
+	private async requestUpdateMetadata(url: string, callSite: string): Promise<IUpdate | undefined> {
+		const headers = getUpdateRequestHeaders(this.productService.version);
+		this.logService.trace('update#requestUpdateMetadata - checking update server', { url, headers });
+
+		const context = await this.requestService.request({ url, headers, callSite }, CancellationToken.None);
+		const statusCode = context.res.statusCode;
+		this.logService.trace('update#requestUpdateMetadata - response', { statusCode });
+
+		const update = await asJson<IUpdate>(context);
+		return update?.url && update.version && update.productVersion ? update : undefined;
+	}
+
+	private async resolveDownloadedUpdateMetadata(update: IUpdate, stateUpdate: IUpdate | undefined): Promise<IUpdate> {
+		let metadata = stateUpdate?.version === update.version ? stateUpdate : undefined;
+		metadata ??= this.updateMetadata?.version === update.version ? this.updateMetadata : undefined;
+
+		if (!metadata && this.updateFeedUrl) {
+			try {
+				metadata = await this.requestUpdateMetadata(this.updateFeedUrl, 'updateService.darwin.mergeUpdateMetadata');
+			} catch (err) {
+				this.logService.warn('update#mergeUpdateMetadata - failed to fetch update metadata');
+				this.logService.warn(err);
+			}
+		}
+
+		if (metadata?.version !== update.version) {
+			return update;
+		}
+
+		return mergeHucodeUpdateMetadata(update, metadata);
 	}
 
 	protected override doQuitAndInstall(options?: IQuitAndInstallOptions): void {
