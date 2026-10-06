@@ -32,6 +32,7 @@ import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
+import { BrowserViewNativeHost } from './browserViewNativeHost.js';
 
 enum NewPageLocation {
 	Foreground = 'foreground',
@@ -70,15 +71,13 @@ export class BrowserView extends Disposable {
 
 	private _ownerWindow: ICodeWindow;
 	private _owner: IBrowserViewOwner;
-	private _currentWindow: ICodeWindow | IAuxiliaryWindow | undefined;
+	private readonly _nativeHost: BrowserViewNativeHost;
 	/** Its page's focus, while its window has focus: see {@link BrowserViewReportedFocus}. */
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _isDisposed = false;
 	private _audiences: readonly IBrowserViewAudience[] = [];
 
-	private _wantsVisibility = false;
-	private _hasBeenLaidOut = false;
 	private readonly _captureGate = this._register(new BrowserViewCaptureGate());
 
 	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
@@ -200,6 +199,13 @@ export class BrowserView extends Disposable {
 		if (!this._ownerWindow) {
 			throw new Error(`Window with ID ${host.windowId} not found`);
 		}
+		this._view.setVisible(false);
+		this._nativeHost = new BrowserViewNativeHost(
+			this._view,
+			this._ownerWindow,
+			this.logService,
+			() => this._trackHostWindowFocus()
+		);
 		this._register(this._ownerWindow.onDidClose(() => this.dispose()));
 		this._register(this._ownerWindow.onWillLoad((e) => {
 			if (e.reason === LoadReason.LOAD) {
@@ -208,9 +214,6 @@ export class BrowserView extends Disposable {
 				this.setVisible(false); // Hide when reloading.
 			}
 		}));
-
-		this._view.setVisible(false);
-		this._ownerWindow.win?.contentView.addChildView(this._view);
 
 		this._view.webContents.setWindowOpenHandler((details) => {
 			const { action, consumeUserGesture } = getBrowserViewPopupAction(this.presentation, details.url, this.hasRecentUserGesture(), this.session.network !== undefined, !this._ownerWindow.config?.isSessionsWindow);
@@ -832,38 +835,23 @@ export class BrowserView extends Disposable {
 	/**
 	 * Update the layout bounds of this view
 	 */
-	layout(bounds: IBrowserViewBounds): void {
-		this._captureGate.applyChange(() => this._layout(bounds));
+	layout(bounds: IBrowserViewBounds, hostVisible: boolean = true): void {
+		// A layout that hides the view with its host can't wait for a full-page screenshot either.
+		this._captureGate.applyChange(() => this._layout(bounds, hostVisible), hostVisible);
 	}
 
-	private _layout(bounds: IBrowserViewBounds): void {
-		if (this._currentWindow?.win?.id !== bounds.windowId) {
-			const newWindow = this._windowById(bounds.windowId);
-			if (newWindow) {
-				this._currentWindow?.win?.contentView.removeChildView(this._view);
-				this._currentWindow = newWindow;
-				newWindow.win?.contentView.addChildView(this._view);
-				this._trackHostWindowFocus();
-			}
-		}
-
+	private _layout(bounds: IBrowserViewBounds, hostVisible: boolean): void {
 		this._view.setBorderRadius(Math.round(bounds.cornerRadius * bounds.zoomFactor));
 
 		if (bounds.emulation) {
 			this.emulator.applyScreenEmulation(bounds.width, bounds.height, bounds.emulation.scale, bounds.zoomFactor);
 		}
 
-		this._view.setBounds({
-			x: Math.round(bounds.x * bounds.zoomFactor),
-			y: Math.round(bounds.y * bounds.zoomFactor),
-			width: Math.round(bounds.width * bounds.zoomFactor),
-			height: Math.round(bounds.height * bounds.zoomFactor)
-		});
-
-		this._hasBeenLaidOut = true;
-		if (this._wantsVisibility && !this._view.getVisible()) {
-			this._view.setVisible(true);
-		}
+		this._nativeHost.layout(
+			bounds,
+			hostVisible,
+			windowId => this._windowById(windowId)
+		);
 	}
 
 	setBrowserZoomIndex(zoomIndex: number): void {
@@ -872,9 +860,9 @@ export class BrowserView extends Disposable {
 		this._view.webContents.setZoomFactor(browserZoomFactor);
 	}
 
-	/** Whether the view was last asked to be shown with {@link setVisible}. */
+	/** Whether the view was last asked to be shown with {@link setVisible} and its host is visible. */
 	isVisible(): boolean {
-		return this._wantsVisibility;
+		return this._nativeHost.isVisible();
 	}
 
 	/**
@@ -886,21 +874,34 @@ export class BrowserView extends Disposable {
 	}
 
 	private _setVisible(visible: boolean): void {
-		if (this._wantsVisibility === visible) {
-			return;
-		}
-
-		// If the view is focused, pass focus back to the window when hiding
-		if (!visible && this._view.webContents.isFocused()) {
-			this._currentWindow?.win?.webContents.focus();
-		}
-
-		if (this._hasBeenLaidOut || !visible) {
-			this._view.setVisible(visible);
-		}
-
-		this._wantsVisibility = visible;
+		this._nativeHost.setVisible(visible);
 		this._onDidChangeVisibility.fire({ visible });
+	}
+
+	setHostedWebContentsVisible(
+		hostedWebContentsId: number,
+		visible: boolean
+	): void {
+		this._captureGate.applyChange(() => this._nativeHost.setHostedWebContentsVisible(
+			hostedWebContentsId,
+			visible,
+			windowId => this._windowById(windowId)
+		), visible);
+	}
+
+	bringToFrontForHostedWebContents(hostedWebContentsId: number): void {
+		this._captureGate.applyChange(() => this._nativeHost.bringToFrontForHostedWebContents(
+			hostedWebContentsId,
+			windowId => this._windowById(windowId)
+		));
+	}
+
+	/**
+	 * Returns whether this view belongs to the given hosted Omni workbench.
+	 */
+	belongsToHostedWebContents(hostedWebContentsId: number): boolean {
+		return this.host.hostedWebContentsId === hostedWebContentsId
+			|| this._nativeHost.belongsToHostedWebContents(hostedWebContentsId);
 	}
 
 	/**
@@ -1182,7 +1183,7 @@ export class BrowserView extends Disposable {
 	 */
 	async focus(force?: boolean): Promise<void> {
 		// By default, only focus the view if its window is already focused.
-		if (!force && !this._currentWindow?.win?.isFocused()) {
+		if (!force && !this._nativeHost.isWindowFocused()) {
 			return;
 		}
 		this._view.webContents.focus();
@@ -1266,11 +1267,18 @@ export class BrowserView extends Disposable {
 	}
 
 	/**
+	 * Get this view's bounds relative to the top-level window content view.
+	 */
+	getWindowRelativeBounds(): Electron.Rectangle {
+		return this._nativeHost.getWindowRelativeBounds();
+	}
+
+	/**
 	 * Get the hosting Electron window for this view, if any.
 	 * This can be an auxiliary window, depending on where the view is currently hosted.
 	 */
 	getElectronWindow(): Electron.BrowserWindow | undefined {
-		return this._currentWindow?.win ?? undefined;
+		return this._nativeHost.getElectronWindow();
 	}
 
 	/**
@@ -1279,7 +1287,9 @@ export class BrowserView extends Disposable {
 	 * to. Returns `undefined` if no host window can be resolved (e.g. during teardown).
 	 */
 	private get _hostWindow(): Electron.BrowserWindow | undefined {
-		return this._currentWindow?.win ?? this._ownerWindow.win ?? undefined;
+		return this._nativeHost.getElectronWindow()
+			?? this._ownerWindow.win
+			?? undefined;
 	}
 
 	override dispose(): void {
@@ -1292,11 +1302,8 @@ export class BrowserView extends Disposable {
 		// Dispose debugger. This detaches debug sessions first.
 		this.debugger.dispose();
 
-		// Remove from parent window (guard against already-destroyed window)
-		const currentWin = this._currentWindow?.win;
-		if (currentWin && !currentWin.isDestroyed()) {
-			currentWin.contentView.removeChildView(this._view);
-		}
+		// Remove from parent view (guard against already-destroyed window)
+		this._nativeHost.removeFromParent();
 
 		// Fire close event BEFORE disposing emitters. This signals the view has been destroyed.
 		this._onDidClose.fire();
