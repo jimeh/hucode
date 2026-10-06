@@ -10,6 +10,10 @@ import ansiColors from 'ansi-colors';
 import crypto from 'crypto';
 import through2 from 'through2';
 import { Readable, Stream, type Duplex } from 'stream';
+import {
+	getGithubApiHeaders,
+	resolveGithubReleaseAssetLocation,
+} from './hucodeGithubFetch.ts';
 
 export interface IFetchOptions {
 	base?: string;
@@ -137,13 +141,7 @@ async function readBody(response: Response, controller: AbortController, idleTim
 	return Buffer.concat(chunks);
 }
 
-const ghApiHeaders: Record<string, string> = {
-	Accept: 'application/vnd.github.v3+json',
-	'User-Agent': 'VSCode Build',
-};
-if (process.env.GITHUB_TOKEN) {
-	ghApiHeaders.Authorization = 'Basic ' + Buffer.from(process.env.GITHUB_TOKEN).toString('base64');
-}
+const ghApiHeaders = getGithubApiHeaders();
 const ghDownloadHeaders = {
 	...ghApiHeaders,
 	Accept: 'application/octet-stream',
@@ -171,7 +169,16 @@ export function fetchGithub(repo: string, options: IGitHubAssetOptions): Stream 
 		throw new Error(`Missing or invalid SHA-256 for GitHub release asset ${repo}@${options.version}`);
 	}
 	const cleanRepo = repo.replace(/^\/|\/$/g, '');
-	return fetchUrls(`/repos/${cleanRepo}/releases/tags/v${options.version}`, {
+	const location = resolveGithubReleaseAssetLocation(cleanRepo, options);
+	if (location.kind === 'direct') {
+		return fetchUrls('', {
+			base: location.url,
+			verbose: options.verbose,
+			checksumSha256: options.checksumSha256,
+		});
+	}
+
+	return fetchUrls(location.path, {
 		base: 'https://api.github.com',
 		verbose: options.verbose,
 		nodeFetchOptions: { headers: ghApiHeaders }

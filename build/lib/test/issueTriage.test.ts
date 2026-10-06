@@ -11,6 +11,9 @@ import { suite, test } from 'node:test';
 import { load } from 'js-yaml';
 import { advisoryAreaLabels, assignOwner, checkIssue, checkTeamMember, checkTeamMembers, getSkipReason, publishTranslation, run, suggestArea, type IIssue } from '../../../.github/actions/issue-triage/issueTriage.ts';
 
+// Hucode: upstream's issue triage workflow is carried unchanged but disabled.
+const workflowDirectory = '.github/workflows.disabled';
+
 type Parameters = Readonly<Record<string, string | number | readonly string[]>>;
 
 /** Returns the response data, or the HTTP status of an error. */
@@ -83,7 +86,7 @@ function handlePermission(call: string): object | number | undefined {
 suite('Issue Triage', () => {
 
 	test('keeps activation limited to contents read for this non-reusable workflow', () => {
-		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
+		const workflow = load(readFileSync(new URL(`../../../${workflowDirectory}/issue-triage.lock.yml`, import.meta.url), 'utf8')) as {
 			on: Record<string, object>;
 			env?: Record<string, string>;
 			jobs: Record<string, { permissions: Record<string, string>; env?: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;
@@ -106,7 +109,7 @@ suite('Issue Triage', () => {
 	});
 
 	test('keeps the conclusion job unprivileged while issue reporting is disabled', () => {
-		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
+		const workflow = load(readFileSync(new URL(`../../../${workflowDirectory}/issue-triage.lock.yml`, import.meta.url), 'utf8')) as {
 			jobs: Record<string, { permissions: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;
 		};
 		const conclusion = workflow.jobs.conclusion;
