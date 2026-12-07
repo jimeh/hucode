@@ -28,7 +28,11 @@ import {
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
 
-const timeoutMs = 180_000;
+// Leaves room for one hosted load watchdog recovery on top of a healthy run.
+const timeoutMs = 300_000;
+// The shell replaces a hosted iframe that has not connected after 30 seconds,
+// up to twice, so a state phase must outlast two deadlines plus a healthy load.
+const workbenchStatePhaseTimeoutMs = 100_000;
 const pollIntervalMs = 100;
 const maximumLogLength = 64 * 1024;
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
@@ -315,16 +319,18 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			commandTimeout(deadline),
 			{ surfaceMayClose: true }
 		);
+		await waitForWebWorkbenchState(page, deadline, [
+			{ label: 'Alpha', state: 'active', active: true },
+			{ label: 'Bravo', state: 'loaded', active: false },
+		]);
+		// Resolve the frame only once Alpha is ready: a load watchdog
+		// replacement can discard the first frame created by the reload.
 		const afterReload = await waitForHostedFrame(
 			page,
 			alphaPath,
 			deadline,
 			beforeReload
 		);
-		await waitForWebWorkbenchState(page, deadline, [
-			{ label: 'Alpha', state: 'active', active: true },
-			{ label: 'Bravo', state: 'loaded', active: false },
-		]);
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			afterReload,
@@ -720,7 +726,10 @@ async function waitForWebWorkbenchState(
 	expected: readonly IWebWorkbenchExpectation[]
 ): Promise<void> {
 	let lastObserved = '<not observed>';
-	const phaseDeadline = Math.min(deadline, Date.now() + 30_000);
+	const phaseDeadline = Math.min(
+		deadline,
+		Date.now() + workbenchStatePhaseTimeoutMs
+	);
 	while (Date.now() < phaseDeadline) {
 		try {
 			const rows = await readOmniWorkbenchSmokeRows(

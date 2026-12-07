@@ -7149,6 +7149,599 @@ suite('WebHucodeShellService', () => {
 			const state = await service.getWindowState(browser.windowId);
 			assert.deepStrictEqual(state.instances, []);
 		});
+
+	suite('hosted load watchdog', () => {
+		const loadDeadlineMs = 30000;
+
+		interface IReloadMarkers {
+			readonly pendingReloadConnectionGeneration?: number;
+			readonly pendingReloadIframe?: HTMLIFrameElement;
+			readonly pendingReloadIframeReplaced?: boolean;
+		}
+
+		function getReloadMarkers(
+			service: WebHucodeShellController,
+			instanceId: string
+		): IReloadMarkers {
+			const internals = service as unknown as {
+				readonly instancesById: Map<string, IReloadMarkers>;
+			};
+			const instance = internals.instancesById.get(instanceId);
+			assert.ok(instance);
+			return { ...instance };
+		}
+
+		/** Snapshots the reload markers, comparing the iframe by identity. */
+		function describeReloadMarkers(
+			markers: IReloadMarkers,
+			expectedIframe: HTMLIFrameElement | undefined
+		) {
+			return {
+				connectionGeneration: markers.pendingReloadConnectionGeneration,
+				iframeIsExpected: markers.pendingReloadIframe === expectedIframe,
+				replaced: markers.pendingReloadIframeReplaced,
+			};
+		}
+
+		async function openStalledWorkspace(
+			browser: ManualTimeoutBrowserAdapter,
+			persistence?: IWebHucodeShellPersistenceAdapter
+		) {
+			const harness = createService(browser, persistence);
+			const opened = await harness.service.openWorkspace(
+				browser.windowId,
+				'/tmp/stalled-load',
+				'project'
+			);
+			const instanceId = opened.activeInstanceId;
+			assert.ok(instanceId);
+			return { ...harness, instanceId };
+		}
+
+		test('replaces a stalled iframe with the same instance and document',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, logService, instanceId } =
+					await openStalledWorkspace(browser);
+				const stalled = getIframe(surface, instanceId);
+				const armedBeforeExpiry = browser.timeoutCount(loadDeadlineMs);
+
+				browser.expireTimeouts(loadDeadlineMs);
+
+				const replacement = getIframe(surface, instanceId);
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					armedBeforeExpiry,
+					replaced: replacement !== stalled,
+					stalledConnected: stalled.isConnected,
+					src: replacement.src,
+					instances: state.instances.map(instance => ({
+						instanceId: instance.instanceId,
+						state: instance.state,
+					})),
+					armedAfterReplacement: browser.timeoutCount(loadDeadlineMs),
+					warnings: logService.warnings,
+				}, {
+					armedBeforeExpiry: 1,
+					replaced: true,
+					stalledConnected: false,
+					src: stalled.src,
+					instances: [{ instanceId, state: 'loading' }],
+					armedAfterReplacement: 1,
+					warnings: [
+						'[hucode] Hosted workbench for /tmp/stalled-load did not ' +
+						'connect within 30000 ms; replacing its iframe ' +
+						'(attempt 1 of 2).',
+					],
+				});
+			});
+
+		test('connects a replacement iframe that sends Ready', async () => {
+			const browser = new ManualTimeoutBrowserAdapter();
+			const { service, surface, instanceId } =
+				await openStalledWorkspace(browser);
+			browser.expireTimeouts(loadDeadlineMs);
+
+			connectChild(browser, surface, instanceId);
+			await waitForInstanceState(
+				service,
+				browser.windowId,
+				instanceId,
+				'active'
+			);
+
+			assert.strictEqual(browser.timeoutCount(loadDeadlineMs), 0);
+		});
+
+		test('marks a workbench crashed after two stalled replacements',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const persistence = new FakePersistence();
+				const { service, surface, logService } = createService(
+					browser,
+					persistence
+				);
+				const opened = await service.retainAndOpenWorkbench(
+					browser.windowId,
+					URI.file('/tmp/stalled-retained').toJSON()
+				);
+				const instanceId = opened.activeInstanceId;
+				assert.ok(instanceId);
+				const emitted: string[] = [];
+				disposables.add(service.onDidChangeWindowState(change => {
+					emitted.push(change.state.instances[0]?.state ?? 'none');
+				}));
+
+				browser.expireTimeouts(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				const lastReplacement = getIframe(surface, instanceId);
+				browser.expireTimeouts(loadDeadlineMs);
+
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					instances: state.instances.map(instance => ({
+						instanceId: instance.instanceId,
+						state: instance.state,
+					})),
+					lastReplacementConnected: lastReplacement.isConnected,
+					surfaceIframes: surface.querySelectorAll('iframe').length,
+					emitted,
+					desiredState: state.retainedWorkbenches?.[0].desiredState,
+					persistedDesiredState:
+						persistence.state?.retainedWorkbenches[0].desiredState,
+					armed: browser.timeoutCount(loadDeadlineMs),
+					warnings: logService.warnings.length,
+				}, {
+					instances: [{ instanceId, state: 'crashed' }],
+					lastReplacementConnected: false,
+					surfaceIframes: 0,
+					emitted: ['crashed'],
+					desiredState: 'unloaded',
+					persistedDesiredState: 'unloaded',
+					armed: 0,
+					warnings: 3,
+				});
+			});
+
+		test('reopens a load-crashed workbench with a fresh retry budget',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				for (let attempt = 0; attempt < 3; attempt++) {
+					browser.expireTimeouts(loadDeadlineMs);
+				}
+
+				const reopened = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/stalled-load',
+					'project'
+				);
+				const reopenedId = reopened.activeInstanceId;
+				assert.ok(reopenedId);
+				const armedAfterReopen = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					freshInstance: reopenedId !== instanceId,
+					armedAfterReopen,
+					instances: state.instances.map(instance => ({
+						instanceId: instance.instanceId,
+						state: instance.state,
+					})),
+					iframeConnected: isIframeConnected(surface, reopenedId),
+				}, {
+					freshInstance: true,
+					armedAfterReopen: 1,
+					instances: [{ instanceId: reopenedId, state: 'loading' }],
+					iframeConnected: true,
+				});
+			});
+
+		test('disarms the deadline once Ready is accepted', async () => {
+			const browser = new ManualTimeoutBrowserAdapter();
+			const { service, surface, instanceId } =
+				await openStalledWorkspace(browser);
+			const iframe = getIframe(surface, instanceId);
+
+			connectChild(browser, surface, instanceId);
+			const armedAfterReady = browser.timeoutCount(loadDeadlineMs);
+			browser.expireTimeouts(loadDeadlineMs);
+			await waitForInstanceState(
+				service,
+				browser.windowId,
+				instanceId,
+				'active'
+			);
+
+			assert.deepStrictEqual({
+				armedAfterReady,
+				sameIframe: getIframe(surface, instanceId) === iframe,
+			}, {
+				armedAfterReady: 0,
+				sameIframe: true,
+			});
+		});
+
+		test('does not replace a closed loading workbench', async () => {
+			const browser = new ManualTimeoutBrowserAdapter();
+			const { service, surface, instanceId } =
+				await openStalledWorkspace(browser);
+
+			const closed = await service.closeWorkspace(
+				browser.windowId,
+				instanceId
+			);
+			const armedAfterClose = browser.timeoutCount(loadDeadlineMs);
+			browser.expireTimeouts(loadDeadlineMs);
+
+			assert.deepStrictEqual({
+				instances: closed.instances.length,
+				armedAfterClose,
+				surfaceIframes: surface.querySelectorAll('iframe').length,
+			}, {
+				instances: 0,
+				armedAfterClose: 0,
+				surfaceIframes: 0,
+			});
+		});
+
+		test('does not replace a reloading workbench with a pending unload',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				const child = connectChild(browser, surface, instanceId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					instanceId,
+					'active'
+				);
+				const prepareStarted = new DeferredPromise<void>();
+				child.workbench.onPrepareUnload = () => {
+					void prepareStarted.complete();
+				};
+				child.workbench.prepareUnloadResult = new Promise<boolean>(
+					() => { }
+				);
+				child.workbench.runCommandResult = new Promise<boolean>(
+					() => { }
+				);
+				const closing = service.closeWorkspace(
+					browser.windowId,
+					instanceId
+				);
+				await prepareStarted.p;
+
+				await service.reloadWorkspace(browser.windowId);
+				browser.expireTimeouts(500);
+				const reloadReplacement = getIframe(surface, instanceId);
+				const armedAfterReload = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				const iframeAfterExpiry = getIframe(surface, instanceId);
+
+				// Preparation fails closed on timeout and keeps the workbench.
+				browser.expireTimeouts(5000);
+				await closing;
+				assert.deepStrictEqual({
+					armedAfterReload,
+					replacedByWatchdog: iframeAfterExpiry !== reloadReplacement,
+				}, {
+					armedAfterReload: 1,
+					replacedByWatchdog: false,
+				});
+			});
+
+		test('restarts the deadline and retry budget for an explicit reload',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				browser.expireTimeouts(loadDeadlineMs);
+				const claimed = getIframe(surface, instanceId);
+
+				await service.reloadWorkspace(browser.windowId);
+				const armedAfterClaim = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				const claimedKept = getIframe(surface, instanceId) === claimed;
+				browser.expireTimeouts(500);
+				const reloadReplacement = getIframe(surface, instanceId);
+				const armedAfterSwap = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+				const afterTwoReplacements = await service.getWindowState(
+					browser.windowId
+				);
+				browser.expireTimeouts(loadDeadlineMs);
+				const afterBudget = await service.getWindowState(
+					browser.windowId
+				);
+
+				assert.deepStrictEqual({
+					armedAfterClaim,
+					claimedKept,
+					reloadSwapped: reloadReplacement !== claimed,
+					armedAfterSwap,
+					afterTwoReplacements: afterTwoReplacements.instances[0].state,
+					afterBudget: afterBudget.instances[0].state,
+				}, {
+					armedAfterClaim: 0,
+					claimedKept: true,
+					reloadSwapped: true,
+					armedAfterSwap: 1,
+					afterTwoReplacements: 'loading',
+					afterBudget: 'crashed',
+				});
+			});
+
+		test('keeps reload markers when a stalled reload replacement is replaced',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				const child = connectChild(browser, surface, instanceId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					instanceId,
+					'active'
+				);
+				child.workbench.runCommandResult = new Promise<boolean>(
+					() => { }
+				);
+				await service.reloadWorkspace(browser.windowId);
+				browser.expireTimeouts(500);
+				const stalledReload = getIframe(surface, instanceId);
+				const stalledWindow = stalledReload.contentWindow;
+				const reloadGeneration = getReloadMarkers(service, instanceId)
+					.pendingReloadConnectionGeneration;
+
+				browser.expireTimeouts(loadDeadlineMs);
+				const replacement = getIframe(surface, instanceId);
+				const markersAfterReplacement = describeReloadMarkers(
+					getReloadMarkers(service, instanceId),
+					replacement
+				);
+				const portMessages = browser.portMessages.length;
+				postMessage(browser, surface, instanceId, {
+					type: HucodeOmniWebChildMessageType.Ready,
+					connectionBootstrap: { id: 'stalled-reload', attempt: 1 },
+					buildIdentity,
+					protocolVersion: HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION,
+					hostedShellProtocolVersion: HUCODE_HOSTED_SHELL_PROTOCOL_VERSION,
+					hostedShellCapabilities: HUCODE_HOSTED_SHELL_CAPABILITIES,
+				}, stalledWindow);
+				const staleReadyPorts = browser.portMessages.length - portMessages;
+				connectChild(browser, surface, instanceId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					instanceId,
+					'active'
+				);
+
+				assert.deepStrictEqual({
+					replaced: replacement !== stalledReload,
+					markersAfterReplacement,
+					staleReadyPorts,
+					markersAfterReady: describeReloadMarkers(
+						getReloadMarkers(service, instanceId),
+						undefined
+					),
+					armed: browser.timeoutCount(loadDeadlineMs),
+				}, {
+					replaced: true,
+					markersAfterReplacement: {
+						connectionGeneration: reloadGeneration,
+						iframeIsExpected: true,
+						replaced: true,
+					},
+					staleReadyPorts: 0,
+					markersAfterReady: {
+						connectionGeneration: undefined,
+						iframeIsExpected: true,
+						replaced: undefined,
+					},
+					armed: 0,
+				});
+			});
+
+		test('arms a detached iframe only once the host surface attaches it',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const surfaces = disposables.add(
+					new Emitter<HTMLElement | undefined>()
+				);
+				const surface = document.createElement('div');
+				disposables.add(toDisposable(() => surface.remove()));
+				const service = disposables.add(new WebHucodeShellController(
+					{
+						workbenchRoute: '/workbench',
+						hostedWorkbenchRoute: '/omni/workbench',
+						serverPathCaseSensitive: true,
+					},
+					{ async executeCommand<T>() { return undefined as T; } },
+					{
+						onDidChangeSurface: surfaces.event,
+						getSurface: () => surface.isConnected ? surface : undefined,
+					},
+					browser
+				));
+				const opened = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/late-surface',
+					'project'
+				);
+				const instanceId = opened.activeInstanceId;
+				assert.ok(instanceId);
+				const armedWhileDetached = browser.timeoutCount(loadDeadlineMs);
+
+				document.body.append(surface);
+				surfaces.fire(surface);
+				const attached = getIframe(surface, instanceId);
+				const armedAfterAttach = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+
+				assert.deepStrictEqual({
+					armedWhileDetached,
+					armedAfterAttach,
+					replaced: getIframe(surface, instanceId) !== attached,
+				}, {
+					armedWhileDetached: 0,
+					armedAfterAttach: 1,
+					replaced: true,
+				});
+			});
+
+		test('replaces a hidden loading workbench without focusing it',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId: hiddenId } =
+					await openStalledWorkspace(browser);
+				const visible = await service.openAndFocusWorkspace(
+					browser.windowId,
+					'/tmp/visible-load',
+					'project'
+				);
+				const visibleId = visible.activeInstanceId;
+				assert.ok(visibleId);
+				connectChild(browser, surface, visibleId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					visibleId,
+					'active'
+				);
+				const stalled = getIframe(surface, hiddenId);
+				browser.focusedIframes.length = 0;
+				browser.contentFocusedIframes.length = 0;
+
+				browser.expireTimeouts(loadDeadlineMs);
+
+				const replacement = getIframe(surface, hiddenId);
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					replaced: replacement !== stalled,
+					hidden: replacement.classList.contains('hidden'),
+					focusedIframes: browser.focusedIframes.length,
+					contentFocusedIframes: browser.contentFocusedIframes.length,
+					activeInstanceId: state.activeInstanceId,
+				}, {
+					replaced: true,
+					hidden: true,
+					focusedIframes: 0,
+					contentFocusedIframes: 0,
+					activeInstanceId: visibleId,
+				});
+			});
+
+		test('clears load deadlines when a version mismatch blocks the shell',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				const other = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/other-load',
+					'project'
+				);
+				const otherId = other.activeInstanceId;
+				assert.ok(otherId);
+				const iframes = [
+					getIframe(surface, instanceId),
+					getIframe(surface, otherId),
+				];
+				const armedBeforeMismatch = browser.timeoutCount(loadDeadlineMs);
+
+				markHostedCapabilityReady(
+					browser,
+					surface,
+					otherId,
+					HUCODE_HOSTED_SHELL_PROTOCOL_VERSION,
+					HUCODE_HOSTED_SHELL_CAPABILITIES,
+					undefined,
+					'stable-different'
+				);
+				const armedAfterMismatch = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+
+				assert.deepStrictEqual({
+					versionMismatchCount: browser.versionMismatchCount,
+					armedBeforeMismatch,
+					armedAfterMismatch,
+					iframesKept: [
+						getIframe(surface, instanceId),
+						getIframe(surface, otherId),
+					].every((iframe, index) => iframe === iframes[index]),
+				}, {
+					versionMismatchCount: 1,
+					armedBeforeMismatch: 2,
+					armedAfterMismatch: 0,
+					iframesKept: true,
+				});
+			});
+
+		test('dispose clears load deadlines and arms nothing afterwards',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const folderCheckStarted = new DeferredPromise<void>();
+				const folderCheck = new DeferredPromise<boolean>();
+				const { service, surface } = createService(
+					browser,
+					undefined,
+					'active',
+					{
+						exists: () => {
+							void folderCheckStarted.complete();
+							return folderCheck.p;
+						},
+					}
+				);
+				const opening = service.openWorkspace(
+					browser.windowId,
+					'/tmp/late-open',
+					'project'
+				);
+				await folderCheckStarted.p;
+				service.dispose();
+				const armedAfterDispose = browser.timeoutCount(loadDeadlineMs);
+				await folderCheck.complete(true);
+				await opening;
+
+				assert.deepStrictEqual({
+					armedAfterDispose,
+					armedAfterLateOpen: browser.timeoutCount(loadDeadlineMs),
+					lateIframeAttached:
+						surface.querySelectorAll('iframe').length === 1,
+				}, {
+					armedAfterDispose: 0,
+					armedAfterLateOpen: 0,
+					lateIframeAttached: true,
+				});
+			});
+
+		test('page shutdown clears load deadlines', async () => {
+			const browser = new ManualTimeoutBrowserAdapter();
+			const { service } = await openStalledWorkspace(browser);
+			const armedBeforeShutdown = browser.timeoutCount(loadDeadlineMs);
+
+			await service.shutdownWindowWorkspaces(browser.windowId, 1);
+
+			const state = await service.getWindowState(browser.windowId);
+			assert.deepStrictEqual({
+				armedBeforeShutdown,
+				armedAfterShutdown: browser.timeoutCount(loadDeadlineMs),
+				instances: state.instances.length,
+			}, {
+				armedBeforeShutdown: 1,
+				armedAfterShutdown: 0,
+				instances: 0,
+			});
+		});
+	});
 });
 
 function navigationProjectRecord(id: string, path: string): ProjectRecord {

@@ -138,6 +138,16 @@ interface ITimedOutLegacyUnloadClaim {
 	disposition: HostedUnloadDisposition;
 }
 
+/**
+ * Deadline for one hosted iframe to connect, bound to the iframe and the
+ * connection generation it was armed for.
+ */
+interface IHostedLoadWatchdog {
+	readonly timer: WebHucodeShellTimer;
+	readonly iframe: HTMLIFrameElement;
+	readonly connectionGeneration: number;
+}
+
 interface IHostedIframeInstance {
 	instanceId: string;
 	projectId?: string;
@@ -164,6 +174,9 @@ interface IHostedIframeInstance {
 	pendingUnload?: Promise<boolean>;
 	pendingUnloadDisposition?: HostedUnloadDisposition;
 	timedOutLegacyUnload?: ITimedOutLegacyUnloadClaim;
+	loadWatchdog?: IHostedLoadWatchdog;
+	/** Automatic iframe replacements made for the current load. */
+	loadWatchdogReplacements: number;
 }
 
 interface IProjectCatalogSnapshot {
@@ -538,6 +551,10 @@ export class WebHucodeShellController extends Disposable
 	declare readonly _serviceBrand: undefined;
 	readonly supportsWorkspaceScreenshotOverlay = false;
 	private static readonly READY_TIMEOUT_MS = 30000;
+	// Healthy hosted loads have measured well under half this deadline, and it
+	// matches the ready wait after which queued work gives up on a workbench.
+	private static readonly HOSTED_LOAD_WATCHDOG_TIMEOUT_MS = 30000;
+	private static readonly HOSTED_LOAD_WATCHDOG_MAX_REPLACEMENTS = 2;
 	private static readonly COMMAND_TIMEOUT_MS = 5000;
 	// Neither phase can block on the user: the web lifecycle service treats a
 	// pending veto answer as a veto and never awaits one. What both phases do
@@ -1717,6 +1734,9 @@ export class WebHucodeShellController extends Disposable
 	}
 
 	private reloadInstance(instance: IHostedIframeInstance): void {
+		// The reload owns this load from here; its replacement iframe gets a
+		// fresh deadline and retry budget once it is attached.
+		this.disarmLoadWatchdog(instance);
 		if (instance.pendingReloadConnectionGeneration !== undefined) {
 			this.replaceReloadingIframe(
 				instance,
@@ -1957,6 +1977,9 @@ export class WebHucodeShellController extends Disposable
 			return;
 		}
 		this.versionMismatchBlocked = true;
+		for (const candidate of this.instancesById.values()) {
+			this.disarmLoadWatchdog(candidate);
+		}
 		this.disposeConnection(instance);
 		this.browser.showVersionMismatch();
 	}
@@ -2059,6 +2082,7 @@ export class WebHucodeShellController extends Disposable
 	): void {
 		this.disposeConnection(instance);
 		instance.connectionGeneration++;
+		this.disarmLoadWatchdog(instance);
 
 		const disposables = new DisposableStore();
 		const channel = this.browser.createMessageChannel();
@@ -2322,6 +2346,9 @@ export class WebHucodeShellController extends Disposable
 
 	override dispose(): void {
 		super.dispose();
+		for (const instance of this.instancesById.values()) {
+			this.disarmLoadWatchdog(instance);
+		}
 		for (const pending of this.pendingWorkbenchAdoptions.values()) {
 			if (pending.timer) {
 				this.browser.clearTimeout(pending.timer);
@@ -2740,6 +2767,7 @@ export class WebHucodeShellController extends Disposable
 				lastActiveAt: candidate.lastActiveAt,
 				lifecycleGeneration: 0,
 				connectionGeneration: 0,
+				loadWatchdogReplacements: 0,
 			});
 		}
 
@@ -2833,6 +2861,7 @@ export class WebHucodeShellController extends Disposable
 			focused: false,
 			lifecycleGeneration: 0,
 			connectionGeneration: 0,
+			loadWatchdogReplacements: 0,
 		};
 	}
 
@@ -2861,6 +2890,21 @@ export class WebHucodeShellController extends Disposable
 			return false;
 		}
 
+		const replacement = this.replaceHostedIframe(instance, expectedIframe);
+		instance.pendingReloadIframe = replacement;
+		instance.pendingReloadIframeReplaced = true;
+		return true;
+	}
+
+	/**
+	 * Swaps a fresh document for the same instance and URL into `current`'s
+	 * position. The old document's connection and bootstrap identity are
+	 * dropped so its late messages are ignored.
+	 */
+	private replaceHostedIframe(
+		instance: IHostedIframeInstance,
+		current: HTMLIFrameElement
+	): HTMLIFrameElement {
 		const replacement = this.createHostedIframe(
 			instance.instanceId,
 			instance.worktreePath,
@@ -2868,17 +2912,148 @@ export class WebHucodeShellController extends Disposable
 		);
 		const restoreFocus = instance.visible && instance.focused;
 		instance.iframe = replacement;
-		instance.pendingReloadIframe = replacement;
-		instance.pendingReloadIframeReplaced = true;
 		this.retireBootstrapDocument(instance);
 		instance.bootstrapId = undefined;
 		instance.bootstrapAttempt = undefined;
 		this.disposeConnection(instance);
-		expectedIframe.replaceWith(replacement);
+		current.replaceWith(replacement);
 		if (restoreFocus) {
 			this.focusIframe(instance);
 		}
-		return true;
+		this.armLoadWatchdog(instance);
+		return replacement;
+	}
+
+	/**
+	 * Starts the load deadline for a loading instance's current iframe,
+	 * replacing any earlier deadline. A detached iframe does not load, so it
+	 * is armed when it is attached instead.
+	 */
+	private armLoadWatchdog(instance: IHostedIframeInstance): void {
+		this.clearLoadWatchdogTimer(instance);
+		const iframe = instance.iframe;
+		if (
+			this._store.isDisposed ||
+			this.shuttingDown ||
+			this.versionMismatchBlocked ||
+			instance.state !== 'loading' ||
+			!iframe?.isConnected ||
+			this.instancesById.get(instance.instanceId) !== instance
+		) {
+			return;
+		}
+
+		const connectionGeneration = instance.connectionGeneration;
+		instance.loadWatchdog = {
+			iframe,
+			connectionGeneration,
+			timer: this.browser.setTimeout(
+				() => this.onLoadWatchdogExpired(
+					instance,
+					iframe,
+					connectionGeneration
+				),
+				WebHucodeShellController.HOSTED_LOAD_WATCHDOG_TIMEOUT_MS
+			),
+		};
+	}
+
+	private clearLoadWatchdogTimer(instance: IHostedIframeInstance): void {
+		if (instance.loadWatchdog) {
+			this.browser.clearTimeout(instance.loadWatchdog.timer);
+			instance.loadWatchdog = undefined;
+		}
+	}
+
+	/** Ends watchdog supervision of the current load and its retry budget. */
+	private disarmLoadWatchdog(instance: IHostedIframeInstance): void {
+		this.clearLoadWatchdogTimer(instance);
+		instance.loadWatchdogReplacements = 0;
+	}
+
+	/**
+	 * Replaces an iframe that never connected, or marks the instance crashed
+	 * once the retry budget is spent. Any sign that the load moved on since
+	 * arming makes the expiry a no-op.
+	 */
+	private onLoadWatchdogExpired(
+		instance: IHostedIframeInstance,
+		iframe: HTMLIFrameElement,
+		connectionGeneration: number
+	): void {
+		if (instance.loadWatchdog?.iframe === iframe) {
+			instance.loadWatchdog = undefined;
+		}
+		if (
+			this._store.isDisposed ||
+			this.shuttingDown ||
+			this.versionMismatchBlocked ||
+			this.instancesById.get(instance.instanceId) !== instance ||
+			instance.state !== 'loading' ||
+			instance.iframe !== iframe ||
+			!iframe.isConnected ||
+			instance.connectionGeneration !== connectionGeneration ||
+			instance.pendingUnload
+		) {
+			return;
+		}
+
+		const timeoutMs =
+			WebHucodeShellController.HOSTED_LOAD_WATCHDOG_TIMEOUT_MS;
+		const maxReplacements =
+			WebHucodeShellController.HOSTED_LOAD_WATCHDOG_MAX_REPLACEMENTS;
+		if (instance.loadWatchdogReplacements < maxReplacements) {
+			const attempt = ++instance.loadWatchdogReplacements;
+			this.logService.warn(
+				`[hucode] Hosted workbench for ${instance.worktreePath} did ` +
+				`not connect within ${timeoutMs} ms; replacing its iframe ` +
+				`(attempt ${attempt} of ${maxReplacements}).`
+			);
+			const replacement = this.replaceHostedIframe(instance, iframe);
+			// A stalled reload replacement stays part of that reload: its
+			// markers follow the new iframe, and the next accepted Ready
+			// settles them.
+			if (instance.pendingReloadConnectionGeneration !== undefined) {
+				instance.pendingReloadIframe = replacement;
+				instance.pendingReloadIframeReplaced = true;
+			}
+			return;
+		}
+
+		this.markInstanceCrashed(instance);
+		instance.pendingReloadConnectionGeneration = undefined;
+		instance.pendingReloadIframe = undefined;
+		instance.pendingReloadIframeReplaced = undefined;
+		this.disposeConnection(instance);
+		this.retireBootstrapDocument(instance);
+		instance.bootstrapId = undefined;
+		instance.bootstrapAttempt = undefined;
+		iframe.remove();
+		instance.iframe = undefined;
+		instance.loadWatchdogReplacements = 0;
+		this.logService.warn(
+			`[hucode] Hosted workbench for ${instance.worktreePath} did not ` +
+			`connect after ${maxReplacements} iframe replacements; marking ` +
+			'it crashed.'
+		);
+		this.emitState();
+	}
+
+	/**
+	 * Records a failed load: the workbench becomes `crashed` and a retained
+	 * record stops asking to be restored on the next page load.
+	 */
+	private markInstanceCrashed(instance: IHostedIframeInstance): void {
+		instance.state = 'crashed';
+		const retained = this.retainedWorkbenches.getByUri(
+			URI.file(instance.worktreePath)
+		);
+		if (retained) {
+			this.retainedWorkbenches.update(
+				retained.id,
+				{ desiredState: 'unloaded' }
+			);
+		}
 	}
 
 	private activateInstance(instance: IHostedIframeInstance): void {
@@ -2905,6 +3080,7 @@ export class WebHucodeShellController extends Disposable
 	private removeInstance(instance: IHostedIframeInstance): void {
 		const wasActive = this.activeInstanceId === instance.instanceId;
 		instance.state = 'unloaded';
+		this.disarmLoadWatchdog(instance);
 		instance.pendingReloadConnectionGeneration = undefined;
 		instance.pendingReloadIframe = undefined;
 		instance.pendingReloadIframeReplaced = undefined;
@@ -3099,6 +3275,7 @@ export class WebHucodeShellController extends Disposable
 				lastActiveAt: instance.lastActiveAt,
 				lifecycleGeneration: 0,
 				connectionGeneration: 0,
+				loadWatchdogReplacements: 0,
 			});
 			this.emitState();
 			return;
@@ -3343,19 +3520,11 @@ export class WebHucodeShellController extends Disposable
 			instance.connection?.workbench === workbench &&
 			instance.pendingReloadConnectionGeneration !== connectionGeneration
 		) {
+			this.disarmLoadWatchdog(instance);
 			if (result) {
 				this.hostedWorkspaces.markInstanceReady(instance);
 			} else {
-				instance.state = 'crashed';
-				const retained = this.retainedWorkbenches.getByUri(
-					URI.file(instance.worktreePath)
-				);
-				if (retained) {
-					this.retainedWorkbenches.update(
-						retained.id,
-						{ desiredState: 'unloaded' }
-					);
-				}
+				this.markInstanceCrashed(instance);
 			}
 			this.emitState();
 		}
@@ -3390,6 +3559,7 @@ export class WebHucodeShellController extends Disposable
 		for (const instance of this.instancesById.values()) {
 			if (instance.iframe && instance.iframe.parentElement !== surface) {
 				surface.append(instance.iframe);
+				this.armLoadWatchdog(instance);
 			}
 		}
 	}
@@ -3398,6 +3568,7 @@ export class WebHucodeShellController extends Disposable
 		const surface = this.hostSurfaceService.getSurface();
 		if (surface && instance.iframe) {
 			surface.append(instance.iframe);
+			this.armLoadWatchdog(instance);
 		}
 	}
 

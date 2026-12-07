@@ -780,6 +780,12 @@ human-facing guides rather than replacing them.
 - A hosted serve-web reload command returning only confirms that the old page
   accepted the command. Keep the instance loading until the replacement page's
   Ready message arrives; otherwise follow-up commands can target a stale port.
+- Serve-web hosted iframes get a load watchdog when they are attached: an
+  iframe still `loading` without an accepted Ready after 30 seconds is
+  replaced, up to twice, and the instance then becomes `crashed`. Attach and
+  swap hosted iframes through `attachIframe()`, `attachIframes()`, and
+  `replaceHostedIframe()` in `webShellService.ts`, or a stalled load is not
+  supervised. Smoke waits for a hosted load must outlast that deadline.
 - Do not catch shell `Cmd+V` in Electron `before-input-event`. That runs before
   the renderer can inspect focused DOM and will steal paste from shell
   QuickInput prompts. Let renderer keybinding/clipboard routing decide when
