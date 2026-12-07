@@ -776,6 +776,10 @@ async function waitForFrameDetached(
 		}
 		await delay(pollIntervalMs);
 	}
+	// The final poll interval can end past the deadline after a detach.
+	if (frame.isDetached()) {
+		return;
+	}
 	throw new Error(
 		`Timed out waiting for ${description} to detach; it still has URL ` +
 		frame.url()
