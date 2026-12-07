@@ -497,6 +497,8 @@ export interface IWebHucodeShellBrowserAdapter {
 	open(url: string): void;
 	focusIframe(iframe: HTMLIFrameElement): void;
 	focusIframeContent(iframe: HTMLIFrameElement): void;
+	/** Whether `iframe` currently owns focus in the shell document. */
+	isIframeFocused(iframe: HTMLIFrameElement): boolean;
 	createMessageChannel(): MessageChannel;
 	postPortMessage(
 		iframe: HTMLIFrameElement,
@@ -525,6 +527,7 @@ function defaultWebHucodeShellBrowserAdapter():
 		},
 		focusIframe: iframe => iframe.focus(),
 		focusIframeContent: iframe => iframe.contentWindow?.focus(),
+		isIframeFocused: iframe => iframe.ownerDocument.activeElement === iframe,
 		createMessageChannel: () => new MessageChannel(),
 		postPortMessage: (iframe, message, port) => {
 			iframe.contentWindow?.postMessage(
@@ -1891,6 +1894,9 @@ export class WebHucodeShellController extends Disposable
 					// Resume persistence once with the coherent surviving set,
 					// then allow a later shutdown request to start a fresh batch.
 					this.shuttingDown = false;
+					for (const survivor of this.instancesById.values()) {
+						this.resumeLoadWatchdog(survivor);
+					}
 					this.emitState();
 				}
 			});
@@ -2890,7 +2896,11 @@ export class WebHucodeShellController extends Disposable
 			return false;
 		}
 
-		const replacement = this.replaceHostedIframe(instance, expectedIframe);
+		const replacement = this.replaceHostedIframe(
+			instance,
+			expectedIframe,
+			instance.visible && instance.focused
+		);
 		instance.pendingReloadIframe = replacement;
 		instance.pendingReloadIframeReplaced = true;
 		return true;
@@ -2903,14 +2913,14 @@ export class WebHucodeShellController extends Disposable
 	 */
 	private replaceHostedIframe(
 		instance: IHostedIframeInstance,
-		current: HTMLIFrameElement
+		current: HTMLIFrameElement,
+		restoreFocus: boolean
 	): HTMLIFrameElement {
 		const replacement = this.createHostedIframe(
 			instance.instanceId,
 			instance.worktreePath,
 			instance.visible
 		);
-		const restoreFocus = instance.visible && instance.focused;
 		instance.iframe = replacement;
 		this.retireBootstrapDocument(instance);
 		instance.bootstrapId = undefined;
@@ -2965,6 +2975,27 @@ export class WebHucodeShellController extends Disposable
 		}
 	}
 
+	/**
+	 * Re-arms a load whose deadline lapsed, or was refused, while a shutdown
+	 * or unload claim held it, keeping the retry budget already spent. Only
+	 * the shell accepting Ready creates a connection, and every swap drops
+	 * it, so a loading instance without one has not connected since its last
+	 * arming. An explicit reload still on its original document owns its
+	 * load until it swaps in a replacement.
+	 */
+	private resumeLoadWatchdog(instance: IHostedIframeInstance): void {
+		if (
+			instance.loadWatchdog ||
+			instance.pendingUnload ||
+			instance.connection ||
+			(instance.pendingReloadConnectionGeneration !== undefined &&
+				!instance.pendingReloadIframeReplaced)
+		) {
+			return;
+		}
+		this.armLoadWatchdog(instance);
+	}
+
 	/** Ends watchdog supervision of the current load and its retry budget. */
 	private disarmLoadWatchdog(instance: IHostedIframeInstance): void {
 		this.clearLoadWatchdogTimer(instance);
@@ -3009,7 +3040,14 @@ export class WebHucodeShellController extends Disposable
 				`not connect within ${timeoutMs} ms; replacing its iframe ` +
 				`(attempt ${attempt} of ${maxReplacements}).`
 			);
-			const replacement = this.replaceHostedIframe(instance, iframe);
+			// A document that never booted sends no Focus messages, so
+			// `instance.focused` can be stale here; the shell document's
+			// focus says whether the user is still on this workbench.
+			const replacement = this.replaceHostedIframe(
+				instance,
+				iframe,
+				instance.visible && this.browser.isIframeFocused(iframe)
+			);
 			// A stalled reload replacement stays part of that reload: its
 			// markers follow the new iframe, and the next accepted Ready
 			// settles them.
@@ -3153,6 +3191,7 @@ export class WebHucodeShellController extends Disposable
 			// may already have replaced it.
 			if (instance.pendingUnload === unload) {
 				instance.pendingUnload = undefined;
+				this.resumeLoadWatchdog(instance);
 			}
 		});
 		instance.pendingUnload = unload;

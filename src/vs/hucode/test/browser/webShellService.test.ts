@@ -7435,6 +7435,293 @@ suite('WebHucodeShellService', () => {
 				});
 			});
 
+		test('refocuses a watchdog replacement only when the stalled iframe holds focus',
+			async () => {
+				interface IStalledLoad {
+					readonly surface: HTMLElement;
+					readonly instanceId: string;
+				}
+				const cases: readonly {
+					readonly name: string;
+					readonly stall: (
+						browser: ManualTimeoutBrowserAdapter
+					) => Promise<IStalledLoad>;
+				}[] = [{
+					name: 'focused active load',
+					stall: async browser => {
+						const { service, surface } = createService(browser);
+						const opened = await service.openAndFocusWorkspace(
+							browser.windowId,
+							'/tmp/focused-load',
+							'project'
+						);
+						assert.ok(opened.activeInstanceId);
+						return { surface, instanceId: opened.activeInstanceId };
+					},
+				}, {
+					name: 'focus left a reloaded workbench',
+					stall: async browser => {
+						const { service, surface } = createService(browser);
+						const opened = await service.openAndFocusWorkspace(
+							browser.windowId,
+							'/tmp/reloaded-load',
+							'project'
+						);
+						const instanceId = opened.activeInstanceId;
+						assert.ok(instanceId);
+						const child = connectChild(browser, surface, instanceId);
+						await waitForInstanceState(
+							service,
+							browser.windowId,
+							instanceId,
+							'active'
+						);
+						markFocused(browser, surface, instanceId);
+						child.workbench.runCommandResult = new Promise<boolean>(
+							() => { }
+						);
+						await service.reloadWorkspace(browser.windowId);
+						browser.expireTimeouts(500);
+						// The user moves to Projects; the reload replacement
+						// never booted, so no Focus message clears the flag.
+						browser.activeIframe = undefined;
+						return { surface, instanceId };
+					},
+				}, {
+					name: 'hidden load holding focus',
+					stall: async browser => {
+						const { service, surface } = createService(browser);
+						const hidden = await service.openWorkspace(
+							browser.windowId,
+							'/tmp/hidden-load',
+							'project'
+						);
+						const instanceId = hidden.activeInstanceId;
+						assert.ok(instanceId);
+						await service.openAndFocusWorkspace(
+							browser.windowId,
+							'/tmp/visible-load',
+							'project-visible'
+						);
+						browser.activeIframe = getIframe(surface, instanceId);
+						return { surface, instanceId };
+					},
+				}];
+
+				const results = [];
+				for (const testCase of cases) {
+					const browser = new ManualTimeoutBrowserAdapter();
+					const { surface, instanceId } = await testCase.stall(browser);
+					const stalled = getIframe(surface, instanceId);
+					browser.focusedIframes.length = 0;
+					browser.contentFocusedIframes.length = 0;
+
+					browser.expireTimeouts(loadDeadlineMs);
+
+					const replacement = getIframe(surface, instanceId);
+					results.push({
+						name: testCase.name,
+						replaced: replacement !== stalled,
+						focusedReplacement: browser.focusedIframes.includes(
+							replacement
+						),
+						contentFocusedReplacement:
+							browser.contentFocusedIframes.includes(replacement),
+					});
+				}
+
+				assert.deepStrictEqual(results, [{
+					name: 'focused active load',
+					replaced: true,
+					focusedReplacement: true,
+					contentFocusedReplacement: true,
+				}, {
+					name: 'focus left a reloaded workbench',
+					replaced: true,
+					focusedReplacement: false,
+					contentFocusedReplacement: false,
+				}, {
+					name: 'hidden load holding focus',
+					replaced: true,
+					focusedReplacement: false,
+					contentFocusedReplacement: false,
+				}]);
+			});
+
+		test('resumes supervision when a pending unload keeps a loading workbench',
+			async () => {
+				const cases: readonly {
+					readonly name: string;
+					readonly settle: (
+						browser: ManualTimeoutBrowserAdapter,
+						preparation: DeferredPromise<boolean>,
+						workbench: FakeHostedWorkbench
+					) => Promise<void>;
+				}[] = [{
+					name: 'prepare veto',
+					settle: (_browser, preparation) =>
+						preparation.complete(false),
+				}, {
+					name: 'prepare timeout',
+					settle: async browser => browser.expireTimeouts(5000),
+				}, {
+					name: 'prepare failure',
+					settle: (_browser, preparation) =>
+						preparation.error(new Error('connection lost')),
+				}, {
+					name: 'commit refusal',
+					settle: (_browser, preparation, workbench) => {
+						workbench.commitUnloadResult = false;
+						return preparation.complete(true);
+					},
+				}];
+
+				const results = [];
+				for (const testCase of cases) {
+					const browser = new ManualTimeoutBrowserAdapter();
+					const { service, surface, instanceId } =
+						await openStalledWorkspace(browser);
+					const child = connectChild(browser, surface, instanceId);
+					await waitForInstanceState(
+						service,
+						browser.windowId,
+						instanceId,
+						'active'
+					);
+					const prepareStarted = new DeferredPromise<void>();
+					const preparation = new DeferredPromise<boolean>();
+					child.workbench.onPrepareUnload = () => {
+						void prepareStarted.complete();
+					};
+					child.workbench.prepareUnloadResult = preparation.p;
+					child.workbench.runCommandResult = new Promise<boolean>(
+						() => { }
+					);
+					const closing = service.closeWorkspace(
+						browser.windowId,
+						instanceId
+					);
+					await prepareStarted.p;
+					await service.reloadWorkspace(browser.windowId);
+					browser.expireTimeouts(500);
+					// The deadline lapses while the claim holds the load.
+					browser.expireTimeouts(loadDeadlineMs);
+					const armedWhileClaimed = browser.timeoutCount(loadDeadlineMs);
+					const claimed = getIframe(surface, instanceId);
+
+					await testCase.settle(browser, preparation, child.workbench);
+					const closed = await closing;
+					const armedAfterSettle = browser.timeoutCount(loadDeadlineMs);
+					browser.expireTimeouts(loadDeadlineMs);
+
+					results.push({
+						name: testCase.name,
+						kept: closed.instances.some(
+							instance => instance.instanceId === instanceId
+						),
+						armedWhileClaimed,
+						armedAfterSettle,
+						replacedAfterSettle:
+							getIframe(surface, instanceId) !== claimed,
+					});
+				}
+
+				assert.deepStrictEqual(results, cases.map(testCase => ({
+					name: testCase.name,
+					kept: true,
+					armedWhileClaimed: 0,
+					armedAfterSettle: 1,
+					replacedAfterSettle: true,
+				})));
+			});
+
+		test('resumes supervision of loads held by a recovered page shutdown',
+			async () => {
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, logService, instanceId: reloadedId } =
+					await openStalledWorkspace(browser);
+				const child = connectChild(browser, surface, reloadedId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					reloadedId,
+					'active'
+				);
+				const prepareStarted = new DeferredPromise<void>();
+				const preparation = new DeferredPromise<boolean>();
+				child.workbench.onPrepareUnload = () => {
+					void prepareStarted.complete();
+				};
+				child.workbench.prepareUnloadResult = preparation.p;
+				child.workbench.runCommandResult = new Promise<boolean>(
+					() => { }
+				);
+				const shutdown = service.shutdownWindowWorkspaces(
+					browser.windowId,
+					1
+				);
+				await prepareStarted.p;
+
+				// A reload swap and a new attachment, both refused an arming
+				// while the shutdown holds the page.
+				await service.reloadWorkspace(browser.windowId);
+				browser.expireTimeouts(500);
+				const opened = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/opened-during-shutdown',
+					'project-opened'
+				);
+				const openedId = opened.instances.find(
+					instance => instance.instanceId !== reloadedId
+				)?.instanceId;
+				assert.ok(openedId);
+				const armedDuringShutdown = browser.timeoutCount(loadDeadlineMs);
+				// Reachable flows reset the budget before a claim can hold a
+				// loading workbench, so seed a spent attempt to observe that
+				// resuming supervision keeps it.
+				const internals = service as unknown as {
+					readonly instancesById: Map<
+						string,
+						{ loadWatchdogReplacements: number }
+					>;
+				};
+				const reloaded = internals.instancesById.get(reloadedId);
+				assert.ok(reloaded);
+				reloaded.loadWatchdogReplacements = 1;
+
+				await preparation.complete(false);
+				await shutdown;
+				const armedAfterRecovery = browser.timeoutCount(loadDeadlineMs);
+				const warningsBefore = logService.warnings.length;
+				browser.expireTimeouts(loadDeadlineMs);
+				const firstExpiryWarnings =
+					logService.warnings.slice(warningsBefore);
+				browser.expireTimeouts(loadDeadlineMs);
+				const state = await service.getWindowState(browser.windowId);
+
+				assert.deepStrictEqual({
+					armedDuringShutdown,
+					armedAfterRecovery,
+					firstExpiryWarnings,
+					states: Object.fromEntries(state.instances.map(instance => [
+						instance.instanceId === reloadedId ? 'reloaded' : 'opened',
+						instance.state,
+					])),
+				}, {
+					armedDuringShutdown: 0,
+					armedAfterRecovery: 2,
+					firstExpiryWarnings: [
+						'[hucode] Hosted workbench for /tmp/stalled-load did not ' +
+						'connect within 30000 ms; replacing its iframe ' +
+						'(attempt 2 of 2).',
+						'[hucode] Hosted workbench for /tmp/opened-during-shutdown ' +
+						'did not connect within 30000 ms; replacing its iframe ' +
+						'(attempt 1 of 2).',
+					],
+					states: { reloaded: 'crashed', opened: 'loading' },
+				});
+			});
+
 		test('restarts the deadline and retry budget for an explicit reload',
 			async () => {
 				const browser = new ManualTimeoutBrowserAdapter();
@@ -7694,16 +7981,27 @@ suite('WebHucodeShellService', () => {
 					undefined,
 					'active',
 					{
-						exists: () => {
+						exists: worktreePath => {
+							if (worktreePath !== '/tmp/late-open') {
+								return Promise.resolve(true);
+							}
 							void folderCheckStarted.complete();
 							return folderCheck.p;
 						},
 					}
 				);
+				const stalled = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/stalled-load',
+					'project'
+				);
+				const stalledId = stalled.activeInstanceId;
+				assert.ok(stalledId);
+				const armedBeforeDispose = browser.timeoutCount(loadDeadlineMs);
 				const opening = service.openWorkspace(
 					browser.windowId,
 					'/tmp/late-open',
-					'project'
+					'project-late'
 				);
 				await folderCheckStarted.p;
 				service.dispose();
@@ -7712,11 +8010,13 @@ suite('WebHucodeShellService', () => {
 				await opening;
 
 				assert.deepStrictEqual({
+					armedBeforeDispose,
 					armedAfterDispose,
 					armedAfterLateOpen: browser.timeoutCount(loadDeadlineMs),
 					lateIframeAttached:
-						surface.querySelectorAll('iframe').length === 1,
+						surface.querySelectorAll('iframe').length === 2,
 				}, {
+					armedBeforeDispose: 1,
 					armedAfterDispose: 0,
 					armedAfterLateOpen: 0,
 					lateIframeAttached: true,
@@ -8020,6 +8320,11 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 	readonly iframeFocusCalls: string[] = [];
 	readonly focusedIframes: HTMLIFrameElement[] = [];
 	readonly contentFocusedIframes: HTMLIFrameElement[] = [];
+	/**
+	 * Iframe that owns focus in the shell document. Focusing an iframe sets
+	 * it; a test clears it to model focus moving elsewhere in the shell.
+	 */
+	activeIframe: HTMLIFrameElement | undefined;
 	contentFocusCalls = 0;
 	versionMismatchCount = 0;
 
@@ -8056,6 +8361,11 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 	focusIframe(iframe: HTMLIFrameElement): void {
 		this.iframeFocusCalls.push(iframe.title);
 		this.focusedIframes.push(iframe);
+		this.activeIframe = iframe;
+	}
+
+	isIframeFocused(iframe: HTMLIFrameElement): boolean {
+		return this.activeIframe === iframe && iframe.isConnected;
 	}
 
 	focusIframeContent(iframe: HTMLIFrameElement): void {

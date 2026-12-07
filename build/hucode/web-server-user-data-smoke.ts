@@ -319,6 +319,14 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			commandTimeout(deadline),
 			{ surfaceMayClose: true }
 		);
+		// The rows already show this state before the reload, and the command
+		// can return before the shell marks Alpha loading. The shell detaches
+		// the old frame only after that, so wait for it before the state.
+		await waitForFrameDetached(
+			beforeReload,
+			commandTimeout(deadline),
+			'the pre-reload Alpha frame'
+		);
 		await waitForWebWorkbenchState(page, deadline, [
 			{ label: 'Alpha', state: 'active', active: true },
 			{ label: 'Bravo', state: 'loaded', active: false },
@@ -753,6 +761,24 @@ async function waitForWebWorkbenchState(
 	throw new Error(
 		`Timed out waiting for workbench state ${JSON.stringify(expected)}; ` +
 		`last observed ${lastObserved}`
+	);
+}
+
+async function waitForFrameDetached(
+	frame: Frame,
+	timeout: number,
+	description: string
+): Promise<void> {
+	const phaseDeadline = Date.now() + timeout;
+	while (Date.now() < phaseDeadline) {
+		if (frame.isDetached()) {
+			return;
+		}
+		await delay(pollIntervalMs);
+	}
+	throw new Error(
+		`Timed out waiting for ${description} to detach; it still has URL ` +
+		frame.url()
 	);
 }
 
