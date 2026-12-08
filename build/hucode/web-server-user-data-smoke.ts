@@ -28,7 +28,11 @@ import {
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
 
-const timeoutMs = 180_000;
+// Leaves room for one hosted load watchdog recovery on top of a healthy run.
+const timeoutMs = 300_000;
+// The shell replaces a hosted iframe that has not connected after 30 seconds,
+// up to twice, so a state phase must outlast two deadlines plus a healthy load.
+const workbenchStatePhaseTimeoutMs = 100_000;
 const pollIntervalMs = 100;
 const maximumLogLength = 64 * 1024;
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
@@ -315,16 +319,26 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			commandTimeout(deadline),
 			{ surfaceMayClose: true }
 		);
+		// The rows already show this state before the reload, and the command
+		// can return before the shell marks Alpha loading. The shell detaches
+		// the old frame only after that, so wait for it before the state.
+		await waitForFrameDetached(
+			beforeReload,
+			commandTimeout(deadline),
+			'the pre-reload Alpha frame'
+		);
+		await waitForWebWorkbenchState(page, deadline, [
+			{ label: 'Alpha', state: 'active', active: true },
+			{ label: 'Bravo', state: 'loaded', active: false },
+		]);
+		// Resolve the frame only once Alpha is ready: a load watchdog
+		// replacement can discard the first frame created by the reload.
 		const afterReload = await waitForHostedFrame(
 			page,
 			alphaPath,
 			deadline,
 			beforeReload
 		);
-		await waitForWebWorkbenchState(page, deadline, [
-			{ label: 'Alpha', state: 'active', active: true },
-			{ label: 'Bravo', state: 'loaded', active: false },
-		]);
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			afterReload,
@@ -720,7 +734,10 @@ async function waitForWebWorkbenchState(
 	expected: readonly IWebWorkbenchExpectation[]
 ): Promise<void> {
 	let lastObserved = '<not observed>';
-	const phaseDeadline = Math.min(deadline, Date.now() + 30_000);
+	const phaseDeadline = Math.min(
+		deadline,
+		Date.now() + workbenchStatePhaseTimeoutMs
+	);
 	while (Date.now() < phaseDeadline) {
 		try {
 			const rows = await readOmniWorkbenchSmokeRows(
@@ -744,6 +761,28 @@ async function waitForWebWorkbenchState(
 	throw new Error(
 		`Timed out waiting for workbench state ${JSON.stringify(expected)}; ` +
 		`last observed ${lastObserved}`
+	);
+}
+
+async function waitForFrameDetached(
+	frame: Frame,
+	timeout: number,
+	description: string
+): Promise<void> {
+	const phaseDeadline = Date.now() + timeout;
+	while (Date.now() < phaseDeadline) {
+		if (frame.isDetached()) {
+			return;
+		}
+		await delay(pollIntervalMs);
+	}
+	// The final poll interval can end past the deadline after a detach.
+	if (frame.isDetached()) {
+		return;
+	}
+	throw new Error(
+		`Timed out waiting for ${description} to detach; it still has URL ` +
+		frame.url()
 	);
 }
 

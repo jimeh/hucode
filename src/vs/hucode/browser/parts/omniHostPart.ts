@@ -9,6 +9,7 @@ import {
 	addDisposableListener,
 	append,
 } from '../../../base/browser/dom.js';
+import { status } from '../../../base/browser/ui/aria/aria.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { onUnexpectedError } from '../../../base/common/errors.js';
@@ -96,6 +97,7 @@ export class OmniHostPart extends Part {
 	private mainOverlayOccluded = false;
 	private overlayOcclusionToken = 0;
 	private activeInstanceId: string | undefined;
+	private renderedCrashedInstanceId: string | undefined;
 	private readonly hasLoadedWorkbenchContext: IContextKey<boolean>;
 	private readonly overlayManager =
 		this._register(new BrowserOverlayManager(mainWindow));
@@ -334,6 +336,7 @@ export class OmniHostPart extends Part {
 		}
 
 		if (activeInstance) {
+			this.renderedCrashedInstanceId = undefined;
 			this.setHostEmpty(!hasLoadedWorkbench);
 			this.emptyState.classList.add('hidden');
 			this.surface.classList.remove('hidden');
@@ -355,17 +358,37 @@ export class OmniHostPart extends Part {
 
 		const activeInstance = this.getActiveInstance();
 		if (activeInstance?.state === 'crashed') {
-			this.emptyHeading.textContent = localize(
+			const heading = localize(
 				'omniCrashedHeading',
 				'Workbench crashed'
 			);
-			this.emptyDescription.textContent = localize(
+			const description = localize(
 				'omniCrashedDescription',
 				'Select the crashed workbench in Projects to reopen it.'
 			);
+			this.emptyHeading.textContent = heading;
+			this.emptyDescription.textContent = description;
 			this.emptyActions.classList.add('hidden');
+			// A workbench can crash without user action, for example when a
+			// stalled load runs out of retries, so the view announces itself.
+			if (this.renderedCrashedInstanceId !== activeInstance.instanceId) {
+				this.renderedCrashedInstanceId = activeInstance.instanceId;
+				status(localize(
+					{
+						key: 'omniCrashedAnnouncement',
+						comment: [
+							'{0} is the crashed workbench heading.',
+							'{1} is the description of how to reopen it.',
+						],
+					},
+					'{0}. {1}',
+					heading,
+					description
+				));
+			}
 			return;
 		}
+		this.renderedCrashedInstanceId = undefined;
 
 		const retainedWorkbenches = this.state.retainedWorkbenches ?? [];
 		const catalogIsAuthoritativelyEmpty = this.didHydrateShellState
