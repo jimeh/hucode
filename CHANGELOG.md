@@ -2,6 +2,16 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.104 - 2026-12-09
+
+### Features
+
+- **deps:** upgrade VS Code baseline to 1.149.1
+
+### Bug Fixes
+
+- **omni:** recover serve-web workbenches that never finish loading (#245)
+
 ## 0.0.103 - 2026-12-07
 
 ### Features
