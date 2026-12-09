@@ -302,6 +302,14 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   affected contribution logs `depends on <id> which is NOT registered` and the
   page continues without those features, so lifecycle assertions stay green.
   The serve-web smoke fails on that console message for this reason.
+- The serve-web Omni smoke has a known intermittent trigger, seen in CI since
+  at least 1.145.1: shortly after a hosted unload, Chromium aborts every
+  request and WebSocket of the shell page while a new iframe loads. The cause
+  is unknown. Since #245 the shell's load watchdog replaces that iframe, so
+  the smoke normally recovers; a smoke that still ends with the workbench
+  `crashed` means three consecutive loads failed. Compare with earlier series
+  CI runs before blaming a baseline upgrade. Chromium's `--log-net-log` hides
+  the failure, so a netlog capture cannot be used to diagnose it.
 - The desktop Omni shell has its own service bootstrap in
   `src/vs/hucode/electron-browser/omni.main.ts`. When upstream adds a required
   service to `DesktopMain.initServices()`, mirror the registration there; an
