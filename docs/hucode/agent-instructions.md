@@ -225,9 +225,10 @@ human-facing guides rather than replacing them.
   Copilot from source with upstream's `compile-copilot-extension-build` task,
   which keeps only the files that Copilot's `.vscodeignore` selects; upstream
   removed Copilot's `package` script and the separately built VSIX with it.
-  `build/hucode/release-build.ts` runs that task in CI and locally alike. The
-  target-specific ripgrep shim is injected by the `vscode-*-min-ci` package
-  task and validated afterward.
+  `build/hucode/release-build.ts` runs that task in CI and locally alike, then
+  checks that the packaged extension contains the entry point its manifest
+  names. Since VS Code 1.150.0 the extension has no `@github/copilot` SDK or
+  target-specific ripgrep shim.
 - Hucode release CI runs `build/hucode/release-size-report.js` after packaging
   each target. The report writes JSON and Markdown into the release artifact
   directory, appends the Markdown to the GitHub step summary, and currently

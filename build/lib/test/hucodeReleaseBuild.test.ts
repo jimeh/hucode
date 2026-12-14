@@ -74,10 +74,7 @@ suite('Hucode release build', () => {
 
 	test('finds packaged built-in Copilot extension', async () => {
 		const buildOutput = path.join(tmpDir, 'VSCode-linux-x64');
-		const extensionDir = await createPackagedCopilotExtension(
-			buildOutput,
-			'linux-x64'
-		);
+		const extensionDir = await createPackagedCopilotExtension(buildOutput);
 
 		assert.strictEqual(
 			await findBuiltInCopilotExtension(buildOutput),
@@ -85,19 +82,16 @@ suite('Hucode release build', () => {
 		);
 	});
 
-	test('validates packaged Copilot ripgrep shim for target', async () => {
+	test('validates packaged Copilot entry point', async () => {
 		const buildOutput = path.join(tmpDir, 'VSCode-linux-x64');
-		await createPackagedCopilotExtension(buildOutput, 'linux-x64');
+		await createPackagedCopilotExtension(buildOutput);
 
-		await validatePackagedCopilot(
-			{ platform: 'linux', arch: 'x64' },
-			buildOutput
-		);
+		await validatePackagedCopilot(buildOutput);
 	});
 
 	test('validates assembled app output before packaging', async () => {
 		const buildOutput = path.join(tmpDir, 'VSCode-linux-x64');
-		await createPackagedCopilotExtension(buildOutput, 'linux-x64');
+		await createPackagedCopilotExtension(buildOutput);
 		await createAppProduct(
 			path.join(buildOutput, 'resources', 'app', 'product.json')
 		);
@@ -166,16 +160,14 @@ suite('Hucode release build', () => {
 		);
 	});
 
-	test('rejects packaged Copilot without target ripgrep shim', async () => {
+	test('rejects packaged Copilot without its entry point', async () => {
 		const buildOutput = path.join(tmpDir, 'VSCode-darwin-arm64');
-		await createPackagedCopilotExtension(buildOutput, 'darwin-x64');
+		const extensionDir = await createPackagedCopilotExtension(buildOutput);
+		await fs.rm(path.join(extensionDir, 'dist', 'extension.js'));
 
 		await assert.rejects(
-			validatePackagedCopilot(
-				{ platform: 'darwin', arch: 'arm64' },
-				buildOutput
-			),
-			/Copilot ripgrep shim not found/
+			validatePackagedCopilot(buildOutput),
+			/Packaged Copilot entry not found/
 		);
 	});
 
@@ -424,8 +416,7 @@ suite('Hucode release build', () => {
 	});
 
 	async function createPackagedCopilotExtension(
-		buildOutput: string,
-		platformArch: string
+		buildOutput: string
 	): Promise<string> {
 		const extensionDir = path.join(
 			buildOutput,
@@ -434,20 +425,13 @@ suite('Hucode release build', () => {
 			'extensions',
 			'copilot'
 		);
-		const shimDir = path.join(
-			extensionDir,
-			'node_modules',
-			'@github',
-			'copilot',
-			'sdk',
-			'ripgrep',
-			'bin',
-			platformArch
-		);
 
-		await fs.mkdir(shimDir, { recursive: true });
-		await fs.writeFile(path.join(extensionDir, 'package.json'), '{}');
-		await fs.writeFile(path.join(shimDir, 'rg'), '');
+		await fs.mkdir(path.join(extensionDir, 'dist'), { recursive: true });
+		await fs.writeFile(
+			path.join(extensionDir, 'package.json'),
+			JSON.stringify({ main: './dist/extension' })
+		);
+		await fs.writeFile(path.join(extensionDir, 'dist', 'extension.js'), '');
 
 		return extensionDir;
 	}

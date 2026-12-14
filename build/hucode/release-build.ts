@@ -374,13 +374,6 @@ const MACHO_MAGIC_NUMBERS = new Set<number>([
 	0xBEBAFECA
 ]);
 
-function getNodePlatformArch(options: ReleaseTargetOptions): string {
-	const nodePlatform = options.platform;
-	const nodeArch = options.arch === 'armhf' ? 'arm' : options.arch;
-
-	return `${nodePlatform}-${nodeArch}`;
-}
-
 function readValue(args: string[], index: number, option: string): string {
 	const value = args[index];
 	if (!value || value.startsWith('--')) {
@@ -625,10 +618,10 @@ export async function findBuiltInCopilotExtension(
 }
 
 /**
- * Validates the packaged Copilot extension for a release target.
+ * Validates that the packaged app contains the built-in Copilot extension and
+ * the compiled entry point its manifest names.
  */
 export async function validatePackagedCopilot(
-	options: ReleaseTargetOptions,
 	buildOutput: string
 ): Promise<void> {
 	const extensionDir = await findBuiltInCopilotExtension(buildOutput);
@@ -636,24 +629,20 @@ export async function validatePackagedCopilot(
 		throw new Error(`Built-in Copilot extension not found in ${buildOutput}`);
 	}
 
-	const platformArch = getNodePlatformArch(options);
-	const ripgrepShim = path.join(
-		extensionDir,
-		'node_modules',
-		'@github',
-		'copilot',
-		'sdk',
-		'ripgrep',
-		'bin',
-		platformArch
-	);
-	if (!(await exists(ripgrepShim))) {
-		throw new Error(`Copilot ripgrep shim not found: ${ripgrepShim}`);
+	const manifestPath = path.join(extensionDir, 'package.json');
+	const { main } = JSON.parse(
+		await fs.readFile(manifestPath, 'utf8')
+	) as { main?: string };
+	if (!main) {
+		throw new Error(`Copilot manifest has no main entry: ${manifestPath}`);
 	}
 
-	const shimEntries = await fs.readdir(ripgrepShim);
-	if (!shimEntries.length) {
-		throw new Error(`Copilot ripgrep shim is empty: ${ripgrepShim}`);
+	const entry = path.join(
+		extensionDir,
+		path.extname(main) ? main : `${main}.js`
+	);
+	if (!(await exists(entry))) {
+		throw new Error(`Packaged Copilot entry not found: ${entry}`);
 	}
 }
 
@@ -683,7 +672,7 @@ async function runAppBuild(
 		path.join('build', 'hucode', 'esbuild-bundle.js')
 	], options, env);
 	await runGulpTask(packageTask, options, env);
-	await validatePackagedCopilot(options, buildOutput);
+	await validatePackagedCopilot(buildOutput);
 }
 
 /**
@@ -698,7 +687,7 @@ export async function validateAssembledAppOutput(
 		throw new Error(`Build output not found: ${buildOutput}`);
 	}
 
-	await validatePackagedCopilot(options, buildOutput);
+	await validatePackagedCopilot(buildOutput);
 	await validateAppCliArtifact(options, buildOutput);
 }
 
