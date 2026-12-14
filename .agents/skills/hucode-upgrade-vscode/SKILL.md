@@ -363,6 +363,10 @@ relevant Hucode gotchas in `AGENTS.md` as the checklist. In particular:
   service construction and registration semantics with Hucode's Omni bootstrap.
 - If upstream moves a generated build input outside a cached directory, verify
   every cache-hit CI and release path recreates it before compilation.
+- If upstream removes a dependency, build step, or packaged file, check whether
+  Hucode-owned code still expects it. Files that only Hucode has never conflict,
+  so a removal they depend on replays cleanly. Follow
+  [Release Build Drift](#release-build-drift).
 - If upstream changes layout tokens or CSS contracts used by a Hucode-owned
   shell part, collect targeted rendered or layout evidence; a clean cherry-pick
   and green compile cannot prove the visual contract.
@@ -625,6 +629,38 @@ generation to Windows unless a feed is configured. When upstream widens
 Electron before trusting it. Only the release build exercises these steps;
 ordinary compiles and CI do not.
 
+### Release Build Drift
+
+`build/hucode/release-build.ts` drives upstream's packaging tasks and validates
+what they produce. Neither the replay nor Hucode CI tests that relationship:
+the file has no upstream counterpart to conflict with, CI never packages the
+app, and `hucodeReleaseBuild.test.ts` builds its own fixture of the packaged
+layout, so it keeps passing after upstream changes the real one. In 1.150.0
+upstream dropped Copilot's `@github/copilot` SDK and the step that created its
+ripgrep shim. Local tests and CI passed, and every v0.0.105 app build then
+failed because the release build still required that shim.
+
+Review what upstream removed from packaging and from the shipped dependencies:
+
+```sh
+git diff upstream-<old-version>..upstream-<new-version> -- \
+  build/gulpfile.vscode.ts build/gulpfile.vscode.linux.ts \
+  build/gulpfile.vscode.win32.ts build/gulpfile.reh.ts \
+  build/gulpfile.extensions.ts build/lib/copilot.ts build/lib/extensions.ts
+git diff upstream-<old-version>..upstream-<new-version> -- \
+  package.json remote/package.json extensions/copilot/package.json | \
+  rg '^[-+]\s+"[^"]+": "[~^]?[0-9]+\.[0-9]'
+```
+
+For each removal, read the checks in `build/hucode/release-build.ts` and the
+steps in `.github/workflows/hucode-release-build.yml` that depend on packaged
+files. Do not rely on searching for the removed name: the shim check joined its
+path from separate segments, so a search for `@github/copilot` misses it. When
+a check changes, update the test fixture to match real packaged output.
+
+This review only narrows the risk. The release workflow run in
+[Final Checks](#final-checks) is the test.
+
 ### Triage Of Failing Tests
 
 Do not classify a failing test as a pre-existing or environment-only artifact
@@ -844,6 +880,28 @@ gh run view <matching-run-id> -R jimeh/hucode \
 
 The selected run's `headSha` must equal `$SERIES_HEAD`.
 
+Hucode CI does not package the app, so also run the release workflow on the
+pushed series. It builds and packages every target, signs the macOS builds, and
+smoke-tests the Linux packages. A `workflow_dispatch` run skips the publish and
+update-service jobs. Allow at least an hour:
+
+```sh
+gh workflow run hucode-release-build.yml -R jimeh/hucode \
+  --ref series-<new-version>
+gh run list -R jimeh/hucode \
+  --workflow hucode-release-build.yml \
+  --branch series-<new-version> \
+  --event workflow_dispatch \
+  --json databaseId,headSha,status,conclusion
+```
+
+Require a successful conclusion on `$SERIES_HEAD`. If only documentation
+changed after the tested commit, the earlier run still counts; name the commit
+it tested. Starting this run is part of validating a published series, but ask
+first if the user authorized only local work. Until it passes, do not describe
+the upgrade as ready to release, and do not create the release tag: the tag
+build would be the first test of packaging on the new baseline.
+
 For a published upgrade intended to become the active development line, move
 the GitHub default branch only after exact-head CI passes and both required
 remote refs match the intended local commits:
@@ -896,6 +954,8 @@ Report:
 - Validation commands and outcomes.
 - Exact-head Hucode CI run and whether the GitHub default branch and
   `origin/HEAD` moved to the new series.
+- The release workflow run, the commit it tested, and its result. If it was not
+  run, say that release packaging is untested on the new baseline.
 - Any remaining dirty generated mixin state that was deliberately left alone.
   `hucode:prepare`, `hucode:compile`, and launch workflows can dirty root
   `product.json` and `resources/darwin/*`; distinguish that generated runtime

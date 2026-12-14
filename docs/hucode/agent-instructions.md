@@ -229,6 +229,13 @@ human-facing guides rather than replacing them.
   checks that the packaged extension contains the entry point its manifest
   names. Since VS Code 1.150.0 the extension has no `@github/copilot` SDK or
   target-specific ripgrep shim.
+- Hucode CI does not package the app, and `hucodeReleaseBuild.test.ts` checks
+  `build/hucode/release-build.ts` against a fixture rather than real output.
+  After a VS Code baseline upgrade, or a change to release packaging, run the
+  `Hucode release build` workflow on the branch with `workflow_dispatch` before
+  tagging a release. That run builds and packages every target without
+  publishing. For v0.0.105 the tag build was the first packaging run on VS Code
+  1.150.0, and it failed on a check for a file upstream had removed.
 - Hucode release CI runs `build/hucode/release-size-report.js` after packaging
   each target. The report writes JSON and Markdown into the release artifact
   directory, appends the Markdown to the GitHub step summary, and currently
