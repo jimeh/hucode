@@ -2,6 +2,12 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.105 - 2026-12-14
+
+### Features
+
+- **deps:** upgrade VS Code baseline to 1.150.0
+
 ## 0.0.104 - 2026-12-09
 
 ### Features
