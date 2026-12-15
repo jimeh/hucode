@@ -17,6 +17,8 @@ const unknownService =
 	'Unable to create workbench contribution \'baz\'. ' +
 	'Error: [createInstance] Baz depends on UNKNOWN service ' +
 	'IQuxService.';
+const notRegisteredError = 'Foo depends on IBarService which is NOT registered';
+const unknownServiceError = 'Baz depends on UNKNOWN service IQuxService';
 
 function createScanner(streamCount: number): {
 	readonly scanner: ServiceRegistrationOutputScanner;
@@ -44,13 +46,26 @@ async function endAll(
 }
 
 suite('Hucode service registration smoke output', () => {
-	test('finds both message forms as unique trimmed lines', () => {
+	test('finds both message forms as unique messages', () => {
 		assert.deepStrictEqual(findServiceRegistrationErrors([
 			`  ${notRegistered}  `,
 			'unrelated output',
 			unknownService,
 			notRegistered,
-		].join('\n')), [notRegistered, unknownService]);
+		].join('\n')), [notRegisteredError, unknownServiceError]);
+	});
+
+	test('reports one message for repeated Chromium console lines', () => {
+		assert.deepStrictEqual(findServiceRegistrationErrors([
+			'[1:1215/012954.775370:INFO:CONSOLE:288] "[createInstance] ' +
+			'Foo depends on IBarService which is NOT registered.", source: a.js (288)',
+			'[1:1215/012954.778577:INFO:CONSOLE:116] "%c  ERR color: #f33 Error: ' +
+			'[createInstance] Foo depends on IBarService which is NOT registered.", ' +
+			'source: log.js (116)',
+			'[1:1215/012954.046217:INFO:CONSOLE:116] "%c  ERR color: #f33 Error: ' +
+			'[createInstance] Baz depends on UNKNOWN service IQuxService.", ' +
+			'source: log.js (116)',
+		].join('\n')), [notRegisteredError, unknownServiceError]);
 	});
 
 	test('joins a line split across chunks', async () => {
@@ -61,7 +76,7 @@ suite('Hucode service registration smoke output', () => {
 
 		assert.deepStrictEqual(
 			{ lines, errors: scanner.errors },
-			{ lines: [notRegistered, 'next'], errors: [notRegistered] }
+			{ lines: [notRegistered, 'next'], errors: [notRegisteredError] }
 		);
 	});
 
@@ -87,7 +102,10 @@ suite('Hucode service registration smoke output', () => {
 
 		assert.deepStrictEqual(
 			{ lines, errors: scanner.errors },
-			{ lines: [notRegistered, 'stderr line'], errors: [notRegistered] }
+			{
+				lines: [notRegistered, 'stderr line'],
+				errors: [notRegisteredError],
+			}
 		);
 	});
 
@@ -101,7 +119,7 @@ suite('Hucode service registration smoke output', () => {
 			{ lines, errors: scanner.errors },
 			{
 				lines: ['first', notRegistered, unknownService],
-				errors: [notRegistered, unknownService],
+				errors: [notRegisteredError, unknownServiceError],
 			}
 		);
 	});
@@ -119,7 +137,10 @@ suite('Hucode service registration smoke output', () => {
 		].join('\n'));
 		await endAll(scanner, streams);
 
-		assert.deepStrictEqual(scanner.errors, [unknownService, notRegistered]);
+		assert.deepStrictEqual(
+			scanner.errors,
+			[unknownServiceError, notRegisteredError]
+		);
 	});
 
 	test('reports a match after more than 64 KiB of other output', async () => {
@@ -128,7 +149,7 @@ suite('Hucode service registration smoke output', () => {
 		streams[0].write(`${'x'.repeat(1023)}\n`.repeat(80));
 		await endAll(scanner, streams);
 
-		assert.deepStrictEqual(scanner.errors, [notRegistered]);
+		assert.deepStrictEqual(scanner.errors, [notRegisteredError]);
 	});
 
 	test('stops delivering lines to a disposed listener', async () => {

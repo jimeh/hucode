@@ -10,6 +10,10 @@ import { StringDecoder } from 'string_decoder';
 // throw it, and a missing direct dependency throws the second form.
 const serviceRegistrationErrorPattern =
 	/depends on \S+ which is NOT registered|depends on UNKNOWN service/;
+// The same message without Chromium's per-line log prefix, so one failure
+// logged many times, as a warning and as a thrown error, reports once.
+const serviceRegistrationMessagePattern =
+	/(?:\S+ )?depends on (?:\S+ which is NOT registered|UNKNOWN service(?: [^\s"',]+)?)/;
 
 /**
  * Returns whether text reports a service dependency that the instantiation
@@ -20,14 +24,30 @@ export function isServiceRegistrationError(text: string): boolean {
 }
 
 /**
+ * Returns the service-registration failure an output line reports, without
+ * its log prefix, or `undefined` when the line reports none.
+ */
+function getServiceRegistrationError(line: string): string | undefined {
+	if (!isServiceRegistrationError(line)) {
+		return undefined;
+	}
+	const message = serviceRegistrationMessagePattern.exec(line)?.[0];
+	return message?.replace(/\.$/, '') ?? line.trim();
+}
+
+/**
  * Returns the unique service-registration failures in the application's
  * renderer console output.
  */
 export function findServiceRegistrationErrors(output: string): string[] {
-	return [...new Set(output
-		.split('\n')
-		.filter(line => isServiceRegistrationError(line))
-		.map(line => line.trim()))];
+	const errors = new Set<string>();
+	for (const line of output.split('\n')) {
+		const error = getServiceRegistrationError(line);
+		if (error) {
+			errors.add(error);
+		}
+	}
+	return [...errors];
 }
 
 /**
@@ -44,7 +64,7 @@ export class ServiceRegistrationOutputScanner {
 	private readonly streamEnds: Promise<void>[] = [];
 
 	/**
-	 * Unique trimmed matching lines in first-seen order.
+	 * Unique failure messages in first-seen order.
 	 */
 	get errors(): readonly string[] {
 		return [...this.foundErrors];
@@ -113,8 +133,9 @@ export class ServiceRegistrationOutputScanner {
 	}
 
 	private acceptLine(line: string): void {
-		if (isServiceRegistrationError(line)) {
-			this.foundErrors.add(line.trim());
+		const error = getServiceRegistrationError(line);
+		if (error) {
+			this.foundErrors.add(error);
 		}
 		for (const listener of [...this.lineListeners]) {
 			listener(line);
