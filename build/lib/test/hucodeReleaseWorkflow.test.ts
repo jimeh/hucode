@@ -189,6 +189,29 @@ suite('Hucode release workflow contract', () => {
 		}
 	});
 
+	test('does not cache node_modules on Windows', () => {
+		for (const jobName of ['app-build', 'package']) {
+			const steps = parsedWorkflow.jobs?.[jobName]?.steps;
+			assert.ok(steps, `${jobName} steps must exist`);
+
+			const cacheSteps = steps.filter(step => /^(Restore|Extract|Save) node_modules cache$|^Create node_modules archive$/.test(step.name ?? ''));
+			assert.deepStrictEqual(
+				cacheSteps.map(step => ({ name: step.name, if: step.if })),
+				[
+					{ name: 'Restore node_modules cache', if: 'matrix.platform != \'win32\'' },
+					{ name: 'Extract node_modules cache', if: 'steps.cache-node-modules.outputs.cache-hit == \'true\' && matrix.platform != \'win32\'' },
+					{ name: 'Create node_modules archive', if: 'steps.cache-node-modules.outputs.cache-hit != \'true\' && matrix.platform != \'win32\'' },
+					{ name: 'Save node_modules cache', if: 'steps.cache-node-modules.outputs.cache-hit != \'true\' && matrix.platform != \'win32\'' }
+				],
+				`${jobName} must cache node_modules on every platform except Windows`
+			);
+			assert.ok(!steps.some(step => step.run?.includes('cache.7z')), `${jobName} must not use a 7z node_modules archive`);
+
+			const install = steps[requiredStepIndex(steps, 'Install dependencies')];
+			assert.strictEqual(install.if, 'steps.cache-node-modules.outputs.cache-hit != \'true\'');
+		}
+	});
+
 	test('prefetches Electron after dependencies and before the release build', () => {
 		const steps = parsedWorkflow.jobs?.['app-build']?.steps;
 		assert.ok(steps, 'app-build steps must exist');

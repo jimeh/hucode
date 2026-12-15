@@ -45,11 +45,12 @@ function findNodeModulesFiles(root: string, realRoot: string, location: string, 
 					// Windows, which lstat also reports as links). Following them would archive the
 					// members' folders, and through `vscode-extensions` (the extensions folder) every
 					// extension's node_modules, a second time. Nothing loads a member through them.
-					// pnpm's hoisted linker also links a package to the same version in another
-					// project's node_modules, for example extensions/npm/node_modules/which to
-					// extensions/git/node_modules/which. Projects load their dependencies through
-					// those links, so they are listed (the archive keeps them as links, and their
-					// targets are listed too).
+					// pnpm's isolated linker links each dependency to its folder in the root
+					// node_modules/.pnpm store, for example extensions/npm/node_modules/which to
+					// node_modules/.pnpm/which@4.0.0/node_modules/which. Projects load their
+					// dependencies through those links, so they are listed (tar keeps them as links,
+					// and their targets are listed too). 7z follows them instead, which is why Windows
+					// jobs do not archive node_modules.
 					if (isInNodeModules(realRoot, fs.realpathSync(path.join(root, entryPath)))) {
 						result.push(entryPath.substr(1));
 					}
