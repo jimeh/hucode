@@ -27,6 +27,7 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import { isServiceRegistrationError } from './service-registration-smoke.ts';
 
 // Leaves room for one hosted load watchdog recovery on top of a healthy run.
 const timeoutMs = 300_000;
@@ -36,8 +37,6 @@ const workbenchStatePhaseTimeoutMs = 100_000;
 const pollIntervalMs = 100;
 const maximumLogLength = 64 * 1024;
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
-const serviceRegistrationErrorPattern =
-	/depends on \S+ which is NOT registered|depends on UNKNOWN service/;
 const smokeArtifactRoot = path.join(
 	'.build',
 	'hucode-smoke-artifacts'
@@ -1083,7 +1082,7 @@ function assertNoServiceRegistrationErrors(
 	consoleErrors: readonly string[]
 ): void {
 	const failures = consoleErrors.filter(message =>
-		serviceRegistrationErrorPattern.test(message));
+		isServiceRegistrationError(message));
 	if (failures.length) {
 		throw new Error(
 			`Expected every injected service to be registered, observed ` +

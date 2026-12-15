@@ -722,6 +722,40 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		}
 	);
 
+	test('observes a started probe that misses the deadline before racing',
+		async t => {
+			const unhandled: unknown[] = [];
+			const onUnhandled = (reason: unknown): void => {
+				unhandled.push(reason);
+			};
+			process.on('unhandledRejection', onUnhandled);
+			t.after(() => process.off('unhandledRejection', onUnhandled));
+
+			// The probe is scheduled after the first clock read and the race
+			// checks the deadline on the second.
+			const deadline = Date.now() + 1_000;
+			let clockReads = 0;
+			const now = t.mock.method(
+				Date,
+				'now',
+				() => clockReads++ === 0 ? deadline - 1 : deadline
+			);
+			let probeSettled!: Promise<never>;
+			const result = runLinuxOmniBoundedProbe(
+				deadline,
+				'late probe',
+				() => probeSettled = Promise.reject(new Error('probe failed'))
+			);
+			now.mock.restore();
+
+			await assert.rejects(result, /Timed out during late probe/);
+			await assert.rejects(probeSettled, /probe failed/);
+			// Unhandled rejections are reported after the current macrotask.
+			await new Promise<void>(resolve => setImmediate(resolve));
+			assert.deepStrictEqual(unhandled, []);
+		}
+	);
+
 	test('targets the exact hosted instance through the smoke driver',
 		async () => {
 			const calls: string[] = [];

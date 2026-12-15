@@ -19,6 +19,7 @@ import {
 	resolveLinuxOmniExecutable,
 	terminateProcessGroup,
 } from './linux-omni-smoke.ts';
+import { findServiceRegistrationErrors } from './service-registration-smoke.ts';
 
 const maximumLogLength = 64 * 1024;
 const smokeArtifactRoot = path.join(
@@ -30,8 +31,6 @@ const smokeArtifactRoot = path.join(
 );
 const sessionsPagePattern =
 	/\/vs\/sessions\/electron-browser\/sessions(?:-dev)?\.html$/;
-const serviceRegistrationErrorPattern =
-	/depends on \S+ which is NOT registered|depends on UNKNOWN service/;
 
 /**
  * Builds arguments that open only the Agents window in an isolated profile.
@@ -52,17 +51,6 @@ export function buildAgentsWindowSmokeArguments(
 		'--password-store=basic',
 		'--agents',
 	];
-}
-
-/**
- * Returns the unique service-registration failures in the application's
- * renderer console output.
- */
-export function findServiceRegistrationErrors(output: string): string[] {
-	return [...new Set(output
-		.split('\n')
-		.filter(line => serviceRegistrationErrorPattern.test(line))
-		.map(line => line.trim()))];
 }
 
 /**
