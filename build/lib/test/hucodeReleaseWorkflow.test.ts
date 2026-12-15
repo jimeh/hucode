@@ -196,10 +196,14 @@ suite('Hucode release workflow contract', () => {
 
 			const cacheSteps = steps.filter(step => /^(Restore|Extract|Save) node_modules cache$|^Create node_modules archive$/.test(step.name ?? ''));
 			assert.deepStrictEqual(
-				cacheSteps.map(step => ({ name: step.name, skipsWindows: /matrix\.platform != 'win32'/.test(step.if ?? '') })),
-				['Restore node_modules cache', 'Extract node_modules cache', 'Create node_modules archive', 'Save node_modules cache']
-					.map(name => ({ name, skipsWindows: true })),
-				`${jobName} must not restore or save node_modules on Windows`
+				cacheSteps.map(step => ({ name: step.name, if: step.if })),
+				[
+					{ name: 'Restore node_modules cache', if: 'matrix.platform != \'win32\'' },
+					{ name: 'Extract node_modules cache', if: 'steps.cache-node-modules.outputs.cache-hit == \'true\' && matrix.platform != \'win32\'' },
+					{ name: 'Create node_modules archive', if: 'steps.cache-node-modules.outputs.cache-hit != \'true\' && matrix.platform != \'win32\'' },
+					{ name: 'Save node_modules cache', if: 'steps.cache-node-modules.outputs.cache-hit != \'true\' && matrix.platform != \'win32\'' }
+				],
+				`${jobName} must cache node_modules on every platform except Windows`
 			);
 			assert.ok(!steps.some(step => step.run?.includes('cache.7z')), `${jobName} must not use a 7z node_modules archive`);
 
