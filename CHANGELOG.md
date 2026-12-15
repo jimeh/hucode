@@ -2,6 +2,12 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.106 - 2026-12-15
+
+### Bug Fixes
+
+- **omni:** tell hosted workbenches when the app restarts (#247)
+
 ## 0.0.105 - 2026-12-14
 
 ### Features
