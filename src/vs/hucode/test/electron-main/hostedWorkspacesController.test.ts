@@ -5024,19 +5024,25 @@ suite('ResidentHostedWorkspacesController', () => {
 
 	test('shutdown tells hosted workspaces whether the application restarts',
 		async () => {
-			for (const [reason, willRestart, expected, suffix] of [
-				[UnloadReason.QUIT, () => true, true, 'restart-quit'],
-				[UnloadReason.QUIT, () => false, false, 'plain-quit'],
+			for (const [reason, restartingAtShutdown, expected, suffix] of [
+				[UnloadReason.QUIT, true, true, 'restart-quit'],
+				[UnloadReason.QUIT, false, false, 'plain-quit'],
 				[UnloadReason.QUIT, undefined, false, 'default-quit'],
-				[UnloadReason.CLOSE, () => true, false, 'restart-close'],
+				[UnloadReason.CLOSE, true, false, 'restart-close'],
 			] as const) {
 				const alpha = createWorktree(suffix);
+				// A restart only begins when the application quits, long after
+				// the controller and its workspaces exist.
+				let restarting = false;
 				const { controller, viewFactory } = createController({
-					willRestart,
+					willRestart: restartingAtShutdown === undefined
+						? undefined
+						: () => restarting,
 				});
 
 				await controller.openAdmittedWorkspace(alpha, `project-${suffix}`);
 				controller.notifyHostedWorkspaceReady('instance-1');
+				restarting = restartingAtShutdown ?? true;
 				await controller.shutdownAllWorkspaces(reason);
 
 				assert.deepStrictEqual(
