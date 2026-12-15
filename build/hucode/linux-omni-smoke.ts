@@ -10,6 +10,7 @@ import {
 	type Page,
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'child_process';
+import { randomUUID } from 'crypto';
 import { constants, promises as fs } from 'fs';
 import { createServer } from 'net';
 import os from 'os';
@@ -24,12 +25,18 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import {
+	ServiceRegistrationOutputScanner,
+} from './service-registration-smoke.ts';
 
 const defaultTimeoutMs = 300_000;
 const maximumCrashWaitMs = 30_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
+// Bounds the wait for stdio to close after the process group is gone; output
+// that arrived before then is still checked.
+const outputStreamEndWaitMs = 5_000;
 const workbenchLabels = ['Alpha', 'Bravo'] as const;
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -938,6 +945,8 @@ export async function runLinuxOmniSmoke(
 	const appendOutput = (chunk: Buffer): void => {
 		output = (output + chunk.toString()).slice(-maximumLogLength);
 	};
+	const serviceRegistrationScanner = new ServiceRegistrationOutputScanner();
+	let summary: ILinuxOmniRendererSummary;
 
 	try {
 		const deadline = Date.now() + options.timeoutMs;
@@ -947,7 +956,8 @@ export async function runLinuxOmniSmoke(
 			extensionsDir,
 			deadline,
 			'initial restore',
-			appendOutput
+			appendOutput,
+			serviceRegistrationScanner
 		);
 		captureLinuxPageDiagnostics(
 			launch.browser,
@@ -1014,10 +1024,8 @@ export async function runLinuxOmniSmoke(
 			bravoPath
 		));
 
-		let hostedPage = getTargetPage(runtime, getWorkbenchTarget(
-			runtime,
-			alphaPath
-		));
+		const alphaBeforeReload = getWorkbenchTarget(runtime, alphaPath);
+		let hostedPage = getTargetPage(runtime, alphaBeforeReload);
 		await getPageContext(shellPage).grantPermissions([
 			'clipboard-read',
 			'clipboard-write',
@@ -1082,6 +1090,16 @@ export async function runLinuxOmniSmoke(
 			hostedPage,
 			true,
 			deadline
+		);
+		await settleLinuxOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			hostedPage,
+			deadline,
+			'before hosted reload Alpha',
+			{
+				hostedInstanceId: alphaBeforeReload.hostedInstanceId,
+				awaitEventuallyContributions: false,
+			}
 		);
 		const reloadNavigation = hostedPage.waitForNavigation({
 			waitUntil: 'domcontentloaded',
@@ -1220,15 +1238,23 @@ export async function runLinuxOmniSmoke(
 			)
 		);
 
-		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
-			runtime,
-			bravoPath
-		));
+		const bravoBeforeUnload = getWorkbenchTarget(runtime, bravoPath);
+		hostedPage = getTargetPage(runtime, bravoBeforeUnload);
 		await assertHostedWorkbenchSmokeCommandVisible(
 			hostedPage,
 			hostedPage,
 			hostedWorkbenchSmokeCommands.unloadCurrent,
 			getRemainingTimeout(deadline)
+		);
+		await settleLinuxOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			hostedPage,
+			deadline,
+			'before hosted unload Bravo',
+			{
+				hostedInstanceId: bravoBeforeUnload.hostedInstanceId,
+				awaitEventuallyContributions: false,
+			}
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1248,10 +1274,8 @@ export async function runLinuxOmniSmoke(
 				'hosted unload Bravo'
 			)
 		);
-		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
-			runtime,
-			alphaPath
-		));
+		const alphaBeforeLastUnload = getWorkbenchTarget(runtime, alphaPath);
+		hostedPage = getTargetPage(runtime, alphaBeforeLastUnload);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
 			hostedPage,
@@ -1263,6 +1287,16 @@ export async function runLinuxOmniSmoke(
 			shellPage,
 			false,
 			getRemainingTimeout(deadline)
+		);
+		await settleLinuxOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			hostedPage,
+			deadline,
+			'before last unload',
+			{
+				hostedInstanceId: alphaBeforeLastUnload.hostedInstanceId,
+				awaitEventuallyContributions: false,
+			}
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1338,6 +1372,16 @@ export async function runLinuxOmniSmoke(
 			commandRestoredBravo
 		);
 
+		await settleLinuxOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			getTargetPage(runtime, commandRestoredBravo),
+			deadline,
+			'before suspend Bravo',
+			{
+				hostedInstanceId: commandRestoredBravo.hostedInstanceId,
+				awaitEventuallyContributions: false,
+			}
+		);
 		shellPage = getShellPage(runtime);
 		await suspendWorkbenchThroughSmokeDriver(
 			shellPage,
@@ -1376,6 +1420,16 @@ export async function runLinuxOmniSmoke(
 		);
 
 		const bravoPage = getTargetPage(runtime, restoredBravo);
+		await settleLinuxOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			bravoPage,
+			deadline,
+			'before crash Bravo',
+			{
+				hostedInstanceId: restoredBravo.hostedInstanceId,
+				awaitEventuallyContributions: false,
+			}
+		);
 		reportLinuxOmniPhaseProgress('crash Bravo', 'starting', deadline);
 		const crashShellPage = shellPage;
 		await crashWorkbenchThroughSmokeDriver(
@@ -1428,6 +1482,12 @@ export async function runLinuxOmniSmoke(
 		const recoveredBravo = getWorkbenchTarget(runtime, bravoPath);
 		assertNewInstance('crash recovery for Bravo', restoredBravo, recoveredBravo);
 
+		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			runtime,
+			deadline,
+			'before quit'
+		);
 		const quitPage = getTargetPage(runtime, recoveredBravo);
 		await quitLinuxOmniThroughKeyboard(
 			launch,
@@ -1444,7 +1504,8 @@ export async function runLinuxOmniSmoke(
 			extensionsDir,
 			deadline,
 			'relaunch restore',
-			appendOutput
+			appendOutput,
+			serviceRegistrationScanner
 		);
 		captureLinuxPageDiagnostics(
 			launch.browser,
@@ -1452,7 +1513,7 @@ export async function runLinuxOmniSmoke(
 			pageErrors,
 			consoleErrors
 		);
-		await waitForLinuxOmniPhase(
+		runtime = await waitForLinuxOmniPhase(
 			launch,
 			deadline,
 			'relaunch restore',
@@ -1460,8 +1521,14 @@ export async function runLinuxOmniSmoke(
 			new Set<Page>(),
 			getLifecycleExpectation(lifecycleExpectations, 'relaunch restore')
 		);
+		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			runtime,
+			deadline,
+			'after relaunch restore'
+		);
 
-		return summarizeLinuxOmniRenderers(getRendererUrls(launch.browser));
+		summary = summarizeLinuxOmniRenderers(getRendererUrls(launch.browser));
 	} catch (error) {
 		const detail = error instanceof Error ? error.message : String(error);
 		const inventory = launch
@@ -1476,9 +1543,15 @@ export async function runLinuxOmniSmoke(
 					`<screenshot failed: ${formatError(screenshotError)}>`
 			)
 			: '<application not running>';
+		// A missing service usually breaks startup before any assertion runs,
+		// so name it ahead of the symptom it caused.
+		const registrationErrors = serviceRegistrationScanner.errors;
 		throw new Error(
 			[
 				detail,
+				`Service registration errors: ${registrationErrors.length > 0
+					? `\n${registrationErrors.join('\n')}`
+					: '<none>'}`,
 				formatCappedDiagnostics('Browser page errors', pageErrors),
 				formatCappedDiagnostics('Browser console errors', consoleErrors),
 				`Target inventory:\n${inventory}`,
@@ -1494,6 +1567,9 @@ export async function runLinuxOmniSmoke(
 		}
 		await removeLinuxOmniTemporaryRoot(temporaryRoot);
 	}
+
+	await assertNoLinuxOmniServiceRegistrationErrors(serviceRegistrationScanner);
+	return summary;
 }
 
 /** Removes a smoke profile, ignoring only exhausted late Chromium cache writes. */
@@ -1536,8 +1612,17 @@ async function launchLinuxOmni(
 	extensionsDir: string,
 	deadline: number,
 	phase: 'initial restore' | 'relaunch restore',
-	appendOutput: (chunk: Buffer) => void
+	appendOutput: (chunk: Buffer) => void,
+	serviceRegistrationScanner: ServiceRegistrationOutputScanner
 ): Promise<ILinuxOmniLaunch> {
+	// Mirrors every renderer's console, the shell and each hosted workbench,
+	// to stderr from the first line, before CDP can attach a listener. An
+	// inherited log file would divert it away from the scanned output.
+	const environment: NodeJS.ProcessEnv = {
+		...createLinuxOmniLaunchEnvironment(process.env),
+		ELECTRON_ENABLE_LOGGING: '1',
+	};
+	delete environment.ELECTRON_LOG_FILE;
 	let connectionError: Error | undefined;
 	for (
 		let attempt = 1;
@@ -1550,7 +1635,7 @@ async function launchLinuxOmni(
 			buildLinuxOmniSmokeArguments(userDataDir, extensionsDir, port),
 			{
 				detached: true,
-				env: createLinuxOmniLaunchEnvironment(process.env),
+				env: environment,
 				stdio: ['ignore', 'pipe', 'pipe'],
 			}
 		);
@@ -1558,6 +1643,11 @@ async function launchLinuxOmni(
 		const getSpawnError = () => spawnError;
 		child.stdout?.on('data', appendOutput);
 		child.stderr?.on('data', appendOutput);
+		for (const stream of [child.stdout, child.stderr]) {
+			if (stream) {
+				serviceRegistrationScanner.attach(stream);
+			}
+		}
 		child.once('error', error => spawnError = error);
 
 		const attemptDeadline = getLinuxOmniLaunchAttemptDeadline(
@@ -2048,6 +2138,169 @@ async function quitLinuxOmniThroughKeyboard(
 		);
 	}
 	reportLinuxOmniPhaseProgress('quit', 'completed', deadline);
+}
+
+/**
+ * Waits until a renderer has attempted every Eventually contribution, so any
+ * unregistered dependency among them has been logged.
+ */
+async function waitForLinuxOmniEventuallyContributions(
+	page: Page,
+	deadline: number,
+	description: string
+): Promise<void> {
+	try {
+		await runLinuxOmniBoundedProbe(
+			deadline,
+			`${description} (Eventually contributions)`,
+			() => page.waitForFunction(
+				() => performance.getEntriesByName(
+					'code/didCreateWorkbenchContributions/4'
+				).length > 0,
+				undefined,
+				{
+					polling: pollIntervalMs,
+					timeout: getRemainingTimeout(deadline),
+				}
+			)
+		);
+	} catch (error) {
+		throw new Error(
+			`${description}: Eventually contributions did not finish: ` +
+				(error instanceof Error ? error.message : String(error))
+		);
+	}
+}
+
+/**
+ * Options for settling one renderer's service registration output.
+ */
+interface ILinuxOmniOutputSettleOptions {
+	readonly hostedInstanceId?: string;
+	/**
+	 * Also waits until the renderer has attempted every Eventually
+	 * contribution. A busy renderer creates those one per idle callback,
+	 * forced every 3 seconds, so a fresh one can take minutes on a loaded
+	 * host; reserve this for the renderers still live at the end of a launch.
+	 */
+	readonly awaitEventuallyContributions: boolean;
+}
+
+/**
+ * Round-trips a console marker from one renderer through the scanned stderr,
+ * optionally after its Eventually contributions. Console messages reach stderr
+ * in order, so the marker proves that every message the renderer logged before
+ * it, including unregistered service dependencies, has been scanned. Callers
+ * settle a renderer before tearing it down, because messages still in flight
+ * from a destroyed renderer can be lost.
+ */
+async function settleLinuxOmniServiceRegistrationOutput(
+	scanner: ServiceRegistrationOutputScanner,
+	page: Page,
+	deadline: number,
+	checkpoint: string,
+	options: ILinuxOmniOutputSettleOptions
+): Promise<void> {
+	const pageDescription = options.hostedInstanceId === undefined
+		? `Omni shell ${page.url()}`
+		: `hosted instance ${options.hostedInstanceId} ${page.url()}`;
+	const description = `${checkpoint} service registration settle for ` +
+		pageDescription;
+
+	if (options.awaitEventuallyContributions) {
+		await waitForLinuxOmniEventuallyContributions(page, deadline, description);
+	}
+
+	const marker = `hucode-linux-omni-smoke-settle-${randomUUID()}`;
+	let disposeListener: (() => void) | undefined;
+	try {
+		await runLinuxOmniBoundedProbe(
+			deadline,
+			`${description} (console marker)`,
+			async () => {
+				// Resolves only, so a probe that times out first cannot leave
+				// an unhandled rejection behind.
+				const delivered = new Promise<void>(resolve => {
+					disposeListener = scanner.onLine(line => {
+						if (line.includes(marker)) {
+							resolve();
+						}
+					});
+				});
+				await page.evaluate(value => console.warn(value), marker);
+				await delivered;
+			}
+		);
+	} catch (error) {
+		throw new Error(
+			`${description}: console marker did not reach application ` +
+				`stderr: ${error instanceof Error ? error.message : String(error)}`
+		);
+	} finally {
+		disposeListener?.();
+	}
+
+	console.log(
+		`Linux Omni service registration output settled: ${description} ` +
+			`(${Math.max(0, deadline - Date.now())}ms remaining)`
+	);
+}
+
+/**
+ * Settles the Omni shell and every live hosted workbench of one runtime after
+ * their Eventually contributions.
+ */
+async function settleLinuxOmniRuntimeServiceRegistrationOutput(
+	scanner: ServiceRegistrationOutputScanner,
+	runtime: ILinuxOmniRuntimeInventory,
+	deadline: number,
+	checkpoint: string
+): Promise<void> {
+	await settleLinuxOmniServiceRegistrationOutput(
+		scanner,
+		getShellPage(runtime),
+		deadline,
+		checkpoint,
+		{ awaitEventuallyContributions: true }
+	);
+	for (const target of runtime.inventory.workbenches) {
+		await settleLinuxOmniServiceRegistrationOutput(
+			scanner,
+			getTargetPage(runtime, target),
+			deadline,
+			checkpoint,
+			{
+				hostedInstanceId: target.hostedInstanceId,
+				awaitEventuallyContributions: true,
+			}
+		);
+	}
+}
+
+/**
+ * Fails when any renderer of either launch logged an unregistered service
+ * dependency. The workbench catches these per contribution and keeps running,
+ * so no lifecycle assertion notices the features that never started.
+ */
+async function assertNoLinuxOmniServiceRegistrationErrors(
+	scanner: ServiceRegistrationOutputScanner
+): Promise<void> {
+	await waitForPromise(
+		scanner.whenAttachedStreamsEnd(),
+		Date.now() + outputStreamEndWaitMs,
+		`Application output streams stayed open ${outputStreamEndWaitMs}ms ` +
+			'after shutdown'
+	).catch(error => console.log(
+		`${error instanceof Error ? error.message : String(error)}; checking ` +
+			'the output received so far'
+	));
+	const errors = scanner.errors;
+	if (errors.length > 0) {
+		throw new Error(
+			'The application logged unregistered service dependencies:\n' +
+				errors.join('\n')
+		);
+	}
 }
 
 function reportLinuxOmniPhaseProgress(
