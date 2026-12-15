@@ -48,8 +48,9 @@ function findNodeModulesFiles(root: string, realRoot: string, location: string, 
 					// pnpm's hoisted linker also links a package to the same version in another
 					// project's node_modules, for example extensions/npm/node_modules/which to
 					// extensions/git/node_modules/which. Projects load their dependencies through
-					// those links, so they are listed (the archive keeps them as links, and their
-					// targets are listed too).
+					// those links, so they are listed (tar keeps them as links, and their targets are
+					// listed too). 7z follows them instead, which is why Windows jobs do not archive
+					// node_modules.
 					if (isInNodeModules(realRoot, fs.realpathSync(path.join(root, entryPath)))) {
 						result.push(entryPath.substr(1));
 					}
