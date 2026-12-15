@@ -624,6 +624,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly beforeRestore?: () => Promise<void>;
 		readonly activateApplication?: () => void;
 		readonly stat?: IResidentHostedWorkspacesControllerOptions['stat'];
+		readonly willRestart?: IResidentHostedWorkspacesControllerOptions['willRestart'];
 	} = {}) {
 		const protocolMainService = new TestProtocolMainService();
 		const ipcMain = options.ipcMain ?? new TestHostedWorkspaceIpcMain();
@@ -765,6 +766,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				// Resolve stats within microtasks by default so tests that step
 				// through attach with `Promise.resolve()` stay deterministic.
 				stat: options.stat ?? (async path => statSync(path)),
+				willRestart: options.willRestart,
 			}
 		));
 
@@ -5019,6 +5021,42 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 		assert.strictEqual(controller.getState().instances[0].state, 'unloaded');
 	});
+
+	test('shutdown tells hosted workspaces whether the application restarts',
+		async () => {
+			for (const [reason, willRestart, expected, suffix] of [
+				[UnloadReason.QUIT, () => true, true, 'restart-quit'],
+				[UnloadReason.QUIT, () => false, false, 'plain-quit'],
+				[UnloadReason.QUIT, undefined, false, 'default-quit'],
+				[UnloadReason.CLOSE, () => true, false, 'restart-close'],
+			] as const) {
+				const alpha = createWorktree(suffix);
+				const { controller, viewFactory } = createController({
+					willRestart,
+				});
+
+				await controller.openAdmittedWorkspace(alpha, `project-${suffix}`);
+				controller.notifyHostedWorkspaceReady('instance-1');
+				await controller.shutdownAllWorkspaces(reason);
+
+				assert.deepStrictEqual(
+					viewFactory.views[0].rawWebContents.sent
+						.filter(({ channel }) =>
+							channel === 'vscode:onBeforeUnload'
+						)
+						.map(({ request }) => {
+							const payload = request as {
+								reason: UnloadReason;
+								willRestart: boolean;
+							};
+							return [payload.reason, payload.willRestart];
+						}),
+					[[reason, expected]],
+					suffix
+				);
+			}
+		}
+	);
 
 	test('shutdown times out silent renderer phases and destroys the view',
 		async () => {

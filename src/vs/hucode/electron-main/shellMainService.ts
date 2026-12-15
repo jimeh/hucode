@@ -30,6 +30,8 @@ import { IEnvironmentMainService } from
 import { IConfigurationService } from
 	'../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../platform/log/common/log.js';
+import { ILifecycleMainService } from
+	'../../platform/lifecycle/electron-main/lifecycleMainService.js';
 import { IProtocolMainService } from
 	'../../platform/protocol/electron-main/protocol.js';
 import { IProjectManagerMainService } from
@@ -220,6 +222,8 @@ export class HucodeShellMainService extends Disposable
 		private readonly configurationService: IConfigurationService,
 		@IProjectManagerMainService
 		private readonly projectManagerMainService: IProjectManagerMainService,
+		@ILifecycleMainService
+		private readonly lifecycleMainService: ILifecycleMainService,
 	) {
 		super();
 		this.onboarding = new OnboardingMain(storageMainService.applicationStorage, () => this.logService.warn('Automatic onboarding skipped a malformed navigation record. Use Hucode: Open Onboarding to recover.'));
@@ -1765,6 +1769,7 @@ export class HucodeShellMainService extends Disposable
 					selectRestoreCandidates: candidates =>
 						this.selectRestoreCandidateWinners(windowId, candidates),
 					beforeRestore: () => this.desktopWorkbenchMigrationSettled.p,
+					willRestart: () => this.lifecycleMainService.willRestart,
 				}
 			);
 		if (this.globalCatalog) {

@@ -565,6 +565,12 @@ human-facing guides rather than replacing them.
   their `WebContentsView` is destroyed. If you tear them down directly from the
   shell main process without sending `vscode:onBeforeUnload` /
   `vscode:onWillUnload`, workspace UI state can reopen from stale storage.
+- `LifecycleMainService` only sends those messages to `CodeWindow`s, so hosted
+  workbenches get them from `ResidentHostedWorkspacesController` instead. When
+  a baseline adds a field to upstream's `vscode:onBeforeUnload` or
+  `vscode:onWillUnload` payload, mirror it there. Since VS Code 1.150.0 the
+  before-unload payload carries `willRestart`, which chat's shutdown veto reads
+  to skip the "session in progress" prompt on an update or relaunch.
 - Hosted workbench unload is two-phase on web as well as desktop. Never use
   `ILifecycleService.shutdown()` as a preflight: `BrowserLifecycleService`
   collects every `onBeforeShutdown` veto and drops it, and unloads regardless.

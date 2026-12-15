@@ -156,6 +156,11 @@ export interface IResidentHostedWorkspacesControllerOptions {
 	 * `resolveHucodeDesktopWorkbenchPath`.
 	 */
 	readonly resolvePath?: (path: string) => Promise<IHucodeDesktopWorkbenchPath>;
+	/**
+	 * Whether the application is quitting to start again right away, such as
+	 * for an update or a relaunch. Defaults to `false`.
+	 */
+	readonly willRestart?: () => boolean;
 }
 
 /** Full-view capture served as the shell placeholder while occluded. */
@@ -362,6 +367,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private readonly ipc: IHostedWorkspaceIpcMain;
 	private readonly activateApplication: () => void;
 	private readonly stat: (path: string) => Promise<Stats>;
+	private readonly willRestart: () => boolean;
 	/**
 	 * Per-path counter advanced by every synchronous `folderStatus` write, so
 	 * an asynchronous crash probe can detect that its result went stale.
@@ -456,6 +462,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.activateApplication = options.activateApplication ??
 			defaultActivateApplication;
 		this.stat = options.stat ?? (path => fsPromises.stat(path));
+		this.willRestart = options.willRestart ?? (() => false);
 
 		const shellWebContents = this.window.win?.webContents;
 		if (shellWebContents) {
@@ -3594,7 +3601,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					okChannel,
 					cancelChannel,
 					preparationId,
-					reason
+					reason,
+					willRestart: reason === UnloadReason.QUIT &&
+						this.willRestart()
 				});
 			} catch (error) {
 				this.logService.warn(
