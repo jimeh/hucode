@@ -62,6 +62,7 @@ export class ServiceRegistrationOutputScanner {
 	private readonly foundErrors = new Set<string>();
 	private readonly lineListeners = new Set<(line: string) => void>();
 	private readonly streamEnds: Promise<void>[] = [];
+	private readonly streamFinishers: (() => void)[] = [];
 
 	/**
 	 * Unique failure messages in first-seen order.
@@ -72,7 +73,7 @@ export class ServiceRegistrationOutputScanner {
 
 	/**
 	 * Scans every complete line the stream emits, and its trailing unterminated
-	 * line once the stream ends or closes.
+	 * line once the stream ends or closes, or the scanner stops.
 	 */
 	attach(stream: Readable): void {
 		const decoder = new StringDecoder('utf8');
@@ -88,11 +89,17 @@ export class ServiceRegistrationOutputScanner {
 				this.acceptLine(line);
 			}
 		};
+		const onData = (chunk: Buffer | string): void => {
+			consume(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+		};
 		const finish = (): void => {
 			if (ended) {
 				return;
 			}
 			ended = true;
+			stream.off('data', onData);
+			stream.off('end', finish);
+			stream.off('close', finish);
 			consume(decoder.end());
 			if (partialLine) {
 				this.acceptLine(partialLine);
@@ -100,13 +107,24 @@ export class ServiceRegistrationOutputScanner {
 			}
 			resolveEnd();
 		};
+		this.streamFinishers.push(finish);
 
-		stream.on('data', (chunk: Buffer | string) => {
-			consume(typeof chunk === 'string' ? chunk : decoder.write(chunk));
-		});
+		stream.on('data', onData);
 		stream.once('end', finish);
 		stream.once('close', finish);
 		if (stream.readableEnded || stream.destroyed) {
+			finish();
+		}
+	}
+
+	/**
+	 * Stops scanning every stream attached so far, as if each had ended: scans
+	 * its pending unterminated line once, ignores its later output, and lets
+	 * {@link whenAttachedStreamsEnd} resolve. Streams that already ended are
+	 * unaffected, and calling it again does nothing.
+	 */
+	stop(): void {
+		for (const finish of this.streamFinishers) {
 			finish();
 		}
 	}

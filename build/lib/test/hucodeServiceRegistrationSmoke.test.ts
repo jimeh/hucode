@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { once } from 'events';
 import { suite, test } from 'node:test';
 import { PassThrough } from 'stream';
 import {
@@ -123,6 +124,48 @@ suite('Hucode service registration smoke output', () => {
 			}
 		);
 	});
+
+	test('stop scans a pending match and ignores later output', async () => {
+		const { scanner, streams, lines } = createScanner(1);
+		const [stream] = streams;
+		const partialDelivered = once(stream, 'data');
+		stream.write(notRegistered);
+		await partialDelivered;
+
+		scanner.stop();
+		assert.deepStrictEqual(scanner.errors, [notRegisteredError]);
+		await scanner.whenAttachedStreamsEnd();
+
+		const ended = once(stream, 'end');
+		stream.resume();
+		stream.end(`\n${unknownService}\n`);
+		await ended;
+		assert.deepStrictEqual(
+			{ lines, errors: scanner.errors },
+			{ lines: [notRegistered], errors: [notRegisteredError] }
+		);
+	});
+
+	test('flushes the trailing line of a stream closed without end',
+		async () => {
+			const { scanner, streams, lines } = createScanner(1);
+			const [stream] = streams;
+			const partialDelivered = once(stream, 'data');
+			stream.write(`first\n${notRegistered}`);
+			await partialDelivered;
+			stream.destroy();
+			await scanner.whenAttachedStreamsEnd();
+
+			assert.deepStrictEqual(
+				{ lines, errors: scanner.errors, ended: stream.readableEnded },
+				{
+					lines: ['first', notRegistered],
+					errors: [notRegisteredError],
+					ended: false,
+				}
+			);
+		}
+	);
 
 	test('reports unique matches in first-seen order', async () => {
 		const { scanner, streams } = createScanner(1);

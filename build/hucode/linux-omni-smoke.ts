@@ -946,7 +946,13 @@ export async function runLinuxOmniSmoke(
 		output = (output + chunk.toString()).slice(-maximumLogLength);
 	};
 	const serviceRegistrationScanner = new ServiceRegistrationOutputScanner();
-	let summary: ILinuxOmniRendererSummary;
+	let result:
+		| { readonly kind: 'passed'; readonly summary: ILinuxOmniRendererSummary }
+		| {
+			readonly kind: 'failed';
+			readonly failureDetail: string;
+			readonly diagnostics: string[];
+		};
 
 	try {
 		const deadline = Date.now() + options.timeoutMs;
@@ -1513,9 +1519,13 @@ export async function runLinuxOmniSmoke(
 			'after relaunch restore'
 		);
 
-		summary = summarizeLinuxOmniRenderers(getRendererUrls(launch.browser));
+		result = {
+			kind: 'passed',
+			summary: summarizeLinuxOmniRenderers(getRendererUrls(launch.browser)),
+		};
 	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
+		// Collect what needs the live browser now; the failure is reported
+		// once cleanup has drained the scanned output.
 		const inventory = launch
 			? await formatLinuxBrowserInventory(launch.browser).catch(
 				inventoryError =>
@@ -1528,33 +1538,75 @@ export async function runLinuxOmniSmoke(
 					`<screenshot failed: ${formatError(screenshotError)}>`
 			)
 			: '<application not running>';
-		// A missing service usually breaks startup before any assertion runs,
-		// so name it ahead of the symptom it caused.
-		const registrationErrors = serviceRegistrationScanner.errors;
-		throw new Error(
-			[
-				detail,
-				`Service registration errors: ${registrationErrors.length > 0
-					? `\n${registrationErrors.join('\n')}`
-					: '<none>'}`,
+		result = {
+			kind: 'failed',
+			failureDetail: error instanceof Error ? error.message : String(error),
+			diagnostics: [
 				formatCappedDiagnostics('Browser page errors', pageErrors),
 				formatCappedDiagnostics('Browser console errors', consoleErrors),
 				`Target inventory:\n${inventory}`,
 				`Screenshot: ${screenshot}`,
+			],
+		};
+	}
+
+	let registrationErrors: readonly string[] = [];
+	let cleanupFailure: { readonly error: unknown } | undefined;
+	try {
+		try {
+			try {
+				await launch?.browser.close().catch(() => undefined);
+				if (launch) {
+					await terminateProcessGroup(launch.child);
+				}
+			} finally {
+				registrationErrors = await finalizeLinuxOmniServiceRegistrationOutput(
+					serviceRegistrationScanner
+				);
+			}
+		} finally {
+			await removeLinuxOmniTemporaryRoot(temporaryRoot);
+		}
+	} catch (error) {
+		cleanupFailure = { error };
+	}
+	// A cleanup error is thrown only when there is no smoke failure to report.
+	if (
+		cleanupFailure &&
+		(result.kind === 'failed' || registrationErrors.length > 0)
+	) {
+		console.error(
+			`Linux Omni smoke cleanup failed: ${formatError(cleanupFailure.error)}`
+		);
+	}
+
+	if (result.kind === 'failed') {
+		// A missing service usually breaks startup before any assertion runs,
+		// so name it ahead of the symptom it caused.
+		throw new Error(
+			[
+				result.failureDetail,
+				`Service registration errors: ${registrationErrors.length > 0
+					? `\n${registrationErrors.join('\n')}`
+					: '<none>'}`,
+				...result.diagnostics,
 				`Packaged application output (last ${maximumLogLength} bytes):\n` +
 					(output || '<none>'),
 			].join('\n\n')
 		);
-	} finally {
-		await launch?.browser.close().catch(() => undefined);
-		if (launch) {
-			await terminateProcessGroup(launch.child);
-		}
-		await removeLinuxOmniTemporaryRoot(temporaryRoot);
 	}
-
-	await assertNoLinuxOmniServiceRegistrationErrors(serviceRegistrationScanner);
-	return summary;
+	// The workbench catches these per contribution and keeps running, so no
+	// lifecycle assertion notices the features that never started.
+	if (registrationErrors.length > 0) {
+		throw new Error(
+			'The application logged unregistered service dependencies:\n' +
+				registrationErrors.join('\n')
+		);
+	}
+	if (cleanupFailure) {
+		throw cleanupFailure.error;
+	}
+	return result.summary;
 }
 
 /** Removes a smoke profile, ignoring only exhausted late Chromium cache writes. */
@@ -2262,13 +2314,15 @@ async function settleLinuxOmniRuntimeServiceRegistrationOutput(
 }
 
 /**
- * Fails when any renderer of either launch logged an unregistered service
- * dependency. The workbench catches these per contribution and keeps running,
- * so no lifecycle assertion notices the features that never started.
+ * Returns the unregistered service dependencies any renderer of either launch
+ * logged, once the output streams have ended or a bounded wait for them has
+ * passed. Stopping the scanner then scans any unterminated trailing line of a
+ * stream that is still open, so an incomplete drain only loses output that
+ * never arrived.
  */
-async function assertNoLinuxOmniServiceRegistrationErrors(
+async function finalizeLinuxOmniServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner
-): Promise<void> {
+): Promise<readonly string[]> {
 	await waitForPromise(
 		scanner.whenAttachedStreamsEnd(),
 		Date.now() + outputStreamEndWaitMs,
@@ -2278,13 +2332,8 @@ async function assertNoLinuxOmniServiceRegistrationErrors(
 		`${error instanceof Error ? error.message : String(error)}; checking ` +
 			'the output received so far'
 	));
-	const errors = scanner.errors;
-	if (errors.length > 0) {
-		throw new Error(
-			'The application logged unregistered service dependencies:\n' +
-				errors.join('\n')
-		);
-	}
+	scanner.stop();
+	return scanner.errors;
 }
 
 function reportLinuxOmniPhaseProgress(
@@ -2387,6 +2436,9 @@ async function waitForPromise<T>(
 ): Promise<T> {
 	const remaining = deadline - Date.now();
 	if (remaining <= 0) {
+		// The caller has already started the operation, so a later rejection
+		// would otherwise be unhandled.
+		promise.catch(() => undefined);
 		throw new Error(timeoutMessage);
 	}
 
