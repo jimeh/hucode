@@ -1096,10 +1096,7 @@ export async function runLinuxOmniSmoke(
 			hostedPage,
 			deadline,
 			'before hosted reload Alpha',
-			{
-				hostedInstanceId: alphaBeforeReload.hostedInstanceId,
-				awaitEventuallyContributions: false,
-			}
+			alphaBeforeReload.hostedInstanceId
 		);
 		const reloadNavigation = hostedPage.waitForNavigation({
 			waitUntil: 'domcontentloaded',
@@ -1251,10 +1248,7 @@ export async function runLinuxOmniSmoke(
 			hostedPage,
 			deadline,
 			'before hosted unload Bravo',
-			{
-				hostedInstanceId: bravoBeforeUnload.hostedInstanceId,
-				awaitEventuallyContributions: false,
-			}
+			bravoBeforeUnload.hostedInstanceId
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1293,10 +1287,7 @@ export async function runLinuxOmniSmoke(
 			hostedPage,
 			deadline,
 			'before last unload',
-			{
-				hostedInstanceId: alphaBeforeLastUnload.hostedInstanceId,
-				awaitEventuallyContributions: false,
-			}
+			alphaBeforeLastUnload.hostedInstanceId
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1377,10 +1368,7 @@ export async function runLinuxOmniSmoke(
 			getTargetPage(runtime, commandRestoredBravo),
 			deadline,
 			'before suspend Bravo',
-			{
-				hostedInstanceId: commandRestoredBravo.hostedInstanceId,
-				awaitEventuallyContributions: false,
-			}
+			commandRestoredBravo.hostedInstanceId
 		);
 		shellPage = getShellPage(runtime);
 		await suspendWorkbenchThroughSmokeDriver(
@@ -1425,10 +1413,7 @@ export async function runLinuxOmniSmoke(
 			bravoPage,
 			deadline,
 			'before crash Bravo',
-			{
-				hostedInstanceId: restoredBravo.hostedInstanceId,
-				awaitEventuallyContributions: false,
-			}
+			restoredBravo.hostedInstanceId
 		);
 		reportLinuxOmniPhaseProgress('crash Bravo', 'starting', deadline);
 		const crashShellPage = shellPage;
@@ -2141,23 +2126,33 @@ async function quitLinuxOmniThroughKeyboard(
 }
 
 /**
- * Waits until a renderer has attempted every Eventually contribution, so any
- * unregistered dependency among them has been logged.
+ * Workbench contribution phases a settle can wait for, by lifecycle phase
+ * number (`LifecyclePhase` in `src/vs/workbench/services/lifecycle`).
  */
-async function waitForLinuxOmniEventuallyContributions(
+const linuxOmniContributionPhases = {
+	Restored: 3,
+	Eventually: 4,
+} as const;
+
+/**
+ * Waits until a renderer has attempted every contribution of one phase, so
+ * any unregistered dependency among them has been logged.
+ */
+async function waitForLinuxOmniContributions(
 	page: Page,
 	deadline: number,
-	description: string
+	description: string,
+	phase: keyof typeof linuxOmniContributionPhases
 ): Promise<void> {
+	const markName = 'code/didCreateWorkbenchContributions/' +
+		linuxOmniContributionPhases[phase];
 	try {
 		await runLinuxOmniBoundedProbe(
 			deadline,
-			`${description} (Eventually contributions)`,
+			`${description} (${phase} contributions)`,
 			() => page.waitForFunction(
-				() => performance.getEntriesByName(
-					'code/didCreateWorkbenchContributions/4'
-				).length > 0,
-				undefined,
+				name => performance.getEntriesByName(name).length > 0,
+				markName,
 				{
 					polling: pollIntervalMs,
 					timeout: getRemainingTimeout(deadline),
@@ -2166,50 +2161,44 @@ async function waitForLinuxOmniEventuallyContributions(
 		);
 	} catch (error) {
 		throw new Error(
-			`${description}: Eventually contributions did not finish: ` +
+			`${description}: ${phase} contributions did not finish: ` +
 				(error instanceof Error ? error.message : String(error))
 		);
 	}
 }
 
 /**
- * Options for settling one renderer's service registration output.
- */
-interface ILinuxOmniOutputSettleOptions {
-	readonly hostedInstanceId?: string;
-	/**
-	 * Also waits until the renderer has attempted every Eventually
-	 * contribution. A busy renderer creates those one per idle callback,
-	 * forced every 3 seconds, so a fresh one can take minutes on a loaded
-	 * host; reserve this for the renderers still live at the end of a launch.
-	 */
-	readonly awaitEventuallyContributions: boolean;
-}
-
-/**
- * Round-trips a console marker from one renderer through the scanned stderr,
- * optionally after its Eventually contributions. Console messages reach stderr
- * in order, so the marker proves that every message the renderer logged before
+ * Round-trips a console marker from one renderer through the scanned stderr
+ * once its contributions have been created. Console messages reach stderr in
+ * order, so the marker proves that every message the renderer logged before
  * it, including unregistered service dependencies, has been scanned. Callers
  * settle a renderer before tearing it down, because messages still in flight
  * from a destroyed renderer can be lost.
+ *
+ * The shell creates its Eventually contributions within a second, so a settle
+ * waits for them. A hosted workbench creates its Eventually contributions one
+ * per idle callback, which took minutes on a loaded host, so a settle waits
+ * only for its Restored contributions; Eventually ones count if they ran.
  */
 async function settleLinuxOmniServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner,
 	page: Page,
 	deadline: number,
 	checkpoint: string,
-	options: ILinuxOmniOutputSettleOptions
+	hostedInstanceId?: string
 ): Promise<void> {
-	const pageDescription = options.hostedInstanceId === undefined
+	const pageDescription = hostedInstanceId === undefined
 		? `Omni shell ${page.url()}`
-		: `hosted instance ${options.hostedInstanceId} ${page.url()}`;
+		: `hosted instance ${hostedInstanceId} ${page.url()}`;
 	const description = `${checkpoint} service registration settle for ` +
 		pageDescription;
 
-	if (options.awaitEventuallyContributions) {
-		await waitForLinuxOmniEventuallyContributions(page, deadline, description);
-	}
+	await waitForLinuxOmniContributions(
+		page,
+		deadline,
+		description,
+		hostedInstanceId === undefined ? 'Eventually' : 'Restored'
+	);
 
 	const marker = `hucode-linux-omni-smoke-settle-${randomUUID()}`;
 	let disposeListener: (() => void) | undefined;
@@ -2247,8 +2236,7 @@ async function settleLinuxOmniServiceRegistrationOutput(
 }
 
 /**
- * Settles the Omni shell and every live hosted workbench of one runtime after
- * their Eventually contributions.
+ * Settles the Omni shell and every live hosted workbench of one runtime.
  */
 async function settleLinuxOmniRuntimeServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner,
@@ -2260,8 +2248,7 @@ async function settleLinuxOmniRuntimeServiceRegistrationOutput(
 		scanner,
 		getShellPage(runtime),
 		deadline,
-		checkpoint,
-		{ awaitEventuallyContributions: true }
+		checkpoint
 	);
 	for (const target of runtime.inventory.workbenches) {
 		await settleLinuxOmniServiceRegistrationOutput(
@@ -2269,10 +2256,7 @@ async function settleLinuxOmniRuntimeServiceRegistrationOutput(
 			getTargetPage(runtime, target),
 			deadline,
 			checkpoint,
-			{
-				hostedInstanceId: target.hostedInstanceId,
-				awaitEventuallyContributions: true,
-			}
+			target.hostedInstanceId
 		);
 	}
 }

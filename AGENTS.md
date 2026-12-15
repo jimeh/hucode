@@ -308,10 +308,10 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   holds the shared matcher and line scanner. `scripts/code.sh` already exports
   that variable, so a run through `scripts/hucode.sh` cannot show that a smoke
   sets it for the packaged app. Do not wait for
-  `code/didCreateWorkbenchContributions/4` at every lifecycle step: a busy
-  renderer creates one Eventually contribution per idle callback, forced every
-  3 seconds, and a freshly restored hosted workbench took minutes on a loaded
-  host.
+  `code/didCreateWorkbenchContributions/4` in a hosted workbench: it creates
+  one Eventually contribution per idle callback, forced every 3 seconds, and
+  took minutes on a loaded host. The Omni smoke waits for `/3` there and for
+  `/4` only in the shell, which reaches it within a second.
 - The serve-web Omni smoke has a known intermittent trigger, seen in CI since
   at least 1.145.1: shortly after a hosted unload, Chromium aborts every
   request and WebSocket of the shell page while a new iframe loads. The cause
