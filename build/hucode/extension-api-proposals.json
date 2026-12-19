@@ -1,7 +1,7 @@
 {
 	"source": {
-		"version": "1.150.0",
-		"commit": "c1c08d4bc39acf595a956a93846b9cd257d466af"
+		"version": "1.151.1",
+		"commit": "5333c1dd678257d8b3d71cbd683e0923ad2d3d0d"
 	},
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
@@ -196,11 +196,13 @@
 			"quickDiffProvider",
 			"remoteCodingAgents",
 			"shareProvider",
+			"structuralDiff",
 			"tabInputMultiDiff",
 			"tabInputTextMerge",
 			"tokenInformation",
 			"treeItemMarkdownLabel",
-			"treeViewMarkdownMessage"
+			"treeViewMarkdownMessage",
+			"workspaceTrust"
 		],
 		"GitHub.copilot": [
 			"inlineCompletionsAdditions",
@@ -423,6 +425,9 @@
 		"vscode-airlock.airlock": [
 			"remoteAgentHost",
 			"chatArtifactIntegrations"
+		],
+		"alexdima.terminal-agent-sessions": [
+			"remoteAgentHost"
 		]
 	}
 }
