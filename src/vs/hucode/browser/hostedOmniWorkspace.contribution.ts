@@ -458,7 +458,7 @@ registerHostedProjectSidebarCommand(
 	localize2('collapseAllProjects', 'Collapse All')
 );
 
-registerAction2(class extends Action2 {
+registerOmniShellAction2(OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID, class extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID,

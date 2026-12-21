@@ -17,7 +17,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from
@@ -67,6 +67,7 @@ import {
 } from '../../../../platform/window/common/hucodeHostedShellService.js';
 import {
 	CLOSE_WORKSPACE_COMMAND_ID,
+	OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID,
 	UNLOAD_CURRENT_WORKTREE_COMMAND_ID,
 } from
 	'../../../../platform/window/common/hucodeOmniCommandRouting.js';
@@ -2369,6 +2370,58 @@ suite('ProjectSwitcherContribution', () => {
 			}
 
 			assert.deepStrictEqual(unloadedItems, [worktree, workbench]);
+		});
+
+	test('opens the context-menu worktree in a new window, not the focused row',
+		async () => {
+			const alpha = worktreeItem({ worktreePath: '/repo/alpha' });
+			const bravo = worktreeItem({ worktreePath: '/repo/bravo' });
+			const calls: string[] = [];
+			const host = prototypeHost(ProjectSwitcherWidget.prototype, {
+				tree: { getFocus: () => [alpha], getSelection: () => [alpha] },
+				getHostedWorkbenchInstance: () => undefined,
+				commandService: {
+					executeCommand: async (id: string) => {
+						calls.push(`command:${id}`);
+					},
+				},
+				hostService: {},
+				shellService: {
+					prepareWorkspaceForStandaloneOpen: async (
+						request: { readonly folderUri: UriComponents }
+					) => {
+						calls.push(`prepare:${request.folderUri.path}`);
+						return 'opened';
+					},
+				},
+				projectManagerService: {
+					setLastActiveWorktree: async (
+						projectId: string,
+						worktreePath: string
+					) => {
+						calls.push(`setLastActive:${projectId}:${worktreePath}`);
+					},
+				},
+				notificationService: {},
+			});
+			const getContextActions = Reflect.get(
+				ProjectSwitcherWidget.prototype,
+				'getContextActions'
+			) as (this: object, item: ProjectSwitcherItem) => readonly {
+				readonly id: string;
+				run(): Promise<void>;
+			}[];
+
+			const action = getContextActions.call(host, bravo).find(candidate =>
+				candidate.id === OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID
+			);
+			assert.ok(action);
+			await action.run();
+
+			assert.deepStrictEqual(calls, [
+				'prepare:/repo/bravo',
+				'setLastActive:project-1:/repo/bravo',
+			]);
 		});
 
 	test('persists user project collapse changes outside tree synchronization', () => {

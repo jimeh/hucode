@@ -2486,8 +2486,16 @@ export class ProjectSwitcherWidget extends Disposable {
 							'openWorktreeInNewWindow',
 							'Open in New Window'
 						),
-					run: () => this.commandService.executeCommand(
-						OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID
+					run: () => openSelectionInStandaloneWindow(
+						getItemSelectionTarget(item),
+						this.hostService,
+						this.shellService,
+						this.projectManagerService,
+						this.notificationService,
+						localize(
+							'openWorktreeSelectionMissing',
+							'Select a worktree first.'
+						)
 					),
 				}),
 			];
