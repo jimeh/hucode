@@ -30,6 +30,8 @@ import { IContext, IContextKeyService } from
 	'../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from
 	'../../../../platform/instantiation/common/instantiation.js';
+import { TestInstantiationService } from
+	'../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from
 	'../../../../platform/notification/common/notification.js';
 import { ILabelService } from
@@ -2207,6 +2209,114 @@ suite('ProjectSwitcherContribution', () => {
 			{ projectId: 'project-1', worktreePath: '/repo/feature' }
 		);
 	});
+
+	test('opens the clicked row while the tree focus is on another row',
+		async () => {
+			const alpha = worktreeItem({ worktreePath: '/repo/alpha' });
+			const bravo = worktreeItem({ worktreePath: '/repo/bravo' });
+			const separator: ProjectSwitcherItem = {
+				id: 'separator',
+				handle: 'separator',
+				kind: 'separator',
+				label: '',
+				contextValue: '',
+			};
+			const calls: string[] = [];
+			const finished = new DeferredPromise<void>();
+			const didOpen = disposables.add(new Emitter<{
+				readonly element: ProjectSwitcherItem;
+			}>());
+			const services = disposables.add(new TestInstantiationService());
+			services.stubInstance(ProjectSwitcherRenderer, {});
+			services.stubInstance(ProjectSwitcherDragAndDrop, {});
+			services.stubInstance(WorkbenchObjectTree, {
+				contextKeyService: {
+					createKey: () => ({ set: () => undefined }),
+				},
+				onDidChangeSelection: Event.None,
+				onDidChangeFocus: Event.None,
+				onDidChangeCollapseState: Event.None,
+				onContextMenu: Event.None,
+				onDidOpen: didOpen.event,
+				getFocus: () => [alpha],
+				getSelection: () => [alpha],
+				dispose: () => undefined,
+			} as unknown as WorkbenchObjectTree<unknown, void>);
+			const widget = disposables.add(new ProjectSwitcherWidget(
+				services,
+				{} as never,
+				{
+					createKey: () => ({ set: () => undefined }),
+				} as unknown as IContextKeyService,
+				{
+					onDidChangeProjects: Event.None,
+					onDidChangeGitWorktreeTargets: Event.None,
+					clearGitWorktreeTargets: async () => undefined,
+					getProjects: () => new Promise<readonly ProjectRecord[]>(
+						() => undefined
+					),
+					setLastActiveWorktree: async (
+						projectId: string,
+						worktreePath: string
+					) => {
+						calls.push(`setLastActive:${projectId}:${worktreePath}`);
+					},
+				} as unknown as IProjectManagerService,
+				{
+					onDidChangeWorkspaceFolders: Event.None,
+					onDidChangeWorkbenchState: Event.None,
+					getWorkbenchState: () => WorkbenchState.EMPTY,
+				} as unknown as IWorkspaceContextService,
+				{} as unknown as INotificationService,
+				{
+					executeCommand: async (id: string) => {
+						calls.push(`command:${id}`);
+						finished.complete();
+					},
+				} as unknown as ICommandService,
+				{
+					get: () => undefined,
+					store: () => undefined,
+				} as unknown as IStorageService,
+				{ isOmniWindow: true } as IWorkbenchEnvironmentService,
+				{
+					onDidChangeState: Event.None,
+					setProjectSwitcherNavigationState: async () => undefined,
+					setProjectSwitcherSectionOrder: async () => undefined,
+					setHostedWorkbenchRestorePolicy: async () => undefined,
+					getState: () => new Promise<IHucodeHostedWorkspaceState>(
+						() => undefined
+					),
+					focusNormalWindowByPath: async () => false,
+					openWorkspace: async (path: string, projectId?: string) => {
+						calls.push(`openWorkspace:${path}:${projectId}`);
+						return hostedState();
+					},
+					focusWorkspace: async () => {
+						calls.push('focusWorkspace');
+						finished.complete();
+					},
+				} as unknown as IHucodeShellControllerService,
+				{ onDidChangeFocus: Event.None } as unknown as IHostService,
+				{} as never,
+				{
+					onDidChangeConfiguration: Event.None,
+					getValue: () => undefined,
+				} as unknown as IConfigurationService,
+				{ warn: () => undefined } as never,
+			));
+			widget.render(mainWindow.document.createElement('div'));
+
+			didOpen.fire({ element: separator });
+			didOpen.fire({ element: bravo });
+			await finished.p;
+
+			assert.deepStrictEqual(calls, [
+				'openWorkspace:/repo/bravo:project-1',
+				'setLastActive:project-1:/repo/bravo',
+				'focusWorkspace',
+			]);
+		});
 
 	test('routes both context-menu unload actions through the sidebar handler',
 		async () => {

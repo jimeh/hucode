@@ -10,9 +10,6 @@ import { INotificationService } from
 import { IProjectManagerService } from
 	'../../platform/projectManager/common/projectManager.js';
 import { IHostService } from '../../workbench/services/host/browser/host.js';
-import {
-	IHucodeHostedWorkspaceState,
-} from '../common/omniWindow.js';
 import { IHucodeShellControllerService } from
 	'../../platform/window/common/hucodeShellControllerService.js';
 import { IProjectSwitcherSelectionTarget } from
@@ -21,7 +18,8 @@ import { setLastActiveWorktreeBestEffort } from
 	'./projectSwitcher/openProjectSwitcherTarget.js';
 
 /**
- * Opens a selected worktree target inside an Omni hosted workspace.
+ * Opens the selected worktree target in the Omni window, or notifies when
+ * nothing is selected.
  */
 export async function openSelectionInOmniWindow(
 	selection: IProjectSwitcherSelectionTarget | undefined,
@@ -29,34 +27,50 @@ export async function openSelectionInOmniWindow(
 	projectManagerService: IProjectManagerService,
 	notificationService: INotificationService,
 	noSelectionMessage: string
-): Promise<IHucodeHostedWorkspaceState | undefined> {
+): Promise<void> {
 	if (!selection) {
 		notificationService.info(noSelectionMessage);
-		return undefined;
+		return;
 	}
 
+	await openTargetInOmniWindow(
+		selection,
+		shellService,
+		projectManagerService
+	);
+}
+
+/**
+ * Opens a worktree target as a hosted workspace and focuses it, or focuses the
+ * normal window that already owns the path.
+ */
+export async function openTargetInOmniWindow(
+	target: IProjectSwitcherSelectionTarget,
+	shellService: IHucodeShellControllerService,
+	projectManagerService: IProjectManagerService
+): Promise<void> {
 	if (await focusNormalWindowByPathBestEffort(
 		shellService,
-		selection.worktreePath
+		target.worktreePath
 	)) {
 		await setLastActiveWorktreeBestEffort(
 			projectManagerService,
-			selection.projectId,
-			selection.worktreePath
+			target.projectId,
+			target.worktreePath
 		);
-		return undefined;
+		return;
 	}
 
-	const state = await shellService.openWorkspace(
-		selection.worktreePath,
-		selection.projectId
+	await shellService.openWorkspace(
+		target.worktreePath,
+		target.projectId
 	);
 	await setLastActiveWorktreeBestEffort(
 		projectManagerService,
-		selection.projectId,
-		selection.worktreePath
+		target.projectId,
+		target.worktreePath
 	);
-	return state;
+	await shellService.focusWorkspace();
 }
 
 /**

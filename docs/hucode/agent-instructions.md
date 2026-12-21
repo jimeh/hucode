@@ -511,6 +511,13 @@ human-facing guides rather than replacing them.
   view/container. Keep Explorer/SCM/Search out of the Omni sidebar by routing
   Projects focus through the shell part and leaving sidebar pane-composite
   opens as no-ops in the Omni pane-composite service.
+- The Projects tree is clickable before the shell's `AfterRestored`
+  contributions exist, because those are created in idle callbacks after
+  restore. A command or row action must not depend on state that such a
+  contribution registers: resolve services directly, or the action is lost
+  while the shell is starting.
+- An opened Projects row must act on the item in the open event. The tree's
+  focus can return to the active workbench before asynchronous work runs.
 - View and view-container registries are renderer-local. For hosted Omni
   workbenches, suppress redundant UI by deregistering the view/container in the
   hosted renderer instead of persisting hidden state, or regular workbench
