@@ -671,6 +671,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HUCODE_ELECTRON_PREFETCHED: "1"
+          # The minified desktop bundle runs in a child Node process with
+          # V8's default heap, which exhausts its ~2 GB limit on the
+          # macos-15 arm64 runner.
+          NODE_OPTIONS: --max-old-space-size=8192
 
       - name: Smoke test standalone CLI
         if: matrix.arch != 'armhf'
