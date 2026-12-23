@@ -571,10 +571,12 @@ upgrades. Update them deliberately instead of treating the failure as noise:
   patch was reapplied correctly, so confirm the behavior before changing the
   pattern.
 
-Run a full `pnpm run test-node` pass on upgrade branches; it takes under a
-minute and runs against the same esbuild-transpiled `out/` that Hucode CI
-uses, so local results predict the CI Unit Tests job. Run additional targeted
-tests for touched Hucode areas when available.
+Run a full `pnpm run test-node` pass on upgrade branches. It runs against the
+same esbuild-transpiled `out/` that Hucode CI uses, so local results predict
+the CI Unit Tests job. Expect it to take several minutes, and longer on a slow
+or busy machine; the "Run Node unit tests" step of a recent Hucode CI run shows
+the current duration. Run additional targeted tests for touched Hucode areas
+when available.
 
 Run the complete generated Hucode Electron suite list too. Resolve it with
 `node build/hucode/test-suites.ts --runner electron`; do not replace it with a
@@ -901,6 +903,16 @@ it tested. Starting this run is part of validating a published series, but ask
 first if the user authorized only local work. Until it passes, do not describe
 the upgrade as ready to release, and do not create the release tag: the tag
 build would be the first test of packaging on the new baseline.
+
+A passing run does not show how close a target is to its memory limit. The
+desktop bundle grows with upstream: on 1.151.1 this run passed, then the
+v0.0.107 tag build failed twice on darwin-arm64, although only release metadata
+had changed. If an app build fails, look in its log for
+`JavaScript heap out of memory` after the `[bundle]` line for `out-vscode-min`.
+The limit is `--max-old-space-size` in `NODE_OPTIONS` on the "Build release app"
+step of `.github/workflows/hucode-release-build.yml`. The bundle runs in a child
+Node process, so the heap flag on the `gulp` script in `package.json` does not
+reach it. Raise the limit instead of rerunning until a build passes.
 
 For a published upgrade intended to become the active development line, move
 the GitHub default branch only after exact-head CI passes and both required
