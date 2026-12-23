@@ -2776,13 +2776,19 @@ suite('ProjectSwitcherContribution', () => {
 		});
 	});
 
-	test('steps past a history entry whose folder is missing', async () => {
+	test('drops a history entry whose folder is missing', async () => {
 		const errors: unknown[] = [];
 		const opened: string[] = [];
 		const host = prototypeHost(ProjectSwitcherWidget.prototype, {
-			worktreeNavigationHistory: ['/repo/a', '/repo/missing', '/repo/c']
-				.map(worktreePath => ({ projectId: 'project-1', worktreePath })),
-			worktreeNavigationIndex: 2,
+			worktreeNavigationHistory: [
+				'/repo/a', '/repo/c', '/repo/missing', '/repo/c', '/repo/d',
+			].map(worktreePath => ({ projectId: 'project-1', worktreePath })),
+			worktreeNavigationIndex: 3,
+			hasSeededNavigationHistory: true,
+			getActiveSelectionTarget: () => ({
+				projectId: 'project-1',
+				worktreePath: '/repo/c',
+			}),
 			projects: [projectRecord()],
 			isNavigatingWorktreeHistory: false,
 			projectManagerService: {
@@ -2809,18 +2815,27 @@ suite('ProjectSwitcherContribution', () => {
 			notificationService: { error: (value: unknown) => errors.push(value) },
 			canGoBackContext: { set: () => undefined },
 			canGoForwardContext: { set: () => undefined },
-		}) as unknown as { goBack(): Promise<void> };
+		}) as unknown as {
+			goBack(): Promise<void>;
+			recordActiveWorktree(projects: readonly ProjectRecord[]): void;
+		};
 
 		await host.goBack();
+		// Publishing the navigation state makes the shell emit a state change,
+		// which records the workbench that is still active.
+		host.recordActiveWorktree([projectRecord()]);
 		await host.goBack();
 
 		assert.deepStrictEqual({
 			opened,
 			errors,
+			history: (Reflect.get(host, 'worktreeNavigationHistory') as
+				{ worktreePath: string }[]).map(target => target.worktreePath),
 			index: Reflect.get(host, 'worktreeNavigationIndex'),
 		}, {
 			opened: ['/repo/missing', '/repo/a'],
 			errors: [`The folder is missing or unavailable: '/repo/missing'`],
+			history: ['/repo/a', '/repo/c', '/repo/d'],
 			index: 0,
 		});
 	});

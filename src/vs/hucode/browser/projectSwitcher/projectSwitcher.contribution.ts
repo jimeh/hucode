@@ -1766,13 +1766,36 @@ export class ProjectSwitcherWidget extends Disposable {
 		} catch (error) {
 			// A missing folder must not block the entries beyond it.
 			if (isHucodeWorkspaceUnavailableError(error)) {
-				this.worktreeNavigationIndex = nextIndex;
+				this.removeFromNavigationHistory(historyTarget);
 			}
 			this.notificationService.error(getErrorMessage(error));
 		} finally {
 			this.isNavigatingWorktreeHistory = false;
 			this.updateNavigationContexts();
 		}
+	}
+
+	/**
+	 * Removes a target from the history and joins equal neighbors. The current
+	 * position stays on the entry of the active workbench, because recording
+	 * that workbench again would otherwise truncate the history.
+	 */
+	private removeFromNavigationHistory(
+		removed: IProjectSwitcherSelectionTarget
+	): void {
+		const history: IProjectSwitcherSelectionTarget[] = [];
+		let index = -1;
+		this.worktreeNavigationHistory.forEach((target, position) => {
+			if (!selectionTargetsEqual(target, removed) &&
+				!selectionTargetsEqual(target, history.at(-1))) {
+				history.push(target);
+			}
+			if (position === this.worktreeNavigationIndex) {
+				index = history.length - 1;
+			}
+		});
+		this.worktreeNavigationHistory = history;
+		this.worktreeNavigationIndex = index;
 	}
 
 	private async loadCachedProjects(): Promise<void> {
