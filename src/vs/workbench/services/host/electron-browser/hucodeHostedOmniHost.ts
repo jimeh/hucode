@@ -69,7 +69,8 @@ type WindowControlsOptions =
 	Parameters<INativeHostService['updateWindowControls']>[0];
 
 /**
- * Sends a hosted workbench's window control updates only while it is shown.
+ * Sends a hosted workbench's window control colors and height only while it
+ * is shown.
  *
  * All workbenches of an Omni window share its native window controls, and
  * hidden ones repaint their chrome too. Their updates wait here and apply
@@ -102,6 +103,10 @@ export class HucodeHostedWindowControls extends Disposable {
 	}
 
 	async update(options: WindowControlsOptions): Promise<void> {
+		// Dimming follows dialogs, of the shell too, rather than this workbench.
+		if (options.dimmed !== undefined) {
+			return this.send(options);
+		}
 		this.latest = { ...this.latest, ...options };
 		if (this.isShown) {
 			await this.send(options);
@@ -114,15 +119,8 @@ export class HucodeHostedWindowControls extends Disposable {
 		}
 		const wasShown = this.isShown;
 		this.isShown = state.active && state.visible;
-		if (this.isShown === wasShown) {
-			return;
-		}
-		// The shell dims the controls too, so only undo dimming of our own.
-		const dimmed = this.latest?.dimmed || undefined;
-		if (this.isShown && this.latest) {
-			void this.send({ ...this.latest, dimmed }).catch(onUnexpectedError);
-		} else if (!this.isShown && dimmed) {
-			void this.send({ dimmed: false }).catch(onUnexpectedError);
+		if (this.isShown && !wasShown && this.latest) {
+			void this.send(this.latest).catch(onUnexpectedError);
 		}
 	}
 }

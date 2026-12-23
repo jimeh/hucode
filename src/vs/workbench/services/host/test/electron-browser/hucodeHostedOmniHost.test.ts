@@ -284,7 +284,7 @@ suite('HucodeHostedOmniHost', () => {
 		);
 	});
 
-	test('sends window control updates only while the workbench is shown', async () => {
+	test('sends window control colors and height only while the workbench is shown', async () => {
 		const shell = createShellService();
 		const sent: Parameters<INativeHostService['updateWindowControls']>[0][] = [];
 		const controls = disposables.add(new HucodeHostedWindowControls(
@@ -293,13 +293,14 @@ suite('HucodeHostedOmniHost', () => {
 		));
 
 		await controls.update({ height: 35 });
-		await controls.update({ backgroundColor: 'red', foregroundColor: 'white', dimmed: false });
+		await controls.update({ backgroundColor: 'red', foregroundColor: 'white' });
+		await controls.update({ dimmed: true });
 		const whileHidden = sent.splice(0);
 		shell.stateEmitter.fire(hostedState(true, true));
 		const onShown = sent.splice(0);
 		await controls.update({ backgroundColor: 'blue' });
 		shell.stateEmitter.fire(HUCODE_UNAVAILABLE_HOSTED_SHELL_STATE);
-		await controls.update({ dimmed: true });
+		await controls.update({ foregroundColor: 'black' });
 		const whileShown = sent.splice(0);
 		shell.stateEmitter.fire(hostedState(false, false));
 		await controls.update({ backgroundColor: 'green' });
@@ -308,11 +309,11 @@ suite('HucodeHostedOmniHost', () => {
 		const onShownAgain = sent.splice(0);
 
 		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain }, {
-			whileHidden: [],
-			onShown: [{ height: 35, backgroundColor: 'red', foregroundColor: 'white', dimmed: undefined }],
-			whileShown: [{ backgroundColor: 'blue' }, { dimmed: true }],
-			onceHiddenAgain: [{ dimmed: false }],
-			onShownAgain: [{ height: 35, backgroundColor: 'green', foregroundColor: 'white', dimmed: true }],
+			whileHidden: [{ dimmed: true }],
+			onShown: [{ height: 35, backgroundColor: 'red', foregroundColor: 'white' }],
+			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }],
+			onceHiddenAgain: [],
+			onShownAgain: [{ height: 35, backgroundColor: 'green', foregroundColor: 'black' }],
 		});
 	});
 
