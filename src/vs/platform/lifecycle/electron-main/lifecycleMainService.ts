@@ -20,6 +20,7 @@ import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../wo
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
 import { getAllWindowsExcludingOffscreen } from '../../windows/electron-main/windows.js';
+import { IHucodeWindowUnloadParticipant, runHucodeWindowUnloadParticipant } from './hucodeWindowUnloadParticipant.js';
 
 export const ILifecycleMainService = createDecorator<ILifecycleMainService>('lifecycleMainService');
 
@@ -164,6 +165,11 @@ export interface ILifecycleMainService {
 	setRelaunchHandler(handler: IRelaunchHandler): void;
 
 	/**
+	 * Sets the Hucode participant that unloads the workbenches hosted in a window.
+	 */
+	setHucodeWindowUnloadParticipant(participant: IHucodeWindowUnloadParticipant): void;
+
+	/**
 	 * Shutdown the application normally. All lifecycle event handlers are triggered.
 	 */
 	quit(willRestart?: boolean): Promise<boolean /* veto */>;
@@ -259,6 +265,7 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 	private readonly phaseWhen = new Map<LifecycleMainPhase, Barrier>();
 
 	private relaunchHandler: IRelaunchHandler | undefined = undefined;
+	private hucodeWindowUnloadParticipant: IHucodeWindowUnloadParticipant | undefined = undefined;
 
 	constructor(
 		@ILogService private readonly logService: ILogService,
@@ -550,11 +557,19 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 		// first ask the window itself if it vetos the unload
 		const windowUnloadReason = this._quitRequested ? UnloadReason.QUIT : reason;
-		const veto = await this.onBeforeUnloadWindowInRenderer(window, windowUnloadReason);
+		const unloadToken = this.oneTimeListenerTokenGenerator++;
+		const veto = await this.onBeforeUnloadWindowInRenderer(window, windowUnloadReason, unloadToken);
 		if (veto) {
 			this.trace(`Lifecycle#unload() - veto in renderer (window ID ${window.id})`);
 
 			return this.handleWindowUnloadVeto(veto);
+		}
+
+		// Hucode: then unload the workbenches hosted in the window, which can veto too
+		if (await runHucodeWindowUnloadParticipant(this.hucodeWindowUnloadParticipant, { window, reason: windowUnloadReason, preparationId: `vscode:ok${unloadToken}` }, this.logService)) {
+			this.trace(`Lifecycle#unload() - veto in hosted workbench (window ID ${window.id})`);
+
+			return this.handleWindowUnloadVeto(true);
 		}
 
 		// finally if there are no vetos, unload the renderer
@@ -586,9 +601,8 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 		}
 	}
 
-	private onBeforeUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
+	private onBeforeUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason, oneTimeEventToken: number): Promise<boolean /* veto */> {
 		return new Promise<boolean>(resolve => {
-			const oneTimeEventToken = this.oneTimeListenerTokenGenerator++;
 			const okChannel = `vscode:ok${oneTimeEventToken}`;
 			const cancelChannel = `vscode:cancel${oneTimeEventToken}`;
 
@@ -686,6 +700,10 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 	setRelaunchHandler(handler: IRelaunchHandler): void {
 		this.relaunchHandler = handler;
+	}
+
+	setHucodeWindowUnloadParticipant(participant: IHucodeWindowUnloadParticipant): void {
+		this.hucodeWindowUnloadParticipant = participant;
 	}
 
 	async relaunch(options?: IRelaunchOptions): Promise<void> {

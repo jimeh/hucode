@@ -11,7 +11,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { AbstractLifecycleService } from '../common/lifecycleService.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
-import { Promises, disposableTimeout, raceCancellation } from '../../../../base/common/async.js';
+import { Promises, disposableTimeout, raceCancellation, timeout } from '../../../../base/common/async.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 
@@ -44,8 +44,19 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 				willRestart?: boolean;
 			};
 			const preparationId = reply.preparationId ?? reply.okChannel;
+			if (reply.preparationId && this.shutdownPreparationId === preparationId) {
+				return; // Hucode: resent to a hosted workbench that did receive it while loading
+			}
 			this.beginShutdownPreparation(preparationId);
 			this.logService.trace(`[lifecycle] onBeforeUnload (reason: ${reply.reason}, willRestart: ${!!reply.willRestart})`);
+
+			// Hucode: a hosted workbench that was stuck can already have been given up on
+			if (reply.preparationId) {
+				await timeout(0);
+				if (this.shutdownPreparationId !== preparationId) {
+					return;
+				}
+			}
 
 			// trigger onBeforeShutdown events and veto collecting
 			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart);

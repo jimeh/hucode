@@ -255,6 +255,8 @@ Important lifecycle rules:
   `LifecyclePhase.Restored`
 - unload and app quit must run the normal renderer unload handshake before a
   hosted `WebContentsView` is destroyed
+- on desktop, the main process runs that handshake as part of the owning
+  window's unload, and a veto from any hosted workbench keeps the window open
 - hosted browser views owned by a workspace must be destroyed separately
 - desired-loaded workbenches not selected for eager startup are represented as
   `dormant` without creating a renderer; activation materializes them on demand

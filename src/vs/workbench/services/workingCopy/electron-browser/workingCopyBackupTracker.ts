@@ -20,7 +20,7 @@ import { WorkingCopyBackupTracker } from '../common/workingCopyBackupTracker.js'
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IEditorService } from '../../editor/common/editorService.js';
 import { SaveReason } from '../../../common/editor.js';
-import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
+import { INativeWorkbenchEnvironmentService } from '../../environment/electron-browser/environmentService.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { Promises, raceCancellation } from '../../../../base/common/async.js';
@@ -40,7 +40,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@INativeHostService private readonly nativeHostService: INativeHostService,
 		@ILogService logService: ILogService,
-		@IEnvironmentService private readonly environmentService: IEnvironmentService,
+		@INativeWorkbenchEnvironmentService private readonly environmentService: INativeWorkbenchEnvironmentService,
 		@IProgressService private readonly progressService: IProgressService,
 		@IWorkingCopyEditorService workingCopyEditorService: IWorkingCopyEditorService,
 		@IEditorService editorService: IEditorService,
@@ -195,6 +195,10 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			return modifiedWorkingCopies; // always backup closing extension development window without asking to speed up debugging
 		}
 
+		if (!this.environmentService.backupPath) {
+			return []; // never claim a backup that only exists in memory
+		}
+
 		switch (reason) {
 
 			// Window Close
@@ -203,7 +207,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 					return modifiedWorkingCopies; // backup if a workspace/folder is open and onExitAndWindowClose is configured
 				}
 
-				if (isMacintosh || await this.nativeHostService.getWindowCount() > 1) {
+				if (isMacintosh || this.environmentService.isHostedOmniWorkspace /* closing never quits */ || await this.nativeHostService.getWindowCount() > 1) {
 					if (this.contextService.getWorkbenchState() !== WorkbenchState.EMPTY) {
 						return modifiedWorkingCopies.filter(modifiedWorkingCopy => modifiedWorkingCopy.capabilities & WorkingCopyCapabilities.Scratchpad); // backup scratchpads automatically to avoid user confirmation
 					}

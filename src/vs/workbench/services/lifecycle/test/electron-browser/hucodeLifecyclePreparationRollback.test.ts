@@ -15,6 +15,7 @@ import { workbenchInstantiationService } from '../../../../test/electron-browser
 suite('Hucode lifecycle preparation rollback', () => {
 	let lifecycleService: TestLifecycleService;
 	let willUnloadListener: IpcRendererListener | undefined;
+	let beforeUnloadListener: IpcRendererListener | undefined;
 	const disposables = new DisposableStore();
 
 	class TestLifecycleService extends NativeLifecycleService {
@@ -39,6 +40,9 @@ suite('Hucode lifecycle preparation rollback', () => {
 			if (channel === 'vscode:onWillUnload') {
 				willUnloadListener = listener;
 			}
+			if (channel === 'vscode:onBeforeUnload') {
+				beforeUnloadListener = listener;
+			}
 			return originalOn.call(ipcRenderer, channel, listener);
 		};
 		try {
@@ -54,7 +58,55 @@ suite('Hucode lifecycle preparation rollback', () => {
 
 	teardown(() => {
 		willUnloadListener = undefined;
+		beforeUnloadListener = undefined;
 		disposables.clear();
+	});
+
+	/** Delivers a before-unload request the way the main process sends it. */
+	async function requestBeforeUnload(preparationId?: string): Promise<void> {
+		assert.ok(beforeUnloadListener);
+		await beforeUnloadListener({} as Parameters<IpcRendererListener>[0], {
+			okChannel: 'vscode:testOk',
+			cancelChannel: 'vscode:testCancel',
+			preparationId,
+			reason: ShutdownReason.CLOSE,
+		});
+	}
+
+	test('a preparation abandoned before it started asks nothing', async () => {
+		let asked = 0;
+		disposables.add(lifecycleService.onBeforeShutdown(() => asked++));
+
+		const abandoned = requestBeforeUnload('preparation-1');
+		lifecycleService.abandonPreparation('preparation-1');
+		await abandoned;
+		const askedWhenAbandoned = asked;
+		await requestBeforeUnload('preparation-2');
+
+		assert.deepStrictEqual({ askedWhenAbandoned, asked }, {
+			askedWhenAbandoned: 0,
+			asked: 1,
+		});
+	});
+
+	test('a repeated request joins the preparation it repeats', async () => {
+		let asked = 0;
+		disposables.add(lifecycleService.onBeforeShutdown(() => asked++));
+
+		await Promise.all([
+			requestBeforeUnload('preparation-1'),
+			requestBeforeUnload('preparation-1'),
+		]);
+
+		assert.strictEqual(asked, 1);
+	});
+
+	test('a regular window asks synchronously', () => {
+		let asked = 0;
+		disposables.add(lifecycleService.onBeforeShutdown(() => asked++));
+		const pending = requestBeforeUnload();
+		assert.strictEqual(asked, 1);
+		return pending;
 	});
 
 	test('fires the shutdown rollback observable for current preparation', () => {

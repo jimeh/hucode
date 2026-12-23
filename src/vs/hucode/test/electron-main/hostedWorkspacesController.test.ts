@@ -41,12 +41,18 @@ import {
 import {
 	IHostedWorkbenchView,
 	IHostedWorkbenchViewFactory,
-	IHostedWorkspaceIpcMain,
+	IHostedUnresponsiveWorkbenchRequest,
 	IHucodeHostedRestoreCandidate,
 	IResidentHostedWorkspacesControllerOptions,
 	isHostedWorkspaceFolderUnavailableError,
 	ResidentHostedWorkspacesController,
 } from '../../electron-main/hostedWorkspacesController.js';
+import { IHostedWorkspaceIpcMain } from
+	'../../electron-main/hostedWorkbenchUnload.js';
+import {
+	HOSTED_WORKBENCH_PING_CHANNEL,
+	IHostedWorkbenchPing,
+} from '../../common/hostedWorkbenchLiveness.js';
 import {
 	createHucodeDesktopRestoreCandidates,
 	getHucodeLegacyRetainedRestoreCandidateId,
@@ -101,7 +107,11 @@ class TestWebContents extends EventEmitter {
 	private destroyed = false;
 	private focused = false;
 	private processId: number;
+	/** Everything sent to the renderer except liveness pings. */
 	readonly sent: { channel: string; request: unknown }[] = [];
+	readonly pings: IHostedWorkbenchPing[] = [];
+	autoPingReply = true;
+	dialogOpen = false;
 	readonly loadedUrls: string[] = [];
 	readonly closeCalls: Electron.CloseOpts[] = [];
 	readonly pasteCalls: number[] = [];
@@ -119,6 +129,7 @@ class TestWebContents extends EventEmitter {
 	autoPreparationRollbackReply = true;
 	sendHook: ((channel: string, request: unknown) => boolean) | undefined;
 	closeHook: (() => void) | undefined;
+	reloadHook: (() => void) | undefined;
 	deferDestroyedEvent = false;
 
 	constructor(
@@ -178,6 +189,13 @@ class TestWebContents extends EventEmitter {
 	}
 
 	send(channel: string, request: unknown): void {
+		if (channel === HOSTED_WORKBENCH_PING_CHANNEL) {
+			this.pings.push(request as IHostedWorkbenchPing);
+			if (this.autoPingReply) {
+				this.replyToPing();
+			}
+			return;
+		}
 		this.sent.push({ channel, request });
 		if (this.sendHook?.(channel, request)) {
 			return;
@@ -207,6 +225,26 @@ class TestWebContents extends EventEmitter {
 		}
 	}
 
+	/** Answers the latest ping, the way the hosted contribution does. */
+	replyToPing(): void {
+		const ping = this.pings.at(-1);
+		assert.ok(ping);
+		this.ipcMain.emitReply(ping.replyChannel, {
+			dialogOpen: this.dialogOpen,
+		});
+	}
+
+	/** Opens or closes a dialog, which the renderer reports right away. */
+	setDialogOpen(dialogOpen: boolean): void {
+		this.dialogOpen = dialogOpen;
+		this.replyToPing();
+	}
+
+	/** Zero, so that no test can signal a real process. */
+	getOSProcessId(): number {
+		return 0;
+	}
+
 	close(options: Electron.CloseOpts): void {
 		this.closeCalls.push(options);
 		this.closeHook?.();
@@ -219,6 +257,7 @@ class TestWebContents extends EventEmitter {
 	}
 
 	reload(): void {
+		this.reloadHook?.();
 		this.reloadCalls.push(Date.now());
 	}
 
@@ -256,18 +295,18 @@ class TestWebContents extends EventEmitter {
 
 class TestHostedWorkspaceIpcMain extends EventEmitter
 	implements IHostedWorkspaceIpcMain {
-	private onceRegistrationFailure: Error | undefined;
+	private registrationFailure: Error | undefined;
 
-	override once(
+	override on(
 		channel: string,
 		listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void
 	): this {
-		if (this.onceRegistrationFailure) {
-			const failure = this.onceRegistrationFailure;
-			this.onceRegistrationFailure = undefined;
+		if (this.registrationFailure) {
+			const failure = this.registrationFailure;
+			this.registrationFailure = undefined;
 			throw failure;
 		}
-		super.once(channel, listener);
+		super.on(channel, listener);
 		return this;
 	}
 
@@ -287,8 +326,8 @@ class TestHostedWorkspaceIpcMain extends EventEmitter
 		);
 	}
 
-	failNextOnceRegistration(error: Error): void {
-		this.onceRegistrationFailure = error;
+	failNextRegistration(error: Error): void {
+		this.registrationFailure = error;
 	}
 }
 
@@ -625,6 +664,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly activateApplication?: () => void;
 		readonly stat?: IResidentHostedWorkspacesControllerOptions['stat'];
 		readonly willRestart?: IResidentHostedWorkspacesControllerOptions['willRestart'];
+		readonly confirmUnresponsive?: IResidentHostedWorkspacesControllerOptions['confirmUnresponsive'];
 	} = {}) {
 		const protocolMainService = new TestProtocolMainService();
 		const ipcMain = options.ipcMain ?? new TestHostedWorkspaceIpcMain();
@@ -643,6 +683,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		const focusHostedWorkspaceByPathCalls: string[] = [];
 		const focusNormalWindowByPathCalls: string[] = [];
 		const lastActiveWorktreePathCalls: string[] = [];
+		const unresponsiveRequests: IHostedUnresponsiveWorkbenchRequest[] = [];
 		const logService = new RecordingLogService();
 		const stateChanges: ReturnType<
 			ResidentHostedWorkspacesController['getState']
@@ -767,6 +808,12 @@ suite('ResidentHostedWorkspacesController', () => {
 				// through attach with `Promise.resolve()` stay deterministic.
 				stat: options.stat ?? (async path => statSync(path)),
 				willRestart: options.willRestart,
+				registerFolderBackup: folderUri =>
+					`/backups/${basename(folderUri.fsPath)}`,
+				confirmUnresponsive: async request => {
+					unresponsiveRequests.push(request);
+					return options.confirmUnresponsive?.(request) ?? false;
+				},
 			}
 		));
 
@@ -783,6 +830,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			stateChanges,
 			trustedProcessIds,
 			trustedWebContentsIds,
+			unresponsiveRequests,
 			untrustedProcessIds,
 			untrustedWebContentsIds,
 			viewFactory,
@@ -926,7 +974,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			let current = true;
 			const opening = fixture.controller.openAdmittedWorkspace(worktreePath, undefined, () => true, () => current, async () => { entered.complete(); await save.p; });
 			await entered.p;
-			if (shutdown) { await fixture.controller.shutdownAllWorkspaces(UnloadReason.QUIT); }
+			if (shutdown) { await fixture.controller.unloadAllWorkspaces(UnloadReason.QUIT); }
 			else { current = false; }
 			save.complete();
 			await opening;
@@ -1716,7 +1764,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				const shutdownPhases: string[] = [];
 				configureUnload(harness, 0, shutdownPhases, 'ready');
 
-				await harness.controller.shutdownAllWorkspaces(
+				await harness.controller.unloadAllWorkspaces(
 					UnloadReason.QUIT
 				);
 
@@ -1751,120 +1799,94 @@ suite('ResidentHostedWorkspacesController', () => {
 					bravo: [],
 					charlie: [],
 				};
-				let releaseAlphaPreparation: (() => void) | undefined;
-				let releaseCharlieCommit: (() => void) | undefined;
-				const charlieCommitStarted = new DeferredPromise<void>();
-				for (const [
-					viewIndex,
-					path,
-					preparation,
-				] of [
-					[0, 'alpha', 'gated'],
-					[1, 'bravo', 'veto'],
-					[2, 'charlie', 'ready'],
+				// The active workbench is asked first, the others in the order
+				// they opened, each after the previous one answered.
+				const alphaPreparation = new DeferredPromise<string>();
+				let vetoBravo = true;
+				for (const [viewIndex, path] of [
+					[0, 'alpha'],
+					[1, 'bravo'],
+					[2, 'charlie'],
 				] as const) {
 					harness.viewFactory.views[viewIndex].rawWebContents.sendHook =
 						(channel, request) => {
 							if (channel === 'vscode:onBeforeUnload') {
 								phasesByPath[path].push('prepare');
-								const {
-									okChannel,
-									cancelChannel,
-								} = request as {
+								const { okChannel, cancelChannel } = request as {
 									okChannel: string;
 									cancelChannel: string;
 								};
-								if (preparation === 'gated') {
-									releaseAlphaPreparation = () =>
-										harness.ipcMain.emitReply(okChannel);
-								} else if (preparation === 'veto') {
-									harness.ipcMain.emitReply(cancelChannel);
+								if (path === 'alpha' && !alphaPreparation.isSettled) {
+									void alphaPreparation.complete(okChannel);
 								} else {
-									harness.ipcMain.emitReply(okChannel);
+									harness.ipcMain.emitReply(
+										path === 'bravo' && vetoBravo
+											? cancelChannel
+											: okChannel
+									);
 								}
 								return true;
 							}
 							if (channel === 'vscode:onWillUnload') {
 								phasesByPath[path].push('commit');
-								const { replyChannel } = request as {
-									replyChannel: string;
-								};
-								if (path === 'charlie') {
-									releaseCharlieCommit = () =>
-										harness.ipcMain.emitReply(replyChannel);
-									if (!charlieCommitStarted.isSettled) {
-										void charlieCommitStarted.complete();
-									}
-								} else {
-									harness.ipcMain.emitReply(replyChannel);
-								}
-								return true;
 							}
 							return false;
 						};
 				}
 
-				const firstShutdown = harness.controller.shutdownAllWorkspaces(
+				const firstShutdown = harness.controller.unloadAllWorkspaces(
 					UnloadReason.QUIT
 				);
-				await Promise.resolve();
+				const alphaOkChannel = await alphaPreparation.p;
 				const preparationsStartedBeforeRelease = Object.entries(
 					phasesByPath
 				).filter(([, phases]) => phases[0] === 'prepare')
 					.map(([path]) => path);
 				let secondCallResolvedBeforeRelease = false;
-				void harness.controller.shutdownAllWorkspaces(
+				const secondShutdown = harness.controller.unloadAllWorkspaces(
 					UnloadReason.QUIT
-				).then(() => {
-					secondCallResolvedBeforeRelease = true;
-				});
+				).then(() => secondCallResolvedBeforeRelease = true);
 				await Promise.resolve();
 				const resolvedBeforeRelease = secondCallResolvedBeforeRelease;
-				assert.ok(releaseAlphaPreparation);
-				releaseAlphaPreparation();
-				await charlieCommitStarted.p;
-				await new Promise<void>(resolve => setTimeout(resolve, 0));
-				const nativeDestructionBeforeFinalHandshake =
-					[...harness.browserViewMainService
-						.destroyedHostedWebContentsIds];
-				assert.ok(releaseCharlieCommit);
-				releaseCharlieCommit();
+				harness.ipcMain.emitReply(alphaOkChannel);
 				await firstShutdown;
-				await new Promise<void>(resolve => setTimeout(resolve, 0));
-				const secondCallResolvedAfterRelease =
-					secondCallResolvedBeforeRelease;
+				await secondShutdown;
+				const firstPhasesByPath = structuredClone(phasesByPath);
+				const shutdownState = toContractState(harness.controller);
+
+				for (const phases of Object.values(phasesByPath)) {
+					phases.length = 0;
+				}
+				vetoBravo = false;
+				await harness.controller.unloadAllWorkspaces(UnloadReason.QUIT);
 				const pathByWebContentsId = new Map([
 					[1, 'alpha'],
 					[2, 'bravo'],
 					[3, 'charlie'],
 				]);
-				const nativeDestructionOrder =
-					harness.browserViewMainService
+
+				return {
+					failurePolicy: 'veto',
+					preparationsStartedBeforeRelease,
+					secondCallResolvedAfterRelease: true,
+					secondCallResolvedBeforeRelease: resolvedBeforeRelease,
+					phasesByPath: firstPhasesByPath,
+					shutdownState,
+					retryPhasesByPath: phasesByPath,
+					retryState: toContractState(harness.controller),
+					nativeDestructionOrder: harness.browserViewMainService
 						.destroyedHostedWebContentsIds.map(id => {
 							const path = pathByWebContentsId.get(id);
 							assert.ok(path);
 							return path;
-						});
-
-				return {
-					failurePolicy: 'force',
-					preparationsStartedBeforeRelease,
-					secondCallResolvedAfterRelease,
-					secondCallResolvedBeforeRelease: resolvedBeforeRelease,
-					phasesByPath,
-					shutdownState: toContractState(harness.controller),
-					ignoredVetoWarnings: harness.logService.warnings.map(
-						warning => warning.replace(bravo, 'bravo')
-					),
-					nativeDestructionBeforeFinalHandshake,
-					nativeDestructionOrder,
+						}),
 				};
 			},
 		};
 	}
 
 	registerHostedWorkspaceLifecycleContract(
-		'force',
+		'veto',
 		createLifecycleContractAdapter
 	);
 
@@ -3309,7 +3331,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 	});
 
-	test('external ownership projection waits for a coherent lifecycle state',
+	test('external ownership changes are published while a workbench is asked to close',
 		async () => {
 			const alpha = createWorktree('external-state-deferral');
 			const { controller, ipcMain, stateChanges, viewFactory } =
@@ -3339,8 +3361,10 @@ suite('ResidentHostedWorkspacesController', () => {
 				cancelChannel: string;
 			} | undefined;
 			assert.ok(request);
+			// The prompt behind this request can stay open for any time, so the
+			// rest of the window must keep seeing state.
 			controller.notifyExternalStateChanged();
-			assert.strictEqual(stateChanges.length, beforeClose);
+			assert.strictEqual(stateChanges.length, beforeClose + 1);
 			ipcMain.emitReply(request.cancelChannel);
 			assert.strictEqual(await closing, false);
 
@@ -3542,6 +3566,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				browserViewMainService,
 				controller,
 				ipcMain,
+				unresponsiveRequests,
 				viewFactory,
 				window,
 			} = createController({ beforeUnloadTimeoutMs: 5 });
@@ -3550,6 +3575,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			await controller.openAdmittedWorkspace(alpha, 'project-alpha');
 			controller.notifyHostedWorkspaceReady('instance-1');
 			const hostedView = viewFactory.views[0];
+			hostedView.rawWebContents.autoPingReply = false;
 			let beforeUnload: {
 				okChannel: string;
 				preparationId: string;
@@ -3600,6 +3626,10 @@ suite('ResidentHostedWorkspacesController', () => {
 				).preparationId,
 				beforeUnload.preparationId
 			);
+			assert.deepStrictEqual(unresponsiveRequests, [{
+				worktreePath: alpha,
+				reason: UnloadReason.CLOSE,
+			}]);
 		}
 	);
 
@@ -3936,7 +3966,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		});
 	});
 
-	test('an older unload cannot roll back a newer preparation', async () => {
+	test('a queued unload starts only after the older one rolled back', async () => {
 		const alpha = createWorktree('alpha-overlapping-preparation');
 		const bravo = createWorktree('bravo-overlapping-preparation');
 		const { controller, ipcMain, viewFactory } = createController();
@@ -3948,76 +3978,49 @@ suite('ResidentHostedWorkspacesController', () => {
 		await controller.openAdmittedWorkspace(alpha, 'project-alpha');
 		const hostedWebContents = viewFactory.views[0].rawWebContents;
 		hostedWebContents.autoBeforeUnloadReply = false;
-		hostedWebContents.autoPreparationRollbackReply = false;
-		hostedWebContents.sendHook = (channel, request) => {
-			if (channel === 'vscode:onWillUnload') {
-				return true;
-			}
-			if (channel === 'vscode:onShutdownPreparationAbandoned') {
-				const rollback = request as {
-					preparationId: string;
-					replyChannel?: string;
-				};
-				if (rollback.replyChannel) {
-					setTimeout(() => ipcMain.emitReply(
-						rollback.replyChannel!,
-						{
-							preparationId: rollback.preparationId,
-							disposition: 'stale',
-						}
-					), 0);
-				}
-				return true;
-			}
-			return false;
-		};
-		const firstClose = controller.closeWorkspace('instance-1');
-		await Promise.resolve();
-		const firstPreparation = hostedWebContents.sent[0].request as {
-			okChannel: string;
-			preparationId?: string;
-		};
 
+		const closing = controller.closeWorkspace('instance-1');
+		await Promise.resolve();
+		const first = hostedWebContents.sent[0].request as {
+			okChannel: string;
+			preparationId: string;
+		};
 		await controller.openAdmittedWorkspace(bravo, 'project-bravo');
 		await controller.openAdmittedWorkspace(alpha, 'project-alpha');
-		const secondClose = controller.closeWorkspace('instance-1');
+		const suspending = controller.suspendWorkspace('instance-1');
 		await Promise.resolve();
-		const secondPreparation = hostedWebContents.sent[1].request as {
-			okChannel: string;
-			preparationId?: string;
-		};
-		ipcMain.emitReply(secondPreparation.okChannel);
-		await Promise.resolve();
-		const willUnload = hostedWebContents.sent[2].request as {
-			replyChannel: string;
-		};
+		assert.strictEqual(hostedWebContents.sent.length, 1);
 
-		ipcMain.emitReply(firstPreparation.okChannel);
-		await firstClose;
+		hostedWebContents.autoBeforeUnloadReply = true;
+		ipcMain.emitReply(first.okChannel);
+		const closed = await closing;
+		await suspending;
 
-		assert.ok(firstPreparation.preparationId);
-		assert.ok(secondPreparation.preparationId);
-		assert.notStrictEqual(
-			firstPreparation.preparationId,
-			secondPreparation.preparationId
-		);
-		const rollbackRequest = hostedWebContents.sent[3].request as {
-			preparationId: string;
-			replyChannel?: string;
-		};
-		assert.strictEqual(
-			hostedWebContents.sent[3].channel,
-			'vscode:onShutdownPreparationAbandoned'
-		);
-		assert.strictEqual(
-			rollbackRequest.preparationId,
-			firstPreparation.preparationId
-		);
-		assert.ok(rollbackRequest.replyChannel);
-		assert.strictEqual(hostedWebContents.reloadCalls.length, 0);
-
-		ipcMain.emitReply(willUnload.replyChannel);
-		await secondClose;
+		const preparationIds = hostedWebContents.sent.map(({ request }) =>
+			(request as { preparationId: string }).preparationId);
+		assert.deepStrictEqual({
+			closed,
+			channels: hostedWebContents.sent.map(({ channel }) => channel),
+			rolledBack: preparationIds[1],
+			committed: preparationIds[3] === preparationIds[2],
+			distinct: preparationIds[2] !== first.preparationId,
+			reloadCalls: hostedWebContents.reloadCalls.length,
+			states: controller.getState().instances.map(({ state }) => state)
+				.sort(),
+		}, {
+			closed: false,
+			channels: [
+				'vscode:onBeforeUnload',
+				'vscode:onShutdownPreparationAbandoned',
+				'vscode:onBeforeUnload',
+				'vscode:onWillUnload',
+			],
+			rolledBack: first.preparationId,
+			committed: true,
+			distinct: true,
+			reloadCalls: 0,
+			states: ['active', 'dormant'],
+		});
 	});
 
 	test('reloads a workspace reactivated during will-unload', async () => {
@@ -4116,7 +4119,11 @@ suite('ResidentHostedWorkspacesController', () => {
 			controller.closeWorkspace('instance-1'),
 		]);
 
-		assert.deepStrictEqual(committed.sort(), [false, true]);
+		assert.deepStrictEqual(committed, [true, true]);
+		assert.deepStrictEqual(
+			viewFactory.views[0].rawWebContents.sent.map(item => item.channel),
+			['vscode:onBeforeUnload', 'vscode:onWillUnload']
+		);
 		assert.strictEqual(controller.getState().instances.length, 0);
 		assert.strictEqual(
 			viewFactory.views[0].rawWebContents.closeCalls.length,
@@ -5003,37 +5010,55 @@ suite('ResidentHostedWorkspacesController', () => {
 		assert.strictEqual(controller.getState().instances.length, 0);
 	});
 
-	test('shutdown ignores unload veto after will-unload handoff', async () => {
+	test('a hosted veto keeps the window usable until a later shutdown', async () => {
 		const alpha = createWorktree('alpha');
+		const bravo = createWorktree('bravo');
 		const { controller, ipcMain, viewFactory } = createController();
 
 		await controller.openAdmittedWorkspace(alpha, 'project-alpha');
 		controller.notifyHostedWorkspaceReady('instance-1');
-		viewFactory.views[0].rawWebContents.sendHook = (channel, request) => {
-			if (channel === 'vscode:onBeforeUnload') {
-				const { cancelChannel } = request as { cancelChannel: string };
-				setTimeout(() => ipcMain.emitReply(cancelChannel), 0);
+		const alphaContents = viewFactory.views[0].rawWebContents;
+		alphaContents.sendHook = (channel, request) => {
+			if (channel !== 'vscode:onBeforeUnload') {
+				return false;
 			}
-			if (channel === 'vscode:onWillUnload') {
-				const { replyChannel } = request as { replyChannel: string };
-				setTimeout(() => ipcMain.emitReply(replyChannel), 0);
-			}
+			const { cancelChannel } = request as { cancelChannel: string };
+			setTimeout(() => ipcMain.emitReply(cancelChannel), 0);
 			return true;
 		};
 
-		await controller.closeWorkspace();
-		assert.strictEqual(controller.getState().instances.length, 1);
+		const closed = await controller.closeWorkspace();
+		const vetoed = await controller.unloadAllWorkspaces(UnloadReason.QUIT);
+		const stateAfterVeto = controller.getState().instances[0].state;
+		await controller.openAdmittedWorkspace(bravo, 'project-bravo');
+		controller.notifyHostedWorkspaceReady('instance-2');
+		alphaContents.sendHook = undefined;
+		const retryVetoed = await controller.unloadAllWorkspaces(
+			UnloadReason.QUIT
+		);
 
-		await controller.shutdownAllWorkspaces(UnloadReason.QUIT);
-		assert.deepStrictEqual(
-			viewFactory.views[0].rawWebContents.sent.map(item => item.channel),
-			[
+		assert.deepStrictEqual({
+			closed,
+			vetoed,
+			stateAfterVeto,
+			views: viewFactory.views.length,
+			retryVetoed,
+			channels: alphaContents.sent.map(item => item.channel),
+			states: controller.getState().instances.map(({ state }) => state),
+		}, {
+			closed: false,
+			vetoed: true,
+			stateAfterVeto: 'active',
+			views: 2,
+			retryVetoed: false,
+			channels: [
+				'vscode:onBeforeUnload',
 				'vscode:onBeforeUnload',
 				'vscode:onBeforeUnload',
 				'vscode:onWillUnload',
-			]
-		);
-		assert.strictEqual(controller.getState().instances[0].state, 'unloaded');
+			],
+			states: ['unloaded', 'unloaded'],
+		});
 	});
 
 	test('shutdown tells hosted workspaces whether the application restarts',
@@ -5057,7 +5082,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				await controller.openAdmittedWorkspace(alpha, `project-${suffix}`);
 				controller.notifyHostedWorkspaceReady('instance-1');
 				restarting = restartingAtShutdown ?? true;
-				await controller.shutdownAllWorkspaces(reason);
+				await controller.unloadAllWorkspaces(reason);
 
 				assert.deepStrictEqual(
 					viewFactory.views[0].rawWebContents.sent
@@ -5078,7 +5103,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		}
 	);
 
-	test('shutdown times out silent renderer phases and destroys the view',
+	test('shutdown times out a silent will-unload and destroys the view',
 		async () => {
 			const alpha = createWorktree('alpha');
 			const {
@@ -5086,40 +5111,38 @@ suite('ResidentHostedWorkspacesController', () => {
 				controller,
 				logService,
 				viewFactory,
-			} = createController({
-				beforeUnloadTimeoutMs: 5,
-				willUnloadTimeoutMs: 5,
-			});
+			} = createController({ willUnloadTimeoutMs: 5 });
 
 			await controller.openAdmittedWorkspace(alpha, 'project-alpha');
 			controller.notifyHostedWorkspaceReady('instance-1');
-			viewFactory.views[0].rawWebContents.sendHook = () => true;
+			viewFactory.views[0].rawWebContents.sendHook = channel =>
+				channel === 'vscode:onWillUnload';
 
-			await controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+			const vetoed = await controller.unloadAllWorkspaces(
+				UnloadReason.QUIT
+			);
 
-			assert.deepStrictEqual(
-				viewFactory.views[0].rawWebContents.sent.map(item =>
+			assert.deepStrictEqual({
+				vetoed,
+				channels: viewFactory.views[0].rawWebContents.sent.map(item =>
 					item.channel),
-				['vscode:onBeforeUnload', 'vscode:onWillUnload']
-			);
-			assert.deepStrictEqual(logService.warnings, [
-				'[HucodeShellMainService] Timed out waiting for hosted ' +
-				`workspace before-unload reply for ${alpha}.`,
-				'[HucodeShellMainService] Timed out waiting for hosted ' +
-				`workspace will-unload reply for ${alpha}.`,
-			]);
-			assert.deepStrictEqual(
-				browserViewMainService.destroyedHostedWebContentsIds,
-				[1]
-			);
-			assert.strictEqual(
-				controller.getState().instances[0].state,
-				'unloaded'
-			);
+				warnings: logService.warnings,
+				destroyed: browserViewMainService.destroyedHostedWebContentsIds,
+				state: controller.getState().instances[0].state,
+			}, {
+				vetoed: false,
+				channels: ['vscode:onBeforeUnload', 'vscode:onWillUnload'],
+				warnings: [
+					'[HucodeShellMainService] Timed out waiting for hosted ' +
+					`workspace will-unload reply for ${alpha}.`,
+				],
+				destroyed: [1],
+				state: 'unloaded',
+			});
 		}
 	);
 
-	test('failed shutdown settles the batch and retries partial native cleanup',
+	test('shutdown logs failed native cleanup and a retry finishes it',
 		async () => {
 			const paths = [
 				createWorktree('alpha'),
@@ -5132,6 +5155,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				ipcMain,
 				protocolMainService,
 				viewFactory,
+				window,
 			} = createController();
 			const phasesByWebContentsId = new Map<number, string[]>();
 			for (const [index, path] of paths.entries()) {
@@ -5166,17 +5190,19 @@ suite('ResidentHostedWorkspacesController', () => {
 				firstFailure
 			);
 			protocolMainService.objectUrls[1].failNextDispose(laterFailure);
-			const firstShutdown = controller.shutdownAllWorkspaces(
+			const firstShutdown = controller.unloadAllWorkspaces(
 				UnloadReason.QUIT
 			);
 			assert.strictEqual(
-				controller.shutdownAllWorkspaces(UnloadReason.QUIT),
+				controller.unloadAllWorkspaces(UnloadReason.QUIT),
 				firstShutdown
 			);
-			await assert.rejects(firstShutdown, error => {
-				assert.strictEqual(error, firstFailure);
-				return true;
-			});
+			// The workbenches already shut down, so the window still closes.
+			assert.strictEqual(await firstShutdown, false);
+			const restoreEntries = structuredClone(
+				window.config?.omniResidentWorkspaces
+			);
+			assert.strictEqual(restoreEntries?.length, 3);
 
 			assert.deepStrictEqual(
 				[...phasesByWebContentsId.values()],
@@ -5214,10 +5240,10 @@ suite('ResidentHostedWorkspacesController', () => {
 				true
 			);
 
-			const retry = controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+			const retry = controller.unloadAllWorkspaces(UnloadReason.QUIT);
 			assert.notStrictEqual(retry, firstShutdown);
 			assert.strictEqual(
-				controller.shutdownAllWorkspaces(UnloadReason.QUIT),
+				controller.unloadAllWorkspaces(UnloadReason.QUIT),
 				retry
 			);
 			await retry;
@@ -5249,9 +5275,11 @@ suite('ResidentHostedWorkspacesController', () => {
 				]
 			);
 
-			const cached = controller.shutdownAllWorkspaces(UnloadReason.QUIT);
-			assert.strictEqual(cached, retry);
-			await cached;
+			await controller.unloadAllWorkspaces(UnloadReason.QUIT);
+			assert.deepStrictEqual(
+				window.config?.omniResidentWorkspaces,
+				restoreEntries
+			);
 			assert.deepStrictEqual(
 				browserViewMainService.destroyHostedWebContentsAttempts,
 				[1, 2, 3, 1]
@@ -5259,7 +5287,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		}
 	);
 
-	test('shutdown isolates a renderer handshake registration failure',
+	test('a failed handshake registration rolls the shutdown back',
 		async () => {
 			const paths = [
 				createWorktree('alpha'),
@@ -5278,8 +5306,8 @@ suite('ResidentHostedWorkspacesController', () => {
 			}
 
 			const failure = new Error('reply registration failed');
-			ipcMain.failNextOnceRegistration(failure);
-			const shutdown = controller.shutdownAllWorkspaces(
+			ipcMain.failNextRegistration(failure);
+			const shutdown = controller.unloadAllWorkspaces(
 				UnloadReason.QUIT
 			);
 			await assert.rejects(shutdown, error => {
@@ -5290,22 +5318,18 @@ suite('ResidentHostedWorkspacesController', () => {
 			assert.deepStrictEqual(
 				viewFactory.views.map(view =>
 					view.rawWebContents.sent.map(item => item.channel)),
-				[
-					[],
-					['vscode:onBeforeUnload', 'vscode:onWillUnload'],
-					['vscode:onBeforeUnload', 'vscode:onWillUnload'],
-				]
+				[[], [], []]
 			);
 			assert.deepStrictEqual(
 				browserViewMainService.destroyHostedWebContentsAttempts,
-				[1, 2, 3]
+				[]
 			);
 			assert.deepStrictEqual(
-				browserViewMainService.destroyedHostedWebContentsIds,
-				[1, 2, 3]
+				controller.getState().instances.map(({ state }) => state),
+				['active', 'loaded', 'loaded']
 			);
 
-			const retry = controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+			const retry = controller.unloadAllWorkspaces(UnloadReason.QUIT);
 			assert.notStrictEqual(retry, shutdown);
 			await retry;
 			assert.deepStrictEqual(
@@ -5336,7 +5360,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			return true;
 		};
 
-		const shutdown = controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+		const shutdown = controller.unloadAllWorkspaces(UnloadReason.QUIT);
 		for (let attempt = 0;
 			attempt < 20 && !releasePreparation;
 			attempt++
@@ -5383,9 +5407,9 @@ suite('ResidentHostedWorkspacesController', () => {
 			await controller.openAdmittedWorkspace(alpha, `project-${suffix}-alpha`);
 			controller.notifyHostedWorkspaceReady('instance-1');
 
-			const firstShutdown = controller.shutdownAllWorkspaces(reason);
+			const firstShutdown = controller.unloadAllWorkspaces(reason);
 			assert.strictEqual(
-				controller.shutdownAllWorkspaces(reason),
+				controller.unloadAllWorkspaces(reason),
 				firstShutdown
 			);
 			await firstShutdown;
@@ -5400,10 +5424,10 @@ suite('ResidentHostedWorkspacesController', () => {
 				'active'
 			);
 
-			const secondShutdown = controller.shutdownAllWorkspaces(reason);
+			const secondShutdown = controller.unloadAllWorkspaces(reason);
 			assert.notStrictEqual(secondShutdown, firstShutdown);
 			assert.strictEqual(
-				controller.shutdownAllWorkspaces(reason),
+				controller.unloadAllWorkspaces(reason),
 				secondShutdown
 			);
 			await secondShutdown;
@@ -5445,7 +5469,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				const { controller, viewFactory } = createController();
 				await controller.openAdmittedWorkspace(alpha, `project-${suffix}`);
 				controller.notifyHostedWorkspaceReady('instance-1');
-				await controller.shutdownAllWorkspaces(reason);
+				await controller.unloadAllWorkspaces(reason);
 				const frozenState = structuredClone(controller.getState());
 				const frozenViewCount = viewFactory.views.length;
 
@@ -5457,146 +5481,38 @@ suite('ResidentHostedWorkspacesController', () => {
 		}
 	);
 
-	test('terminal shutdown dominates overlapping surviving reasons',
+	test('an overlapping window shutdown joins the one that is running',
 		async () => {
-			for (const [
-				firstReason,
-				secondReason,
-				expectedReasons,
-				expectedPreparationChannels,
-				suffix
-			] of [
-				[
-					UnloadReason.RELOAD,
-					UnloadReason.QUIT,
-					[
-						UnloadReason.RELOAD,
-						UnloadReason.QUIT,
-						UnloadReason.QUIT
-					],
-					[
-						'vscode:onBeforeUnload',
-						'vscode:onShutdownPreparationAbandoned',
-						'vscode:onBeforeUnload',
-						'vscode:onWillUnload'
-					],
-					'reload-then-quit'
-				],
-				[
-					UnloadReason.CLOSE,
-					UnloadReason.LOAD,
-					[UnloadReason.CLOSE, UnloadReason.CLOSE],
-					[
-						'vscode:onBeforeUnload',
-						'vscode:onWillUnload'
-					],
-					'close-then-load'
-				],
-			] as const) {
-				const alpha = createWorktree(`${suffix}-alpha`);
-				const blocked = createWorktree(`${suffix}-blocked`);
-				const {
-					controller,
-					ipcMain,
-					viewFactory,
-				} = createController();
-				await controller.openAdmittedWorkspace(alpha, `project-${suffix}`);
-				controller.notifyHostedWorkspaceReady('instance-1');
-				let releasePreparation: (() => void) | undefined;
-				let preparationCount = 0;
-				viewFactory.views[0].rawWebContents.sendHook =
-					(channel, request) => {
-						if (channel !== 'vscode:onBeforeUnload') {
-							return false;
-						}
-						if (preparationCount++ > 0) {
-							return false;
-						}
-						const { okChannel } = request as { okChannel: string };
-						releasePreparation = () => ipcMain.emitReply(okChannel);
-						return true;
-					};
-
-				const firstShutdown =
-					controller.shutdownAllWorkspaces(firstReason);
-				for (let attempt = 0;
-					attempt < 20 && !releasePreparation;
-					attempt++
-				) {
-					await Promise.resolve();
+			const alpha = createWorktree('overlapping-shutdown');
+			const { controller, ipcMain, viewFactory } = createController();
+			await controller.openAdmittedWorkspace(alpha, 'project-alpha');
+			controller.notifyHostedWorkspaceReady('instance-1');
+			const webContents = viewFactory.views[0].rawWebContents;
+			const preparing = new DeferredPromise<{ okChannel: string }>();
+			webContents.sendHook = (channel, request) => {
+				if (channel !== 'vscode:onBeforeUnload') {
+					return false;
 				}
-				assert.ok(releasePreparation);
-				assert.strictEqual(
-					controller.shutdownAllWorkspaces(secondReason),
-					firstShutdown
-				);
-				releasePreparation();
-				await firstShutdown;
-				assert.deepStrictEqual(
-					viewFactory.views[0].rawWebContents.sent
-						.filter(({ channel }) =>
-							channel === 'vscode:onBeforeUnload' ||
-							channel === 'vscode:onWillUnload'
-						)
-						.map(({ request }) =>
-							(request as { reason: UnloadReason }).reason
-						),
-					expectedReasons
-				);
-				const preparationMessages =
-					viewFactory.views[0].rawWebContents.sent.filter(
-						({ channel }) =>
-							channel === 'vscode:onBeforeUnload' ||
-							channel ===
-							'vscode:onShutdownPreparationAbandoned' ||
-							channel === 'vscode:onWillUnload'
-					);
-				assert.deepStrictEqual(
-					preparationMessages.map(({ channel }) => channel),
-					expectedPreparationChannels
-				);
-				const abandonmentIndex = preparationMessages.findIndex(
-					({ channel }) =>
-						channel === 'vscode:onShutdownPreparationAbandoned'
-				);
-				if (abandonmentIndex !== -1) {
-					assert.strictEqual(
-						(
-							preparationMessages[abandonmentIndex].request as {
-								preparationId: string;
-							}
-						).preparationId,
-						(
-							preparationMessages[abandonmentIndex - 1].request as {
-								preparationId: string;
-							}
-						).preparationId
-					);
-					assert.notStrictEqual(
-						(
-							preparationMessages[abandonmentIndex + 1].request as {
-								preparationId: string;
-							}
-						).preparationId,
-						(
-							preparationMessages[abandonmentIndex - 1].request as {
-								preparationId: string;
-							}
-						).preparationId
-					);
-				}
-				const frozenState = structuredClone(controller.getState());
-				const frozenViewCount = viewFactory.views.length;
+				void preparing.complete(request as { okChannel: string });
+				return true;
+			};
 
-				await controller.openAdmittedWorkspace(blocked, 'project-blocked');
+			const closing = controller.unloadAllWorkspaces(UnloadReason.CLOSE);
+			const { okChannel } = await preparing.p;
+			assert.strictEqual(
+				controller.unloadAllWorkspaces(UnloadReason.LOAD),
+				closing
+			);
+			ipcMain.emitReply(okChannel);
 
-				assert.deepStrictEqual(controller.getState(), frozenState);
-				assert.strictEqual(viewFactory.views.length, frozenViewCount);
-				assert.strictEqual(
-					controller.shutdownAllWorkspaces(UnloadReason.RELOAD),
-					firstShutdown
-				);
-			}
+			assert.deepStrictEqual({
+				vetoed: await closing,
+				reasons: webContents.sent.map(({ request }) =>
+					(request as { reason: UnloadReason }).reason),
+			}, {
+				vetoed: false,
+				reasons: [UnloadReason.CLOSE, UnloadReason.CLOSE],
+			});
 		}
 	);
 
@@ -5627,7 +5543,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			await Promise.resolve();
 		}
 		assert.strictEqual(viewFactory.views.length, 1);
-		await controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+		await controller.unloadAllWorkspaces(UnloadReason.QUIT);
 		const stateAfterShutdown = structuredClone(controller.getState());
 
 		heldLoad.complete();
@@ -5664,7 +5580,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			await Promise.resolve();
 		}
 		assert.strictEqual(viewFactory.views.length, 1);
-		await controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+		await controller.unloadAllWorkspaces(UnloadReason.QUIT);
 		const frozenState = structuredClone(controller.getState());
 		const frozenActiveInstanceId = controller.getState().activeInstanceId;
 		const frozenStateChangeCount = stateChanges.length;
@@ -5710,7 +5626,7 @@ suite('ResidentHostedWorkspacesController', () => {
 					await Promise.resolve();
 				}
 				assert.strictEqual(viewFactory.views.length, 1);
-				await controller.shutdownAllWorkspaces(UnloadReason.RELOAD);
+				await controller.unloadAllWorkspaces(UnloadReason.RELOAD);
 				const frozenState = structuredClone(controller.getState());
 				const frozenActiveInstanceId =
 					controller.getState().activeInstanceId;
@@ -5757,7 +5673,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 		assert.strictEqual(restoreSnapshot?.[0].state, 'loaded');
 
-		await controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+		await controller.unloadAllWorkspaces(UnloadReason.QUIT);
 
 		assert.deepStrictEqual(
 			window.config?.omniResidentWorkspaces,
@@ -6413,7 +6329,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			assert.strictEqual(await controller.reloadHostedShellSelf({
 				...forged,
 				connectionGeneration: authority.connectionGeneration,
-			}), false);
+			}), HucodeHostedShellOperationOutcome.Unavailable);
 			assert.strictEqual(
 				viewFactory.views[0].rawWebContents.reloadCalls.length,
 				0
@@ -6442,7 +6358,7 @@ suite('ResidentHostedWorkspacesController', () => {
 
 			assert.strictEqual(
 				await controller.reloadHostedShellSelf(stale),
-				false
+				HucodeHostedShellOperationOutcome.Unavailable
 			);
 			assert.strictEqual(controller.focusHostedShellSelf(stale), false);
 			assert.strictEqual(
@@ -6456,7 +6372,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			);
 			assert.strictEqual(
 				await controller.reloadHostedShellSelf(current),
-				true
+				HucodeHostedShellOperationOutcome.Accepted
 			);
 			assert.strictEqual(
 				viewFactory.views[0].rawWebContents.reloadCalls.length,
@@ -7101,7 +7017,7 @@ suite('ResidentHostedWorkspacesController', () => {
 					URI.file(alpha)
 				);
 				const statCall = await heldStat.next(alpha);
-				const shutdown = controller.shutdownAllWorkspaces(UnloadReason.QUIT);
+				const shutdown = controller.unloadAllWorkspaces(UnloadReason.QUIT);
 				statCall.release();
 				await open;
 				await shutdown;
@@ -7790,7 +7706,11 @@ suite('ResidentHostedWorkspacesController', () => {
 						.reloadCalls.length,
 					profile: (protocolMainService.objectUrls[0]
 						.value as INativeWindowConfiguration).profiles.profile.id,
-				}, { reloaded: false, reloadCalls: 0, profile: 'first' });
+				}, {
+					reloaded: HucodeHostedShellOperationOutcome.Unavailable,
+					reloadCalls: 0,
+					profile: 'first',
+				});
 			});
 
 		test('workspace reload abandons a refresh after a renderer crash',
@@ -7817,7 +7737,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				}, { reloadCalls: 0, state: 'crashed' });
 			});
 
-		test('concurrent interrupted-unload reloads reload once', async () => {
+		test('repeated closes of an interrupted unload reload once', async () => {
 			const alpha = createWorktree('alpha-concurrent-interrupted');
 			const bravo = createWorktree('bravo-concurrent-interrupted');
 			const heldStat = new HeldStat();
@@ -7840,13 +7760,13 @@ suite('ResidentHostedWorkspacesController', () => {
 				controller.closeWorkspace('instance-1'),
 			];
 			for (let attempt = 0; attempt < 100 &&
-				hostedWebContents.sent.length < 2; attempt++) {
+				hostedWebContents.sent.length < 1; attempt++) {
 				await timeout(0);
 			}
 			const beforeUnloads = hostedWebContents.sent.map(
 				item => item.request as { okChannel: string }
 			);
-			assert.strictEqual(beforeUnloads.length, 2);
+			assert.strictEqual(beforeUnloads.length, 1);
 			await controller.openAdmittedWorkspace(bravo, 'project-bravo');
 			await controller.openAdmittedWorkspace(alpha, 'project-alpha');
 			heldStat.hold(alpha);
@@ -7854,7 +7774,6 @@ suite('ResidentHostedWorkspacesController', () => {
 				ipcMain.emitReply(beforeUnload.okChannel);
 			}
 			const statCall = await heldStat.next(alpha);
-			assert.strictEqual(await Promise.race(closings), false);
 			statCall.release();
 			assert.deepStrictEqual(await Promise.all(closings), [false, false]);
 
@@ -8026,7 +7945,7 @@ suite('ResidentHostedWorkspacesController', () => {
 					reloaded: await reloading,
 					reloadCalls: viewFactory.views[0].rawWebContents
 						.reloadCalls.length,
-				}, { reloaded: true, reloadCalls: 1 });
+				}, { reloaded: HucodeHostedShellOperationOutcome.Accepted, reloadCalls: 1 });
 			});
 
 		test('active profile query uses the attach-time workspace identity',
@@ -8082,6 +8001,557 @@ suite('ResidentHostedWorkspacesController', () => {
 					attachedProfile: 'first',
 				});
 			});
+	});
+	suite('unsaved edits', () => {
+		interface IPreparation {
+			readonly reason: UnloadReason;
+			readonly preparationId: string;
+			readonly okChannel: string;
+			readonly cancelChannel: string;
+		}
+
+		type Harness = ReturnType<typeof createController>;
+
+		async function openWorkbenches(
+			harness: Harness,
+			...names: string[]
+		): Promise<string[]> {
+			const paths: string[] = [];
+			for (const [index, name] of names.entries()) {
+				const path = createWorktree(name);
+				paths.push(path);
+				await harness.controller.openAdmittedWorkspace(path, `project-${name}`);
+				harness.controller.notifyHostedWorkspaceReady(
+					`instance-${index + 1}`
+				);
+			}
+			return paths;
+		}
+
+		/** Leaves before-unload requests to the test and hands them out in order. */
+		function holdPreparations(harness: Harness, viewIndex: number) {
+			const held: IPreparation[] = [];
+			const waiting: DeferredPromise<IPreparation>[] = [];
+			const webContents = harness.viewFactory.views[viewIndex].rawWebContents;
+			webContents.sendHook = (channel, request) => {
+				if (channel !== 'vscode:onBeforeUnload') {
+					return false;
+				}
+				const waiter = waiting.shift();
+				if (waiter) {
+					void waiter.complete(request as IPreparation);
+				} else {
+					held.push(request as IPreparation);
+				}
+				return true;
+			};
+			return {
+				webContents,
+				get asked() { return held.length > 0; },
+				next(): Promise<IPreparation> {
+					const preparation = held.shift();
+					if (preparation) {
+						return Promise.resolve(preparation);
+					}
+					const waiter = new DeferredPromise<IPreparation>();
+					waiting.push(waiter);
+					return waiter.p;
+				},
+				accept: (preparation: IPreparation) =>
+					harness.ipcMain.emitReply(preparation.okChannel),
+				veto: (preparation: IPreparation) =>
+					harness.ipcMain.emitReply(preparation.cancelChannel),
+			};
+		}
+
+		const channelsOf = (harness: Harness, viewIndex: number) =>
+			harness.viewFactory.views[viewIndex].rawWebContents.sent.map(
+				item => item.channel.substring('vscode:'.length)
+			);
+		const statesOf = (harness: Harness) => Object.fromEntries(
+			harness.controller.getState().instances.map(instance =>
+				[basename(instance.worktreePath), instance.state])
+		);
+		const backupPathsOf = (harness: Harness) =>
+			harness.protocolMainService.objectUrls.map(objectUrl =>
+				(objectUrl.value as INativeWindowConfiguration).backupPath);
+
+		test('a workbench keeps the backup folder of its worktree', async () => {
+			const harness = createController();
+			const [alpha] = await openWorkbenches(harness, 'alpha');
+			const afterOpen = backupPathsOf(harness);
+			await harness.controller.reloadWorkspace();
+			harness.controller.notifyHostedWorkspaceReady('instance-1');
+			const afterReload = backupPathsOf(harness);
+			harness.viewFactory.views[0].rawWebContents.emit(
+				'render-process-gone'
+			);
+			await harness.controller.openAdmittedWorkspace(alpha, 'project-alpha');
+
+			assert.deepStrictEqual({
+				afterOpen,
+				afterReload,
+				afterCrash: backupPathsOf(harness),
+			}, {
+				afterOpen: ['/backups/alpha'],
+				afterReload: ['/backups/alpha'],
+				afterCrash: ['/backups/alpha', '/backups/alpha'],
+			});
+		});
+
+		test('a reload prepares, refreshes, shuts down and then reloads', async () => {
+			for (const entryPoint of ['shell', 'self'] as const) {
+				const log: string[] = [];
+				const harness = createController({
+					stat: async path => {
+						log.push('refresh');
+						return statSync(path);
+					},
+				});
+				await openWorkbenches(harness, `alpha-${entryPoint}`);
+				const webContents = harness.viewFactory.views[0].rawWebContents;
+				webContents.sendHook = (channel, request) => {
+					log.push(`${channel.substring('vscode:'.length)}:` +
+						(request as { reason: UnloadReason }).reason);
+					return false;
+				};
+				log.length = 0;
+				webContents.reloadHook = () => log.push('reload');
+
+				const outcome = entryPoint === 'shell'
+					? await harness.controller.reloadWorkspace()
+					: await harness.controller.reloadHostedShellSelf(
+						harness.controller.acquireHostedShellBinding(1)!
+					);
+
+				assert.deepStrictEqual({ log, outcome, states: statesOf(harness) }, {
+					log: [
+						`onBeforeUnload:${UnloadReason.RELOAD}`,
+						'refresh',
+						`onWillUnload:${UnloadReason.RELOAD}`,
+						'reload',
+					],
+					outcome: entryPoint === 'self'
+						? HucodeHostedShellOperationOutcome.Accepted
+						: undefined,
+					states: { [`alpha-${entryPoint}`]: 'loading' },
+				});
+			}
+		});
+
+		test('a vetoed or failed reload keeps the workbench running', async () => {
+			const harness = createController();
+			const [alpha] = await openWorkbenches(harness, 'alpha');
+			const held = holdPreparations(harness, 0);
+			const binding = harness.controller.acquireHostedShellBinding(1)!;
+
+			const cancelling = harness.controller.reloadHostedShellSelf(binding);
+			held.veto(await held.next());
+			const cancelled = await cancelling;
+			const failed = harness.controller.reloadHostedShellSelf(binding);
+			const preparation = await held.next();
+			rmSync(alpha, { recursive: true });
+			held.accept(preparation);
+
+			assert.deepStrictEqual({
+				outcomes: [cancelled, await failed],
+				channels: channelsOf(harness, 0),
+				reloads: held.webContents.reloadCalls.length,
+				states: statesOf(harness),
+			}, {
+				outcomes: [
+					HucodeHostedShellOperationOutcome.Superseded,
+					HucodeHostedShellOperationOutcome.Unavailable,
+				],
+				channels: [
+					'onBeforeUnload',
+					'onBeforeUnload',
+					'onShutdownPreparationAbandoned',
+				],
+				reloads: 0,
+				states: { alpha: 'active' },
+			});
+		});
+
+		test('reloading a crashed workbench skips the handshake and revives it',
+			async () => {
+				const scratch = createWorktree('scratch');
+				const harness = createController();
+				await harness.controller.retainAndOpenAdmittedWorkbench(
+					URI.file(scratch)
+				);
+				const { instanceId } = harness.controller.getState().instances[0];
+				harness.controller.notifyHostedWorkspaceReady(instanceId);
+				const { rawWebContents } = harness.viewFactory.views[0];
+				rawWebContents.emit('render-process-gone');
+				const crashed = statesOf(harness);
+				await harness.controller.reloadWorkspace();
+				harness.controller.notifyHostedWorkspaceReady(instanceId);
+
+				assert.deepStrictEqual({
+					crashed,
+					channels: channelsOf(harness, 0),
+					reloads: rawWebContents.reloadCalls.length,
+					states: statesOf(harness),
+					visible: harness.controller.getState().instances[0].visible,
+					retained: harness.controller.getState().retainedWorkbenches
+						?.map(record => record.desiredState),
+				}, {
+					crashed: { scratch: 'crashed' },
+					channels: [],
+					reloads: 1,
+					states: { scratch: 'active' },
+					visible: true,
+					retained: ['loaded'],
+				});
+			}
+		);
+
+		test('an unresponsive reload asks, and Reload Anyway replaces the process',
+			async () => {
+				for (const reloadAnyway of [false, true]) {
+					const harness = createController({
+						beforeUnloadTimeoutMs: 5,
+						confirmUnresponsive: async () => reloadAnyway,
+					});
+					const [alpha] = await openWorkbenches(
+						harness,
+						`alpha-${reloadAnyway}`
+					);
+					const { rawWebContents } = harness.viewFactory.views[0];
+					rawWebContents.autoPingReply = false;
+					rawWebContents.sendHook = () => true;
+					await harness.controller.reloadWorkspace();
+
+					assert.deepStrictEqual({
+						requests: harness.unresponsiveRequests,
+						channels: channelsOf(harness, 0),
+						crashes:
+							rawWebContents.forcefullyCrashRendererCalls.length,
+						reloads: rawWebContents.reloadCalls.length,
+						states: Object.values(statesOf(harness)),
+					}, {
+						requests: [{
+							worktreePath: alpha,
+							reason: UnloadReason.RELOAD,
+						}],
+						channels: [
+							'onBeforeUnload',
+							'onShutdownPreparationAbandoned',
+						],
+						crashes: reloadAnyway ? 1 : 0,
+						reloads: reloadAnyway ? 1 : 0,
+						states: [reloadAnyway ? 'loading' : 'active'],
+					});
+				}
+			}
+		);
+
+		test('a loading workbench is only asked about after a sign of life',
+			async () => {
+				for (const answersOnce of [false, true]) {
+					const harness = createController({ beforeUnloadTimeoutMs: 5 });
+					await harness.controller.openAdmittedWorkspace(
+						createWorktree(`loading-${answersOnce}`),
+						'project'
+					);
+					const { rawWebContents } = harness.viewFactory.views[0];
+					rawWebContents.sendHook = channel => {
+						rawWebContents.autoPingReply = false;
+						return channel === 'vscode:onBeforeUnload';
+					};
+					rawWebContents.autoPingReply = false;
+					const closing = harness.controller.closeWorkspace();
+					if (answersOnce) {
+						while (rawWebContents.pings.length === 0) {
+							await Promise.resolve();
+						}
+						rawWebContents.replyToPing();
+					}
+
+					assert.deepStrictEqual({
+						closed: await closing,
+						asked: harness.unresponsiveRequests.length,
+					}, { closed: !answersOnce, asked: answersOnce ? 1 : 0 });
+				}
+			}
+		);
+
+		test('a prompt shows its workbench and reactivation keeps the operation',
+			async () => {
+				const harness = createController();
+				const [alpha] = await openWorkbenches(harness, 'alpha', 'bravo');
+				const held = holdPreparations(harness, 0);
+				const activePath = () => {
+					const { activeInstanceId, instances } =
+						harness.controller.getState();
+					return basename(instances.find(instance =>
+						instance.instanceId === activeInstanceId
+					)?.worktreePath ?? '');
+				};
+
+				const closing = harness.controller.closeWorkspace('instance-1');
+				const preparation = await held.next();
+				const beforeDialog = activePath();
+				held.webContents.setDialogOpen(true);
+				const withDialog = activePath();
+				await harness.controller.openAdmittedWorkspace(alpha, 'project-alpha');
+				held.webContents.setDialogOpen(false);
+				held.accept(preparation);
+
+				assert.deepStrictEqual({
+					beforeDialog,
+					withDialog,
+					closed: await closing,
+					states: statesOf(harness),
+				}, {
+					beforeDialog: 'bravo',
+					withDialog: 'alpha',
+					closed: true,
+					states: { bravo: 'active' },
+				});
+			}
+		);
+
+		test('two closes ask one after the other', async () => {
+			const harness = createController();
+			await openWorkbenches(harness, 'alpha', 'bravo', 'charlie');
+			const alpha = holdPreparations(harness, 0);
+			const bravo = holdPreparations(harness, 1);
+
+			const closings = [
+				harness.controller.closeWorkspace('instance-1'),
+				harness.controller.closeWorkspace('instance-2'),
+			];
+			const first = await alpha.next();
+			const bravoAskedDuringFirst = bravo.asked;
+			alpha.veto(first);
+			bravo.accept(await bravo.next());
+
+			assert.deepStrictEqual({
+				bravoAskedDuringFirst,
+				closed: await Promise.all(closings),
+				states: statesOf(harness),
+			}, {
+				bravoAskedDuringFirst: false,
+				closed: [false, true],
+				states: { alpha: 'loaded', charlie: 'active' },
+			});
+		});
+
+		test('a workbench can open and become ready during a long prompt',
+			async () => {
+				const harness = createController();
+				await openWorkbenches(harness, 'alpha');
+				const held = holdPreparations(harness, 0);
+				const closing = harness.controller.closeWorkspace('instance-1');
+				const preparation = await held.next();
+
+				await harness.controller.openAdmittedWorkspace(
+					createWorktree('bravo'),
+					'project-bravo'
+				);
+				harness.controller.notifyHostedWorkspaceReady('instance-2');
+				const published = harness.stateChanges.at(-1)?.instances.map(
+					({ state }) => state
+				);
+				held.veto(preparation);
+				await closing;
+
+				assert.deepStrictEqual({ published, states: statesOf(harness) }, {
+					published: ['active', 'loaded'],
+					states: { alpha: 'loaded', bravo: 'active' },
+				});
+			}
+		);
+
+		test('a vetoed window unload rolls back and keeps everything usable',
+			async () => {
+				const harness = createController();
+				const [alpha, bravo] = await openWorkbenches(
+					harness,
+					'alpha',
+					'bravo',
+					'charlie'
+				);
+				const restoreEntries = structuredClone(
+					harness.window.config?.omniResidentWorkspaces
+				);
+				const charlieHeld = holdPreparations(harness, 2);
+				const alphaHeld = holdPreparations(harness, 0);
+
+				const unloading = harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+				const charliePreparation = await charlieHeld.next();
+				const alphaAskedEarly = alphaHeld.asked;
+				charlieHeld.accept(charliePreparation);
+				const alphaPreparation = await alphaHeld.next();
+				alphaHeld.webContents.setDialogOpen(true);
+				// Nothing else may start, and nothing may wait for the prompt.
+				await harness.controller.openAdmittedWorkspace(bravo, 'project-bravo');
+				await harness.controller.openAdmittedWorkspace(
+					createWorktree('delta'),
+					'project-delta'
+				);
+				const closedMeanwhile =
+					await harness.controller.closeWorkspace('instance-2');
+				await harness.controller.suspendWorkspace('instance-2');
+				await harness.controller.reloadWorkspace();
+				const whilePrompting = {
+					states: statesOf(harness),
+					restorePath: harness.window.config?.omniActiveWorktreePath,
+					restoreEntries:
+						harness.window.config?.omniResidentWorkspaces,
+				};
+				alphaHeld.veto(alphaPreparation);
+				const vetoed = await unloading;
+				const abandoned = charlieHeld.webContents.sent.at(-1);
+				await harness.controller.openAdmittedWorkspace(bravo, 'project-bravo');
+
+				assert.deepStrictEqual({
+					alphaAskedEarly,
+					closedMeanwhile,
+					whilePrompting,
+					vetoed,
+					channels: [0, 1, 2].map(index => channelsOf(harness, index)),
+					abandoned: (abandoned?.request as IPreparation).preparationId,
+					views: harness.viewFactory.views.length,
+					states: statesOf(harness),
+				}, {
+					alphaAskedEarly: false,
+					closedMeanwhile: false,
+					whilePrompting: {
+						states: {
+							alpha: 'active',
+							bravo: 'loaded',
+							charlie: 'loaded',
+						},
+						restorePath: join(alpha, '..', 'charlie'),
+						restoreEntries,
+					},
+					vetoed: true,
+					channels: [
+						['onBeforeUnload'],
+						[],
+						['onBeforeUnload', 'onShutdownPreparationAbandoned'],
+					],
+					abandoned: charliePreparation.preparationId,
+					views: 3,
+					states: { alpha: 'loaded', bravo: 'active', charlie: 'loaded' },
+				});
+			}
+		);
+
+		test('a window unload waits for the running operation and its veto',
+			async () => {
+				for (const veto of [true, false]) {
+					const suffix = veto ? 'veto' : 'accept';
+					const harness = createController();
+					await openWorkbenches(
+						harness,
+						`alpha-${suffix}`,
+						`bravo-${suffix}`
+					);
+					const held = holdPreparations(harness, 0);
+
+					const running = harness.controller.closeWorkspace('instance-1');
+					const notStarted =
+						harness.controller.closeWorkspace('instance-2');
+					const preparation = await held.next();
+					const unloading = harness.controller.unloadAllWorkspaces(
+						UnloadReason.QUIT
+					);
+					const notStartedResult = await notStarted;
+					const bravoAsked = channelsOf(harness, 1);
+					(veto ? held.veto : held.accept)(preparation);
+
+					assert.deepStrictEqual({
+						notStartedResult,
+						bravoAsked,
+						running: await running,
+						vetoed: await unloading,
+						bravo: channelsOf(harness, 1),
+						states: Object.values(statesOf(harness)).sort(),
+						restored: harness.window.config?.omniResidentWorkspaces
+							?.map(entry => basename(entry.worktreePath)).sort(),
+					}, {
+						notStartedResult: false,
+						bravoAsked: [],
+						running: !veto,
+						vetoed: veto,
+						bravo: veto ? [] : ['onBeforeUnload', 'onWillUnload'],
+						states: veto ? ['active', 'loaded'] : ['unloaded'],
+						restored: veto
+							? [`alpha-${suffix}`, `bravo-${suffix}`]
+							: [`bravo-${suffix}`],
+					});
+				}
+			}
+		);
+
+		test('Quit Anyway ends a stuck workbench without a will-unload',
+			async () => {
+				const harness = createController({
+					beforeUnloadTimeoutMs: 5,
+					confirmUnresponsive: async () => true,
+				});
+				await openWorkbenches(harness, 'alpha', 'bravo');
+				const { rawWebContents } = harness.viewFactory.views[1];
+				rawWebContents.autoPingReply = false;
+				rawWebContents.sendHook = () => true;
+
+				const vetoed = await harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+
+				assert.deepStrictEqual({
+					vetoed,
+					reasons: harness.unresponsiveRequests.map(
+						({ reason }) => reason
+					),
+					crashes: rawWebContents.forcefullyCrashRendererCalls.length,
+					channels: [0, 1].map(index => channelsOf(harness, index)),
+					closed: harness.viewFactory.views.map(view =>
+						view.rawWebContents.closeCalls.length),
+				}, {
+					vetoed: false,
+					reasons: [UnloadReason.QUIT],
+					crashes: 1,
+					channels: [
+						['onBeforeUnload', 'onWillUnload'],
+						['onBeforeUnload', 'onShutdownPreparationAbandoned'],
+					],
+					closed: [1, 1],
+				});
+			}
+		);
+
+		test('losing the renderer during a prompt completes the close', async () => {
+			const harness = createController();
+			await openWorkbenches(harness, 'alpha');
+			const held = holdPreparations(harness, 0);
+			const closing = harness.controller.closeWorkspace('instance-1');
+			await held.next();
+			held.webContents.emit('render-process-gone');
+
+			assert.deepStrictEqual({
+				closed: await closing,
+				channels: channelsOf(harness, 0),
+				states: statesOf(harness),
+			}, { closed: true, channels: ['onBeforeUnload'], states: {} });
+		});
+
+		test('DOM unload handlers in a workbench cannot block it', async () => {
+			const harness = createController();
+			await openWorkbenches(harness, 'alpha');
+			let prevented = 0;
+			harness.viewFactory.views[0].rawWebContents.emit(
+				'will-prevent-unload',
+				{ preventDefault: () => prevented++ }
+			);
+			assert.strictEqual(prevented, 1);
+		});
 	});
 	suite('asynchronous ownership paths', () => {
 		test('disposal during restore path resolution leaves no reservations',

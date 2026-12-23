@@ -30,6 +30,15 @@ import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
 import {
 	ServiceRegistrationOutputScanner,
 } from './service-registration-smoke.ts';
+import {
+	assertHostedWorkbenchSmokeEdit,
+	cancelHostedWorkbenchSmokePrompt,
+	makeHostedWorkbenchSmokeEdit,
+	revertHostedWorkbenchSmokeEdit,
+	unsavedEditsSmokeFileName,
+	unsavedEditsSmokeSavedText,
+	waitForHostedWorkbenchSmokeBackup,
+} from './omni-unsaved-edits-smoke.ts';
 
 const defaultTimeoutMs = 300_000;
 const maximumCrashWaitMs = 30_000;
@@ -199,6 +208,10 @@ export const linuxOmniLifecyclePhases = [
 	'recover Bravo',
 	'quit',
 	'relaunch restore',
+	'restore Alpha after relaunch',
+	'cancel hosted reload Alpha',
+	'cancel quit from Alpha',
+	'cancel quit from hidden Bravo',
 ] as const;
 
 type LinuxOmniLifecyclePhase = typeof linuxOmniLifecyclePhases[number];
@@ -213,6 +226,24 @@ export function createLinuxOmniLifecycleExpectations(
 	LinuxOmniLifecyclePhase,
 	ILinuxOmniLifecycleExpectation
 >>> {
+	const alphaActiveBravoLoaded: ILinuxOmniLifecycleExpectation = {
+		rows: [
+			{
+				label: 'Alpha',
+				state: 'active',
+				active: true,
+				ariaDescription: alphaPath,
+			},
+			{
+				label: 'Bravo',
+				state: 'loaded',
+				active: false,
+				ariaDescription: bravoPath,
+			},
+		],
+		targetPaths: [alphaPath, bravoPath],
+		crashedRendererCount: 0,
+	};
 	return {
 		'initial restore': {
 			rows: [
@@ -510,6 +541,27 @@ export function createLinuxOmniLifecycleExpectations(
 			targetPaths: [bravoPath],
 			crashedRendererCount: 0,
 		},
+		'restore Alpha after relaunch': alphaActiveBravoLoaded,
+		'cancel hosted reload Alpha': alphaActiveBravoLoaded,
+		'cancel quit from Alpha': alphaActiveBravoLoaded,
+		'cancel quit from hidden Bravo': {
+			rows: [
+				{
+					label: 'Alpha',
+					state: 'loaded',
+					active: false,
+					ariaDescription: alphaPath,
+				},
+				{
+					label: 'Bravo',
+					state: 'active',
+					active: true,
+					ariaDescription: bravoPath,
+				},
+			],
+			targetPaths: [alphaPath, bravoPath],
+			crashedRendererCount: 0,
+		},
 	};
 }
 
@@ -665,6 +717,8 @@ export function createLinuxOmniSmokeFixture(
 		settings: {
 			'window.restoreWindows': 'one',
 			'window.confirmBeforeClose': 'never',
+			// Native dialogs are out of reach of the browser protocol.
+			'window.dialogStyle': 'custom',
 			'hucode.omni.restoreHostedWorkbenches': 'active',
 		},
 	};
@@ -924,6 +978,10 @@ export async function runLinuxOmniSmoke(
 	]);
 	await Promise.all([
 		fs.writeFile(path.join(alphaPath, bridgeFileName), ''),
+		...[alphaPath, bravoPath].map(folderPath => fs.writeFile(
+			path.join(folderPath, unsavedEditsSmokeFileName),
+			unsavedEditsSmokeSavedText
+		)),
 		fs.writeFile(
 			path.join(userDataDir, 'User', 'globalStorage', 'storage.json'),
 			JSON.stringify(fixture.storage, null, 4)
@@ -1107,6 +1165,11 @@ export async function runLinuxOmniSmoke(
 			'before hosted reload Alpha',
 			alphaBeforeReload.hostedInstanceId
 		);
+		await makeHostedWorkbenchSmokeEdit(
+			hostedPage,
+			'alpha-edit-before-reload',
+			getRemainingTimeout(deadline)
+		);
 		const reloadNavigation = hostedPage.waitForNavigation({
 			waitUntil: 'domcontentloaded',
 			timeout: getRemainingTimeout(deadline),
@@ -1147,6 +1210,16 @@ export async function runLinuxOmniSmoke(
 			),
 			await fs.readFile(path.join(alphaPath, bridgeFileName), 'utf8'),
 			Math.min(getRemainingTimeout(deadline), maximumEditorContentsWaitMs)
+		);
+		await assertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			alphaPath,
+			'alpha-edit-before-reload',
+			getUnsavedEditTimeout(deadline)
+		);
+		await revertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1360,6 +1433,13 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline)
 		);
 
+		// Alpha stays hidden with this edit until the application quits.
+		await makeHostedWorkbenchSmokeEdit(
+			getTargetPage(runtime, getWorkbenchTarget(runtime, alphaPath)),
+			'alpha-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+
 		await clickWorkbenchRow(
 			shellPage,
 			'Bravo',
@@ -1436,6 +1516,16 @@ export async function runLinuxOmniSmoke(
 			'before crash Bravo',
 			restoredBravo.hostedInstanceId
 		);
+		await makeHostedWorkbenchSmokeEdit(
+			bravoPage,
+			'bravo-edit-before-crash',
+			getUnsavedEditTimeout(deadline)
+		);
+		await waitForHostedWorkbenchSmokeBackup(
+			userDataDir,
+			'bravo-edit-before-crash',
+			getUnsavedEditTimeout(deadline)
+		);
 		reportLinuxOmniPhaseProgress('crash Bravo', 'starting', deadline);
 		const crashShellPage = shellPage;
 		await crashWorkbenchThroughSmokeDriver(
@@ -1487,6 +1577,18 @@ export async function runLinuxOmniSmoke(
 		);
 		const recoveredBravo = getWorkbenchTarget(runtime, bravoPath);
 		assertNewInstance('crash recovery for Bravo', restoredBravo, recoveredBravo);
+		await assertHostedWorkbenchSmokeEdit(
+			getTargetPage(runtime, recoveredBravo),
+			bravoPath,
+			'bravo-edit-before-crash',
+			getUnsavedEditTimeout(deadline)
+		);
+		// Quitting must save what the periodic backup has not reached yet.
+		await makeHostedWorkbenchSmokeEdit(
+			getTargetPage(runtime, recoveredBravo),
+			'bravo-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
 
 		await settleLinuxOmniRuntimeServiceRegistrationOutput(
 			serviceRegistrationScanner,
@@ -1504,6 +1606,14 @@ export async function runLinuxOmniSmoke(
 		await launch.browser.close().catch(() => undefined);
 		launch = undefined;
 
+		// Without hot exit, reloading and quitting must ask about the edits.
+		await fs.writeFile(
+			path.join(userDataDir, 'User', 'settings.json'),
+			JSON.stringify({
+				...fixture.settings,
+				'files.hotExit': 'off',
+			}, null, 4)
+		);
 		launch = await launchLinuxOmni(
 			executablePath,
 			userDataDir,
@@ -1532,6 +1642,124 @@ export async function runLinuxOmniSmoke(
 			runtime,
 			deadline,
 			'after relaunch restore'
+		);
+		await assertHostedWorkbenchSmokeEdit(
+			getTargetPage(runtime, getWorkbenchTarget(runtime, bravoPath)),
+			bravoPath,
+			'bravo-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+
+		await clickWorkbenchRow(
+			getShellPage(runtime),
+			'Alpha',
+			deadline,
+			'restore Alpha after relaunch'
+		);
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'restore Alpha after relaunch',
+			expectedPaths,
+			new Set<Page>(),
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'restore Alpha after relaunch'
+			)
+		);
+		const relaunchedAlpha = getWorkbenchTarget(runtime, alphaPath);
+		const relaunchedBravo = getWorkbenchTarget(runtime, bravoPath);
+		hostedPage = getTargetPage(runtime, relaunchedAlpha);
+		await assertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			alphaPath,
+			'alpha-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.reloadDesktop,
+			getRemainingTimeout(deadline)
+		);
+		await cancelHostedWorkbenchSmokePrompt(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'cancel hosted reload Alpha',
+			expectedPaths,
+			new Set<Page>(),
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'cancel hosted reload Alpha'
+			)
+		);
+		assertSameInstance('Alpha', relaunchedAlpha, getWorkbenchTarget(
+			runtime,
+			alphaPath
+		));
+		await assertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			alphaPath,
+			'alpha-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+
+		await hostedPage.keyboard.press('Control+Q');
+		await cancelHostedWorkbenchSmokePrompt(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'cancel quit from Alpha',
+			expectedPaths,
+			new Set<Page>(),
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'cancel quit from Alpha'
+			)
+		);
+		// With Alpha clean, the next quit asks in Bravo, which is hidden.
+		await revertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
+		await hostedPage.keyboard.press('Control+Q');
+		const hiddenBravoPage = getTargetPage(runtime, relaunchedBravo);
+		await cancelHostedWorkbenchSmokePrompt(
+			hiddenBravoPage,
+			getUnsavedEditTimeout(deadline)
+		);
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'cancel quit from hidden Bravo',
+			expectedPaths,
+			new Set<Page>(),
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'cancel quit from hidden Bravo'
+			)
+		);
+		assertSameInstance('Alpha', relaunchedAlpha, getWorkbenchTarget(
+			runtime,
+			alphaPath
+		));
+		assertSameInstance('Bravo', relaunchedBravo, getWorkbenchTarget(
+			runtime,
+			bravoPath
+		));
+		await assertHostedWorkbenchSmokeEdit(
+			hiddenBravoPage,
+			bravoPath,
+			'bravo-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
 		);
 
 		result = {
@@ -2481,6 +2709,11 @@ function getRemainingTimeout(deadline: number): number {
 		throw new Error('The packaged Omni lifecycle deadline expired');
 	}
 	return remaining;
+}
+
+/** Fails a lost edit or prompt early enough to keep its diagnostics. */
+function getUnsavedEditTimeout(deadline: number): number {
+	return Math.min(getRemainingTimeout(deadline), maximumEditorContentsWaitMs);
 }
 
 function escapeRegExp(value: string): string {

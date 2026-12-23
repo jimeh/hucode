@@ -304,7 +304,7 @@ suite('DesktopHostedShellServiceAdapter', () => {
 		let attempts = 0;
 		let firstShellDisposed = false;
 		const firstShell = Object.assign(createAcceptedShell(), {
-			closeSelf: async () => {
+			triggerPasteInSelf: async () => {
 				operationCalls++;
 				return never.p;
 			},
@@ -319,7 +319,7 @@ suite('DesktopHostedShellServiceAdapter', () => {
 		));
 		await settled();
 
-		const operation = adapter.closeSelf();
+		const operation = adapter.triggerPasteInSelf();
 		await settled();
 		timers.fireNext(70);
 		assert.strictEqual(
@@ -336,6 +336,51 @@ suite('DesktopHostedShellServiceAdapter', () => {
 			await adapter.closeSelf(),
 			HucodeHostedShellOperationOutcome.Accepted
 		);
+	});
+
+	test('requests that can prompt have no response timeout', async () => {
+		const operations = [
+			'closeSelf', 'reloadSelf', 'reopenSelfInNormalWindow',
+		] as const;
+		for (const operation of operations) {
+			for (const lost of [false, true]) {
+				const timers = new ManualTimers();
+				const lifetime = disposables.add(new TestConnectionLifetime());
+				const answer =
+					new DeferredPromise<HucodeHostedShellOperationOutcome>();
+				const shell = Object.assign(createAcceptedShell(), {
+					[operation]: () => answer.p,
+				});
+				const adapter = disposables.add(
+					new DesktopHostedShellServiceAdapter(
+						() => createAttempt(
+							Promise.resolve(shell), undefined, lifetime
+						),
+						createHostedEnvironment(),
+						timers.options
+					)
+				);
+				await settled();
+
+				const pending = adapter[operation]();
+				await settled();
+				const timeouts = timers.count(70);
+				if (lost) {
+					lifetime.close();
+				} else {
+					void answer.complete(
+						HucodeHostedShellOperationOutcome.Superseded
+					);
+				}
+
+				assert.deepStrictEqual([timeouts, await pending], [
+					0,
+					lost
+						? HucodeHostedShellOperationOutcome.Unavailable
+						: HucodeHostedShellOperationOutcome.Superseded,
+				], `${operation}, lost: ${lost}`);
+			}
+		}
 	});
 
 	test('port close promptly reacquires without replay and ignores stale close',
@@ -626,11 +671,11 @@ suite('DesktopHostedShellServiceAdapter', () => {
 				HucodeHostedShellOperationOutcome
 			>();
 			const never = new DeferredPromise<HucodeHostedShellOperationOutcome>();
-			let reloadCalls = 0;
+			let pasteCalls = 0;
 			const shell = Object.assign(createAcceptedShell(), {
-				closeSelf: async () => never.p,
-				reloadSelf: async () => {
-					reloadCalls++;
+				focusShell: async () => never.p,
+				triggerPasteInSelf: async () => {
+					pasteCalls++;
 					return accepted.p;
 				},
 			});
@@ -641,8 +686,8 @@ suite('DesktopHostedShellServiceAdapter', () => {
 			));
 			await settled();
 
-			const successful = adapter.reloadSelf();
-			const timedOut = adapter.closeSelf();
+			const successful = adapter.triggerPasteInSelf();
+			const timedOut = adapter.focusShell();
 			await settled();
 			timers.fireNext(70);
 			assert.strictEqual(
@@ -654,7 +699,7 @@ suite('DesktopHostedShellServiceAdapter', () => {
 				await successful,
 				HucodeHostedShellOperationOutcome.Accepted
 			);
-			assert.strictEqual(reloadCalls, 1);
+			assert.strictEqual(pasteCalls, 1);
 		});
 });
 
@@ -899,6 +944,12 @@ class ManualTimers {
 			this.callbacks.delete(handle as unknown as number);
 		},
 	};
+
+	count(delay: number): number {
+		return [...this.callbacks.values()].filter(
+			value => value.delay === delay
+		).length;
+	}
 
 	fireNext(delay: number): void {
 		const entry = [...this.callbacks.entries()].reverse().find(

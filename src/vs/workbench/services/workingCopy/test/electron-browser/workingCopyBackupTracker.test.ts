@@ -32,7 +32,8 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { createEditorPart, registerTestFileEditor, TestBeforeShutdownEvent, TestEnvironmentService, TestFilesConfigurationService, TestFileService, TestTextResourceConfigurationService, workbenchTeardown } from '../../../../test/browser/workbenchTestServices.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
+import { INativeWorkbenchEnvironmentService } from '../../../environment/electron-browser/environmentService.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { TestWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { IWorkingCopyEditorService } from '../../common/workingCopyEditorService.js';
@@ -62,7 +63,7 @@ suite('WorkingCopyBackupTracker (native)', function () {
 			@INativeHostService nativeHostService: INativeHostService,
 			@ILogService logService: ILogService,
 			@IEditorService editorService: IEditorService,
-			@IEnvironmentService environmentService: IEnvironmentService,
+			@INativeWorkbenchEnvironmentService environmentService: INativeWorkbenchEnvironmentService,
 			@IProgressService progressService: IProgressService,
 			@IWorkingCopyEditorService workingCopyEditorService: IWorkingCopyEditorService,
 			@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
@@ -142,7 +143,7 @@ suite('WorkingCopyBackupTracker (native)', function () {
 		disposables.clear();
 	});
 
-	async function createTracker(autoSaveEnabled = false): Promise<{ accessor: TestServiceAccessor; part: EditorPart; tracker: TestWorkingCopyBackupTracker; instantiationService: IInstantiationService; cleanup: () => Promise<void> }> {
+	async function createTracker(autoSaveEnabled = false, environment: Partial<INativeWorkbenchEnvironmentService> = {}): Promise<{ accessor: TestServiceAccessor; part: EditorPart; tracker: TestWorkingCopyBackupTracker; instantiationService: IInstantiationService; cleanup: () => Promise<void> }> {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 
 		const configurationService = new TestConfigurationService();
@@ -171,6 +172,8 @@ suite('WorkingCopyBackupTracker (native)', function () {
 		instantiationService.stub(IEditorService, editorService);
 
 		accessor = instantiationService.createInstance(TestServiceAccessor);
+
+		instantiationService.stub(INativeWorkbenchEnvironmentService, upcastPartial<INativeWorkbenchEnvironmentService>({ isExtensionDevelopment: false, backupPath: workspaceBackupPath.fsPath, ...environment }));
 
 		const tracker = instantiationService.createInstance(TestWorkingCopyBackupTracker);
 
@@ -674,8 +677,31 @@ suite('WorkingCopyBackupTracker (native)', function () {
 		});
 
 
-		async function hotExitTest(this: any, setting: string, shutdownReason: ShutdownReason, multipleWindows: boolean, workspace: boolean, shouldVeto: boolean): Promise<void> {
-			const { accessor, cleanup } = await createTracker();
+		suite('hosted workbench (Hucode)', () => {
+			const hosted: Partial<INativeWorkbenchEnvironmentService> = { isHostedOmniWorkspace: true };
+
+			test('closing asks although no other window is open (hot.exit: off)', function () {
+				return hotExitTest.call(this, HotExitConfiguration.OFF, ShutdownReason.CLOSE, false, true, true, hosted);
+			});
+			test('closing asks although no other window is open (hot.exit: onExit)', function () {
+				return hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.CLOSE, false, true, true, hosted);
+			});
+			test('closing backs up (hot.exit: onExitAndWindowClose)', function () {
+				return hotExitTest.call(this, HotExitConfiguration.ON_EXIT_AND_WINDOW_CLOSE, ShutdownReason.CLOSE, false, true, false, hosted);
+			});
+			test('quitting and reloading back up (hot.exit: onExit)', async function () {
+				await hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.QUIT, false, true, false, hosted);
+				await hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.RELOAD, false, true, false, hosted);
+			});
+		});
+
+		test('asks instead of backing up without a durable backup path', async function () {
+			await hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.QUIT, false, true, true, { backupPath: undefined });
+			await hotExitTest.call(this, HotExitConfiguration.ON_EXIT_AND_WINDOW_CLOSE, ShutdownReason.RELOAD, false, true, true, { backupPath: undefined });
+		});
+
+		async function hotExitTest(this: any, setting: string, shutdownReason: ShutdownReason, multipleWindows: boolean, workspace: boolean, shouldVeto: boolean, environment?: Partial<INativeWorkbenchEnvironmentService>): Promise<void> {
+			const { accessor, cleanup } = await createTracker(false, environment);
 
 			const resource = toResource.call(this, '/path/index.txt');
 			await accessor.editorService.openEditor({ resource, options: { pinned: true } });

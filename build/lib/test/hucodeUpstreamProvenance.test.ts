@@ -249,6 +249,8 @@ suite('Hucode upstream provenance', () => {
 					+ 'overlayManager.test.ts',
 				'src/vs/workbench/services/extensionManagement/test/browser/'
 					+ 'extensionEnablementService.test.ts',
+				'src/vs/workbench/services/workingCopy/test/electron-browser/'
+					+ 'workingCopyBackupTracker.test.ts',
 			]
 		);
 		assert.ok(suites.every(entry => entry.reason.length > 10));
@@ -258,6 +260,18 @@ suite('Hucode upstream provenance', () => {
 		const tracked = UPSTREAM_PROVENANCE.surfaces.filter(
 			surface => surface.upstream
 		);
+		const hostedUnsavedEditsPaths = [
+			'src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts',
+			'src/vs/platform/test/electron-main/workbenchTestServices.ts',
+			'src/vs/workbench/electron-browser/desktop.main.ts',
+			'src/vs/workbench/electron-browser/window.ts',
+			'src/vs/workbench/services/lifecycle/electron-browser/'
+				+ 'lifecycleService.ts',
+			'src/vs/workbench/services/workingCopy/electron-browser/'
+				+ 'workingCopyBackupTracker.ts',
+			'src/vs/workbench/services/workspaces/electron-browser/'
+				+ 'workspaceEditingService.ts',
+		];
 		const expectedPaths = [
 			'src/vs/base/parts/ipc/electron-main/ipc.electron.ts',
 			'src/vs/base/parts/storage/common/storage.ts',
@@ -290,6 +304,7 @@ suite('Hucode upstream provenance', () => {
 			'src/vs/workbench/services/extensionManagement/browser/'
 				+ 'extensionEnablementService.ts',
 			'src/vs/workbench/services/storage/browser/storageService.ts',
+			...hostedUnsavedEditsPaths,
 		].sort();
 		const expectedBaselineByPath = new Map<string, string>([
 			['src/vs/base/parts/ipc/electron-main/ipc.electron.ts', '1.151.1'],
@@ -324,6 +339,8 @@ suite('Hucode upstream provenance', () => {
 				'1.137.0',
 			],
 			['src/vs/workbench/services/storage/browser/storageService.ts', '1.142.0'],
+			...hostedUnsavedEditsPaths.map((path): [string, string] =>
+				[path, '1.151.1']),
 		]);
 
 		assert.deepStrictEqual(tracked.map(surface => surface.path).sort(), expectedPaths);

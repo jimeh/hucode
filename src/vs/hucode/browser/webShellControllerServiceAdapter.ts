@@ -229,11 +229,6 @@ export class WebShellControllerServiceAdapter
 	releaseEditorMigrationWriterLease(_operationId: string): Promise<void> {
 		return Promise.resolve();
 	}
-	shutdownWindowWorkspaces(reason: Parameters<
-		IHucodeShellControllerService['shutdownWindowWorkspaces']
-	>[0]) {
-		return this.shell.shutdownWindowWorkspaces(this.windowId, reason);
-	}
 }
 
 registerSingleton(

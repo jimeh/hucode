@@ -270,6 +270,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		assert.deepStrictEqual(fixture.settings, {
 			'window.restoreWindows': 'one',
 			'window.confirmBeforeClose': 'never',
+			'window.dialogStyle': 'custom',
 			'hucode.omni.restoreHostedWorkbenches': 'active',
 		});
 		assert.deepStrictEqual(fixture.storage, {
@@ -484,6 +485,10 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			'recover Bravo',
 			'quit',
 			'relaunch restore',
+			'restore Alpha after relaunch',
+			'cancel hosted reload Alpha',
+			'cancel quit from Alpha',
+			'cancel quit from hidden Bravo',
 		]);
 		const expectations = createLinuxOmniLifecycleExpectations(
 			'/tmp/smoke/Alpha',

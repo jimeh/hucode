@@ -1,0 +1,449 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Hucode contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import {
+	DeferredPromise,
+	disposableTimeout,
+	IntervalTimer,
+	raceTimeout,
+} from '../../base/common/async.js';
+import { DisposableStore, toDisposable } from '../../base/common/lifecycle.js';
+import { ILogService } from '../../platform/log/common/log.js';
+import { UnloadReason } from '../../platform/window/electron-main/window.js';
+import {
+	HOSTED_WORKBENCH_PING_CHANNEL,
+	IHostedWorkbenchPing,
+	IHostedWorkbenchPingReply,
+} from '../common/hostedWorkbenchLiveness.js';
+
+/**
+ * The part of `ipcMain` that the unload handshake uses. It has no `once`,
+ * because the validating wrapper cannot remove a listener added that way.
+ */
+export interface IHostedWorkspaceIpcMain {
+	on(
+		channel: string,
+		listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void
+	): this;
+	removeListener(
+		channel: string,
+		listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void
+	): this;
+}
+
+/** A live hosted renderer taking part in an unload handshake. */
+export interface IHostedUnloadRenderer {
+	readonly instanceId: string;
+	readonly worktreePath: string;
+	readonly webContents: Electron.WebContents;
+}
+
+/**
+ * - `ready`: the workbench agreed and waits for will-unload.
+ * - `vetoed`: the workbench refused and rolled itself back.
+ * - `gone`: the renderer process no longer exists.
+ * - `unresponsive`: the renderer could not be asked, or gave no sign of life
+ *   for the whole budget.
+ */
+export type HostedBeforeUnloadOutcome =
+	'ready' | 'vetoed' | 'gone' | 'unresponsive';
+
+/** Result of one before-unload request. */
+export interface IHostedBeforeUnloadResult {
+	readonly preparationId: string;
+	readonly outcome: HostedBeforeUnloadOutcome;
+	/** Whether the renderer gave any sign of life. */
+	readonly answered: boolean;
+}
+
+/** Collaborators and limits of {@link HostedWorkbenchUnloadHandshake}. */
+export interface IHostedWorkbenchUnloadHandshakeOptions {
+	readonly windowId: number;
+	readonly ipc: IHostedWorkspaceIpcMain;
+	readonly logService: ILogService;
+	readonly willRestart: () => boolean;
+	/** How long a renderer may stay silent before it counts as unresponsive. */
+	readonly silenceTimeoutMs: number;
+	readonly willUnloadTimeoutMs: number;
+	/** Ends a process that no longer reacts to anything. */
+	readonly killProcess?: (processId: number) => void;
+}
+
+/**
+ * Speaks the workbench unload protocol with one hosted renderer at a time. It
+ * knows nothing about views, ownership or which workbench unloads next.
+ */
+export class HostedWorkbenchUnloadHandshake {
+	/** Unanswered pings that make up the silence budget. */
+	private static readonly MAX_MISSED_PINGS = 5;
+	private static readonly TERMINATION_TIMEOUT_MS = 1000;
+
+	private tokenGenerator = 0;
+	private readonly pendingResends = new Map<string, () => void>();
+
+	constructor(
+		private readonly options: IHostedWorkbenchUnloadHandshakeOptions
+	) { }
+
+	/**
+	 * Asks a renderer whether it can unload. The answer may take as long as the
+	 * user needs, provided the renderer keeps answering pings. Unanswered pings
+	 * are counted rather than timed, so waking from sleep is not a hang.
+	 */
+	async beforeUnload(
+		renderer: IHostedUnloadRenderer,
+		reason: UnloadReason,
+		onDidReportDialog: (dialogOpen: boolean) => void
+	): Promise<IHostedBeforeUnloadResult> {
+		const token = this.createToken(renderer);
+		const okChannel = `vscode:ok${token}`;
+		const cancelChannel = `vscode:cancel${token}`;
+		const pingReplyChannel = `vscode:reply${token}`;
+		const outcome = new DeferredPromise<HostedBeforeUnloadOutcome>();
+		const disposables = new DisposableStore();
+		let missedPings = 0;
+		let answered = false;
+		try {
+			this.onReply(disposables, okChannel, () =>
+				void outcome.complete('ready'));
+			this.onReply(disposables, cancelChannel, () =>
+				void outcome.complete('vetoed'));
+			this.onProcessGone(disposables, renderer.webContents, () =>
+				void outcome.complete('gone'));
+			this.onReply(disposables, pingReplyChannel, reply => {
+				missedPings = 0;
+				answered = true;
+				onDidReportDialog(
+					!!(reply as IHostedWorkbenchPingReply | undefined)?.dialogOpen
+				);
+			});
+
+			const sendRequest = () => this.send(renderer, 'vscode:onBeforeUnload', {
+				okChannel,
+				cancelChannel,
+				preparationId: token,
+				reason,
+				willRestart: reason === UnloadReason.QUIT &&
+					this.options.willRestart(),
+			});
+			const sendPing = () => this.send(
+				renderer,
+				HOSTED_WORKBENCH_PING_CHANNEL,
+				{ replyChannel: pingReplyChannel } satisfies IHostedWorkbenchPing
+			);
+			const timer = disposables.add(new IntervalTimer());
+			timer.cancelAndSet(() => {
+				if (++missedPings >=
+					HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS) {
+					this.options.logService.warn(
+						'[HucodeShellMainService] Hosted workspace stopped ' +
+						`responding before unload for ${renderer.worktreePath}.`
+					);
+					void outcome.complete('unresponsive');
+					return;
+				}
+				sendPing();
+			}, this.options.silenceTimeoutMs /
+			HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS);
+			// A workbench that was still loading can have missed the request.
+			this.pendingResends.set(renderer.instanceId, () => {
+				missedPings = 0;
+				sendRequest();
+			});
+			disposables.add(toDisposable(() =>
+				this.pendingResends.delete(renderer.instanceId)));
+
+			if (sendRequest()) {
+				sendPing();
+			} else {
+				void outcome.complete('unresponsive');
+			}
+			const settledOutcome = await outcome.p;
+			return { preparationId: token, outcome: settledOutcome, answered };
+		} finally {
+			disposables.dispose();
+		}
+	}
+
+	/**
+	 * Repeats an unanswered before-unload request to a workbench that has just
+	 * become ready. The renderer ignores a repeat of a request it did receive.
+	 */
+	notifyReady(instanceId: string): void {
+		this.pendingResends.get(instanceId)?.();
+	}
+
+	/**
+	 * Rolls back a preparation. Resolves to `undefined` when the renderer does
+	 * not acknowledge it in time.
+	 */
+	async abandon(
+		renderer: IHostedUnloadRenderer,
+		preparationId: string
+	): Promise<'applied' | 'stale' | undefined> {
+		if (renderer.webContents.isDestroyed()) {
+			return undefined;
+		}
+		const replyChannel = `vscode:reply${this.createToken(renderer)}`;
+		const disposition =
+			new DeferredPromise<'applied' | 'stale' | undefined>();
+		const disposables = new DisposableStore();
+		try {
+			this.onReply(disposables, replyChannel, reply => {
+				const { preparationId: repliedId, disposition: replied } =
+					(reply ?? {}) as {
+						preparationId?: string;
+						disposition?: string;
+					};
+				void disposition.complete(
+					repliedId === preparationId &&
+						(replied === 'applied' || replied === 'stale')
+						? replied
+						: undefined
+				);
+			});
+			this.onProcessGone(disposables, renderer.webContents, () =>
+				void disposition.complete(undefined));
+			disposables.add(disposableTimeout(() => {
+				this.options.logService.warn(
+					'[HucodeShellMainService] Timed out waiting for hosted ' +
+					'workspace shutdown preparation rollback reply for ' +
+					`${renderer.worktreePath}.`
+				);
+				void disposition.complete(undefined);
+			}, this.options.silenceTimeoutMs));
+			if (!this.sendAbandoned(renderer, preparationId, replyChannel)) {
+				return undefined;
+			}
+			return await disposition.p;
+		} finally {
+			disposables.dispose();
+		}
+	}
+
+	/** Rolls back a preparation of a renderer that may never answer. */
+	sendAbandoned(
+		renderer: IHostedUnloadRenderer,
+		preparationId: string,
+		replyChannel?: string
+	): boolean {
+		return this.send(renderer, 'vscode:onShutdownPreparationAbandoned', {
+			preparationId,
+			replyChannel,
+		});
+	}
+
+	/** Lets a prepared renderer shut down. The renderer cannot veto any more. */
+	async willUnload(
+		renderer: IHostedUnloadRenderer,
+		reason: UnloadReason,
+		preparationId: string
+	): Promise<void> {
+		const replyChannel = `vscode:reply${this.createToken(renderer)}`;
+		const settled = new DeferredPromise<void>();
+		const disposables = new DisposableStore();
+		try {
+			this.onReply(disposables, replyChannel, () =>
+				void settled.complete());
+			this.onProcessGone(disposables, renderer.webContents, () =>
+				void settled.complete());
+			disposables.add(disposableTimeout(() => {
+				this.options.logService.warn(
+					'[HucodeShellMainService] Timed out waiting for hosted ' +
+					'workspace will-unload reply for ' +
+					`${renderer.worktreePath}.`
+				);
+				void settled.complete();
+			}, this.options.willUnloadTimeoutMs));
+			if (this.send(renderer, 'vscode:onWillUnload', {
+				replyChannel,
+				preparationId,
+				reason,
+			})) {
+				await settled.p;
+			}
+		} finally {
+			disposables.dispose();
+		}
+	}
+
+	/** Ends a stuck renderer process and waits until it is gone. */
+	async terminate(renderer: IHostedUnloadRenderer): Promise<void> {
+		const { webContents } = renderer;
+		if (webContents.isDestroyed()) {
+			return;
+		}
+		const gone = new DeferredPromise<true>();
+		const disposables = new DisposableStore();
+		try {
+			this.onProcessGone(disposables, webContents, () =>
+				void gone.complete(true));
+			const processId = webContents.getOSProcessId();
+			webContents.forcefullyCrashRenderer();
+			const timeoutMs =
+				HostedWorkbenchUnloadHandshake.TERMINATION_TIMEOUT_MS;
+			if (await raceTimeout(gone.p, timeoutMs)) {
+				return;
+			}
+			// On Linux and macOS Electron only asks the process to crash
+			// itself, which a stopped process never gets to do.
+			if (processId > 0) {
+				(this.options.killProcess ?? killProcess)(processId);
+				await raceTimeout(gone.p, timeoutMs);
+			}
+		} catch (error) {
+			this.options.logService.warn(
+				'[HucodeShellMainService] Failed to end the hosted workspace ' +
+				`process for ${renderer.worktreePath}: ${error}`
+			);
+		} finally {
+			disposables.dispose();
+		}
+	}
+
+	private createToken(renderer: IHostedUnloadRenderer): string {
+		return `:${this.options.windowId}:${renderer.instanceId}:` +
+			`${this.tokenGenerator++}`;
+	}
+
+	private send(
+		renderer: IHostedUnloadRenderer,
+		channel: string,
+		request: object
+	): boolean {
+		try {
+			renderer.webContents.send(channel, request);
+			return true;
+		} catch (error) {
+			this.options.logService.warn(
+				`[HucodeShellMainService] Failed to send ${channel} to hosted ` +
+				`workspace ${renderer.worktreePath}: ${error}`
+			);
+			return false;
+		}
+	}
+
+	private onReply(
+		disposables: DisposableStore,
+		channel: string,
+		listener: (reply: unknown) => void
+	): void {
+		const handler = (_event: Electron.IpcMainEvent, ...args: unknown[]) =>
+			listener(args[0]);
+		this.options.ipc.on(channel, handler);
+		disposables.add(toDisposable(() =>
+			this.options.ipc.removeListener(channel, handler)));
+	}
+
+	private onProcessGone(
+		disposables: DisposableStore,
+		webContents: Electron.WebContents,
+		listener: () => void
+	): void {
+		webContents.once('destroyed', listener);
+		webContents.once('render-process-gone', listener);
+		disposables.add(toDisposable(() => {
+			webContents.removeListener('destroyed', listener);
+			webContents.removeListener('render-process-gone', listener);
+		}));
+	}
+}
+
+function killProcess(processId: number): void {
+	process.kill(processId, 'SIGKILL');
+}
+
+/** Lets a queued operation report how it ended. */
+export interface IHostedLifecycleOperationContext {
+	/** Set when the user chose to keep the workbench. */
+	vetoed: boolean;
+}
+
+interface IHostedLifecycleOperation {
+	readonly context: IHostedLifecycleOperationContext;
+	readonly settled: Promise<unknown>;
+	start(): Promise<void>;
+	/** Settles an operation that has not started as not performed. */
+	skip(): void;
+}
+
+/**
+ * Runs the operations that can prompt the user one at a time, so that prompts
+ * of different workbenches never compete.
+ */
+export class HostedLifecycleQueue {
+	private readonly operations = new Map<string, IHostedLifecycleOperation>();
+	private waiting: IHostedLifecycleOperation[] = [];
+	private running: IHostedLifecycleOperation | undefined;
+
+	/**
+	 * Queues an operation. A key that is already waiting or running joins that
+	 * operation, so every caller must use one result type per key.
+	 */
+	run<T>(
+		key: string,
+		notPerformed: T,
+		perform: (context: IHostedLifecycleOperationContext) => Promise<T>
+	): Promise<T> {
+		const existing = this.operations.get(key);
+		if (existing) {
+			return existing.settled as Promise<T>;
+		}
+
+		const result = new DeferredPromise<T>();
+		const context: IHostedLifecycleOperationContext = { vetoed: false };
+		const operation: IHostedLifecycleOperation = {
+			context,
+			settled: result.p,
+			start: async () => {
+				try {
+					const value = await perform(context);
+					this.operations.delete(key);
+					void result.complete(value);
+				} catch (error) {
+					this.operations.delete(key);
+					void result.error(error);
+				}
+			},
+			skip: () => {
+				this.operations.delete(key);
+				void result.complete(notPerformed);
+			},
+		};
+		this.operations.set(key, operation);
+		this.waiting.push(operation);
+		void this.runNext();
+		return result.p;
+	}
+
+	/**
+	 * Skips everything that has not started and waits for the running
+	 * operation. Resolves to whether the user vetoed that operation.
+	 */
+	async drain(): Promise<boolean> {
+		const waiting = this.waiting;
+		this.waiting = [];
+		for (const operation of waiting) {
+			operation.skip();
+		}
+		const running = this.running;
+		await running?.settled.catch(() => undefined);
+		return running?.context.vetoed ?? false;
+	}
+
+	private async runNext(): Promise<void> {
+		if (this.running) {
+			return;
+		}
+		const operation = this.waiting.shift();
+		if (!operation) {
+			return;
+		}
+		this.running = operation;
+		await operation.start();
+		this.running = undefined;
+		void this.runNext();
+	}
+}

@@ -640,6 +640,8 @@ export interface IHucodeRegularWorkbenchAdmissionDelegate<T> {
 		| { readonly kind: 'retry' }
 	>;
 	openRegularWindow(): Promise<HucodeRegularWorkbenchOpenAttempt<T>>;
+	/** See {@link IHucodeDesktopWorkspaceRouteDelegate.showPendingOwner}. */
+	showPendingOwner?(ownership: IHucodeDesktopWorkbenchOwnership): void;
 }
 
 /** Keeps a regular admission reserved until the target has actually loaded. */
@@ -656,6 +658,7 @@ export async function admitHucodeRegularWorkbench<T>(
 			{ routeRecoveringOwner: true }
 		);
 		if (admission.kind === 'reserved-conflict') {
+			delegate.showPendingOwner?.(admission.ownership);
 			await admission.settled;
 			continue;
 		}
@@ -1391,6 +1394,12 @@ export interface IHucodeDesktopWorkspaceRouteDelegate {
 		projectId: string | undefined
 	): Promise<boolean>;
 	focusHostedOwner(ownership: IHucodeDesktopWorkbenchOwnership): void;
+	/**
+	 * Called before waiting for an owner that is about to change. A workbench
+	 * that is being moved can be asking the user about unsaved edits, and the
+	 * wait only ends once the user has seen and answered that prompt.
+	 */
+	showPendingOwner?(ownership: IHucodeDesktopWorkbenchOwnership): void;
 }
 
 /**
@@ -1456,6 +1465,7 @@ export async function routeHucodeDesktopWorkspaceOpen(
 				instanceId: `route:${windowId}`,
 			});
 			if (pending.kind === 'reserved-conflict') {
+				delegate.showPendingOwner?.(pending.ownership);
 				await pending.settled;
 				continue;
 			}

@@ -455,7 +455,7 @@ export class DesktopMain extends Disposable {
 		}
 
 		// Local editor windows can switch in place into Agents mode
-		const agentsModeService = supportsAgentsMode(environmentService, !!this.configuration.backupPath)
+		const agentsModeService = supportsAgentsMode(environmentService, !!this.configuration.backupPath) && !this.configuration.isHostedOmniWorkspace
 			? this._register(new AgentsModeService(workspaceService, fileService, uriIdentityService, environmentService, logService))
 			: undefined;
 

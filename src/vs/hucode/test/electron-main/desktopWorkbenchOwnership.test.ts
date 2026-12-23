@@ -31,6 +31,7 @@ import {
 	type HucodeDesktopWorkbenchOwner,
 	type IHucodeDesktopRestoreCandidate,
 	type IHucodeDesktopWorkbenchPath,
+	type IHucodeDesktopWorkbenchOwnership,
 	selectHucodeDesktopRestoreWinners,
 	projectHucodeDesktopRetainedRestoreWorkbenches,
 	resolveHucodeDesktopWorkbenchPath,
@@ -624,6 +625,86 @@ suite('HucodeDesktopWorkbenchOwnershipCoordinator', () => {
 				current.kind === 'current-owner' && current.ownership.phase,
 				'recovering'
 			);
+		}
+	);
+
+	test('opening a workbench that is asking before a move shows its prompt',
+		async () => {
+			const coordinator = createCoordinator();
+			const seeded = coordinator.seed({
+				path: target('/repo'),
+				owner: hosted(1, 'alpha'),
+			});
+			if (seeded.kind === 'conflict') {
+				assert.fail('expected hosted ownership');
+			}
+			const current = coordinator.lookup(target('/repo'));
+			if (current.kind !== 'current-owner') {
+				assert.fail('expected a current owner');
+			}
+			// The user can only cancel a prompt that both opens have shown.
+			const shown: string[] = [];
+			const promptAnswered = new DeferredPromise<boolean>();
+			const show = (from: string, instanceId: string | undefined) => {
+				shown.push(`${from}:${instanceId}`);
+				if (shown.length === 2) {
+					void promptAnswered.complete(false);
+				}
+			};
+			const instanceOf = (ownership: IHucodeDesktopWorkbenchOwnership) =>
+				ownership.owner.kind === 'hosted'
+					? ownership.owner.instanceId
+					: undefined;
+			const transfer = transferHucodeDesktopWorkbenchToRegularWindow({
+				coordinator,
+				ownership: current.ownership,
+				closeHostedOwner: () => promptAnswered.p,
+				openRegularWindow: async () => assert.fail('the move was cancelled'),
+				recoverHostedOwner: async () => assert.fail('it never closed'),
+			});
+
+			const route = routeHucodeDesktopWorkspaceOpen({
+				coordinator,
+				windowId: 2,
+				worktreePath: '/repo',
+				projectId: 'project',
+				canApply: () => true,
+				resolvePath: async path => target(path),
+				addFolderToCatalog: async () => assert.fail('already cataloged'),
+				openInRequestingWindow: async () => assert.fail('it is open'),
+				focusRegularOwner: () => assert.fail('the owner is hosted'),
+				openHostedOwner: async () => true,
+				focusHostedOwner: () => { },
+				showPendingOwner: ownership =>
+					show('route', instanceOf(ownership)),
+			});
+			const admission = admitHucodeRegularWorkbench({
+				coordinator,
+				path: '/repo',
+				resolvePath: async path => target(path),
+				pendingOwner: regular(-1),
+				resolveCurrent: async () => ({
+					kind: 'focused-hosted',
+					value: 'hosted-window',
+					filesDelivered: true,
+					payloadDisposition: 'delivered',
+				}),
+				openRegularWindow: async () => assert.fail('it is open'),
+				showPendingOwner: ownership =>
+					show('admission', instanceOf(ownership)),
+			});
+
+			assert.deepStrictEqual([
+				(await transfer).kind,
+				(await route).kind,
+				(await admission).kind,
+				shown.sort(),
+			], [
+				'vetoed',
+				'focused-hosted',
+				'focused-hosted',
+				['admission:alpha', 'route:alpha'],
+			]);
 		}
 	);
 

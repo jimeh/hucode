@@ -610,20 +610,33 @@ human-facing guides rather than replacing them.
   shell's checks and the removal, so two callers otherwise each apply their own
   outcome and the result depends on arrival order, typically leaving a dormant
   record offering to restore a workbench the user closed.
-- Overlapping window shutdown requests can escalate while hosted workbench
-  preparation is still pending. Keep the strongest unload reason and abandon
-  and repeat the preparation when it changes, so `onBeforeShutdown` and
-  `onWillShutdown` consumers agree on task and terminal persistence semantics.
-  Merely latching that a terminal shutdown was requested does not update the
-  renderer's already-prepared reason.
-- When closing several hosted workbenches in one window, close non-active
-  instances concurrently and wait before closing the snapshot-active instance.
-  Closing the active instance promotes a sibling and bumps its lifecycle
-  generation, which can supersede that sibling's in-flight close.
-- Desktop before-unload timeout or send failure aborts an ordinary close. The
-  shell rolls back any late preparation and reloads the workbench when rollback
-  cannot be confirmed. Terminal shutdown continues through an explicit veto or
-  preparation failure, still runs will-unload, and destroys the native view.
+- On desktop, each window runs its hosted close, suspend, unload, dismiss,
+  reload, and transfer handshakes one at a time through
+  `HostedLifecycleQueue`, so two prompts never compete. An operation reads its
+  `lifecycleGeneration` when it starts, not when it is queued, and a repeated
+  request for the same instance and operation joins the first. Serve-web has no
+  such queue: there, when closing several hosted workbenches in one window,
+  close non-active instances concurrently and wait before closing the
+  snapshot-active instance. Closing the active instance promotes a sibling and
+  bumps its lifecycle generation, which can supersede that sibling's in-flight
+  close.
+- Run a hosted handshake outside `deferStateEmission`, and defer only the
+  synchronous removal after it. A prompt can stay open for any length of time,
+  and a deferral around it freezes Projects, readiness waits, and the window's
+  restore state.
+- A desktop before-unload answer has no time limit, because it can wait for the
+  user. `HostedWorkbenchUnloadHandshake` pings the renderer every second
+  instead, and five unanswered pings in a row mean that it is unresponsive.
+  Main then asks in a native dialog whether to go on. Cancel leaves the
+  workbench alone, and "Reload Anyway" or "Close Anyway" ends its process.
+  A crashed workbench, or one that was still loading and never answered, is not
+  asked about.
+- A hosted workbench registers its folder with `IBackupMainService` under the
+  same key as a regular window, so unsaved edits return wherever the folder
+  opens next. Without a durable `backupPath`, the backup tracker must ask:
+  a backup held in memory is lost with the renderer. Closing one hosted
+  workbench is never "closing the last window", even when `getWindowCount()`
+  is 1.
 - Removing an unloaded workbench and applying its disposition are separate
   decisions with separate rules. Removal after a successful commit is
   unconditional — the workbench is shut down, and refusing to remove it strands
@@ -649,10 +662,24 @@ human-facing guides rather than replacing them.
   `prepareUnloadForCommit` method. Protocol version 2's RPC set was redefined
   during unreleased hardening; intermediate version 2 heads are not a deployed
   compatibility target.
-- Omni window close and app quit need to join hosted-workspace shutdown from
-  the shell renderer's own `onWillShutdown` path. If the shell only destroys
-  hosted `WebContentsView`s after the window starts going away, the child
-  workbenches can miss their final state flush.
+- Main owns the hosted part of an Omni window's close, reload, and quit on
+  desktop. `LifecycleMainService.doUnload` awaits the participant that
+  `HucodeShellMainService` registers, after the shell's before-unload passes and
+  before its will-unload. The controller prepares every hosted workbench, active
+  first, and commits only when none of them vetoed. On a veto, every prepared
+  workbench and the shell get `vscode:onShutdownPreparationAbandoned`, and the
+  window stays usable. Do not start this shutdown from the shell renderer: it
+  cannot veto the unload of its own window any more at that point.
+- Every hosted veto counts at quit, as in a regular window. That includes
+  running terminals (`terminal.integrated.confirmOnExit`), debug sessions
+  (`debug.confirmOnExit`), and chat sessions in progress, not only unsaved
+  edits. The shell alone asks `window.confirmBeforeClose`.
+- When the last OS window closes on Linux or Windows, the app quits, so main
+  sends the hosted workbenches `QUIT` rather than `CLOSE`. Under
+  `files.hotExit: onExit`, only `QUIT` backs edits up without asking.
+- Show a hosted workbench that has a prompt open without changing its
+  `lifecycleGeneration`. Activating it would supersede the operation that is
+  waiting for the answer.
 - Hosted Omni workspaces run in their own `WebContentsView`, so Electron's
   `vscode-file://` and `vscode-webview://` request filters will block the
   nested workbench unless that hosted renderer is explicitly added to the

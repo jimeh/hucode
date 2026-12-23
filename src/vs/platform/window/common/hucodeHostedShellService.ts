@@ -400,6 +400,13 @@ export interface IHucodeHostedFocusSelfOptions {
 }
 
 /**
+ * How a delegate reports a request that can wait for the user. `true` and
+ * `false` mean accepted and unavailable; anything else is reported as is.
+ */
+export type HucodeHostedShellOperationResult =
+	boolean | HucodeHostedShellOperationOutcome;
+
+/**
  * Platform delegate invoked only with the facade's captured binding.
  * Side-effecting implementations must re-check that binding at their commit
  * point because the facade's asynchronous policy preflight is not atomic.
@@ -417,11 +424,15 @@ export interface IHucodeHostedShellDelegate {
 		binding: IHucodeHostedShellBinding,
 		appearance: IHucodeHostedAppearanceSnapshot
 	): Promise<boolean>;
-	closeSelf(binding: IHucodeHostedShellBinding): Promise<boolean>;
+	closeSelf(
+		binding: IHucodeHostedShellBinding
+	): Promise<HucodeHostedShellOperationResult>;
 	reopenSelfInNormalWindow(
 		binding: IHucodeHostedShellBinding
-	): Promise<boolean>;
-	reloadSelf(binding: IHucodeHostedShellBinding): Promise<boolean>;
+	): Promise<HucodeHostedShellOperationResult>;
+	reloadSelf(
+		binding: IHucodeHostedShellBinding
+	): Promise<HucodeHostedShellOperationResult>;
 	focusSelf(
 		binding: IHucodeHostedShellBinding,
 		options?: IHucodeHostedFocusSelfOptions
@@ -617,7 +628,7 @@ export function createBoundHucodeHostedShellFacade(
 	);
 	const getAuthorityState = () => delegate.getState(binding);
 	const runCurrent = async (
-		run: () => Promise<boolean>,
+		run: () => Promise<HucodeHostedShellOperationResult>,
 		requireActiveVisible = false
 	): Promise<HucodeHostedShellOperationOutcome> => {
 		const state = await getAuthorityState();
@@ -631,7 +642,11 @@ export function createBoundHucodeHostedShellFacade(
 		if (requireActiveVisible && !isActiveAndVisible(binding, state)) {
 			return HucodeHostedShellOperationOutcome.Rejected;
 		}
-		return await run()
+		const result = await run();
+		if (typeof result !== 'boolean') {
+			return result;
+		}
+		return result
 			? HucodeHostedShellOperationOutcome.Accepted
 			: HucodeHostedShellOperationOutcome.Unavailable;
 	};

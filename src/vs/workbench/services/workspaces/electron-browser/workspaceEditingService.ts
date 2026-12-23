@@ -219,8 +219,8 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 					// Migrate storage to new workspace
 					await this.storageService.switch(result.workspace, true /* preserve data */);
 
-					// Reinitialize backup service
-					if (this.workingCopyBackupService instanceof WorkingCopyBackupService) {
+					// Reinitialize backup service (a hosted Omni workbench stays registered for its folder)
+					if (this.workingCopyBackupService instanceof WorkingCopyBackupService && !this.environmentService.isHostedOmniWorkspace) {
 						const newBackupWorkspaceHome = result.backupPath ? URI.file(result.backupPath).with({ scheme: this.environmentService.userRoamingDataHome.scheme }) : undefined;
 						this.workingCopyBackupService.reinitialize(newBackupWorkspaceHome);
 					}

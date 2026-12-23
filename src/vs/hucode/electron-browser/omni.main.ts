@@ -163,10 +163,6 @@ import { OmniWorkspaceContextService } from
 	'../browser/services/workspace/omniWorkspaceContextService.js';
 import { getWorkspaceIdentifier } from
 	'../../platform/workspaces/common/workspaceIdentifier.js';
-import { IHucodeShellControllerService } from
-	'../../platform/window/common/hucodeShellControllerService.js';
-import { ShutdownReason } from
-	'../../workbench/services/lifecycle/common/lifecycle.js';
 import {
 	HUCODE_OMNI_EXTENSION_ENABLEMENT_POLICY,
 	HUCODE_OMNI_SHELL_SKIP_BUILTIN_EXTENSIONS,
@@ -246,14 +242,7 @@ export class OmniMain extends Disposable {
 		}, services.serviceCollection, services.logService);
 
 		const instantiationService = workbench.startup();
-		const shellService = instantiationService.invokeFunction(accessor =>
-			accessor.get(IHucodeShellControllerService)
-		);
-		this.registerListeners(
-			workbench,
-			services.storageService,
-			shellService
-		);
+		this.registerListeners(workbench, services.storageService);
 
 		this._register(instantiationService.createInstance(NativeWindow));
 
@@ -291,24 +280,8 @@ export class OmniMain extends Disposable {
 
 	private registerListeners(
 		workbench: OmniWorkbench,
-		storageService: NativeWorkbenchStorageService,
-		shellService?: IHucodeShellControllerService
+		storageService: NativeWorkbenchStorageService
 	): void {
-		if (shellService) {
-			this._register(workbench.onWillShutdown(event => event.join(
-				shellService.shutdownWindowWorkspaces(
-					event.reason as ShutdownReason
-				),
-				{
-					id: 'join.shutdownHostedOmniWorkspaces',
-					label: localize(
-						'join.shutdownHostedOmniWorkspaces',
-						'Saving hosted workspace state'
-					),
-				}
-			)));
-		}
-
 		this._register(workbench.onWillShutdown(event => event.join(
 			storageService.close(),
 			{

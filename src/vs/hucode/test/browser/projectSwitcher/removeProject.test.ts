@@ -100,42 +100,44 @@ suite('Remove Project', () => {
 		]);
 		assert.ok(!calls.includes('remove:project'));
 
+		harness.state.instances = harness.state.instances.filter(
+			candidate => candidate.projectId !== 'project'
+		);
 		await releaseActiveClose.error(new Error('active close failed'));
 		await removing;
 
 		assert.strictEqual(calls.at(-1), 'remove:project');
 	});
 
-	test('continues removal when hosted cleanup preserves or rejects instances', async () => {
-		const removed: string[] = [];
-		const preservedState = state([
-			instance('vetoed', 'project', 'active'),
-			instance('timed-out', 'project', 'loaded'),
-		]);
-		const harness = createHarness({
-			instances: preservedState.instances,
-			async onClose(instanceId) {
-				if (instanceId === 'rejected') {
-					throw new Error('close failed');
-				}
-				return preservedState;
-			},
-			onRemove(projectId) {
-				removed.push(projectId);
-			},
-		});
-		harness.state.instances = [
-			...harness.state.instances,
-			instance('rejected', 'project', 'dormant'),
-		];
+	test('keeps the project while one of its workbenches is still live', async () => {
+		for (const [stateValue, removed] of [
+			['active', []],
+			['loaded', []],
+			['dormant', ['project']],
+		] as const) {
+			const harness = createHarness({
+				instances: [
+					instance('kept', 'project', stateValue),
+					instance('closed', 'project', 'loaded'),
+				],
+				async onClose(instanceId) {
+					if (instanceId === 'kept') {
+						throw new Error('close failed');
+					}
+					harness.state.instances = harness.state.instances.filter(
+						candidate => candidate.instanceId !== instanceId
+					);
+					return emptyState;
+				},
+			});
 
-		await run(harness);
+			await run(harness);
 
-		assert.deepStrictEqual(
-			new Set(harness.closed),
-			new Set(['vetoed', 'timed-out', 'rejected'])
-		);
-		assert.deepStrictEqual(removed, ['project']);
+			assert.deepStrictEqual({
+				closed: harness.closed,
+				removed: harness.removed,
+			}, { closed: ['kept', 'closed'], removed }, stateValue);
+		}
 	});
 
 	test('removes an Omni project with no matching hosted instances', async () => {
