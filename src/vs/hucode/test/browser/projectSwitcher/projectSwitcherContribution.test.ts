@@ -57,10 +57,13 @@ import { IWorkbenchEnvironmentService } from
 import { LayoutSettings } from
 	'../../../../workbench/services/layout/browser/layoutService.js';
 import {
+	createHucodeWorkspaceUnavailableError,
 	IHucodeHostedWorkspaceState,
 } from '../../../common/omniWindow.js';
-import { IHucodeShellControllerService } from
-	'../../../../platform/window/common/hucodeShellControllerService.js';
+import {
+	HucodeShellControllerTimeoutError,
+	IHucodeShellControllerService,
+} from '../../../../platform/window/common/hucodeShellControllerService.js';
 import {
 	HucodeHostedShellOperationOutcome,
 	IHucodeHostedShellService,
@@ -2211,6 +2214,108 @@ suite('ProjectSwitcherContribution', () => {
 		);
 	});
 
+	/** Renders an Omni widget over a stub tree and returns its open emitter. */
+	function renderOmniRowOpenWidget(options: {
+		readonly focused: ProjectSwitcherItem;
+		readonly calls: string[];
+		readonly openError?: Error;
+		readonly onOpened?: () => void;
+		readonly onError?: INotificationService['error'];
+		readonly onWarning?: INotificationService['warn'];
+	}): Emitter<{ readonly element: ProjectSwitcherItem }> {
+		const didOpen = disposables.add(new Emitter<{
+			readonly element: ProjectSwitcherItem;
+		}>());
+		const services = disposables.add(new TestInstantiationService());
+		services.stubInstance(ProjectSwitcherRenderer, {});
+		services.stubInstance(ProjectSwitcherDragAndDrop, {});
+		services.stubInstance(WorkbenchObjectTree, {
+			contextKeyService: {
+				createKey: () => ({ set: () => undefined }),
+			},
+			onDidChangeSelection: Event.None,
+			onDidChangeFocus: Event.None,
+			onDidChangeCollapseState: Event.None,
+			onContextMenu: Event.None,
+			onDidOpen: didOpen.event,
+			getFocus: () => [options.focused],
+			getSelection: () => [options.focused],
+			dispose: () => undefined,
+		} as unknown as WorkbenchObjectTree<unknown, void>);
+		const widget = disposables.add(new ProjectSwitcherWidget(
+			services,
+			{} as never,
+			{
+				createKey: () => ({ set: () => undefined }),
+			} as unknown as IContextKeyService,
+			{
+				onDidChangeProjects: Event.None,
+				onDidChangeGitWorktreeTargets: Event.None,
+				clearGitWorktreeTargets: async () => undefined,
+				getProjects: () => new Promise<readonly ProjectRecord[]>(
+					() => undefined
+				),
+				setLastActiveWorktree: async (
+					projectId: string,
+					worktreePath: string
+				) => {
+					options.calls.push(
+						`setLastActive:${projectId}:${worktreePath}`
+					);
+				},
+			} as unknown as IProjectManagerService,
+			{
+				onDidChangeWorkspaceFolders: Event.None,
+				onDidChangeWorkbenchState: Event.None,
+				getWorkbenchState: () => WorkbenchState.EMPTY,
+			} as unknown as IWorkspaceContextService,
+			{
+				error: options.onError ?? (error => assert.fail(String(error))),
+				warn: options.onWarning,
+			} as Partial<INotificationService> as INotificationService,
+			{
+				executeCommand: async (id: string) => {
+					options.calls.push(`command:${id}`);
+				},
+			} as unknown as ICommandService,
+			{
+				get: () => undefined,
+				store: () => undefined,
+			} as unknown as IStorageService,
+			{ isOmniWindow: true } as IWorkbenchEnvironmentService,
+			{
+				onDidChangeState: Event.None,
+				setProjectSwitcherNavigationState: async () => undefined,
+				setProjectSwitcherSectionOrder: async () => undefined,
+				setHostedWorkbenchRestorePolicy: async () => undefined,
+				getState: () => new Promise<IHucodeHostedWorkspaceState>(
+					() => undefined
+				),
+				focusNormalWindowByPath: async () => false,
+				openWorkspace: async (path: string, projectId?: string) => {
+					options.calls.push(`openWorkspace:${path}:${projectId}`);
+					if (options.openError) {
+						throw options.openError;
+					}
+					return hostedState();
+				},
+				focusWorkspace: async () => {
+					options.calls.push('focusWorkspace');
+					options.onOpened?.();
+				},
+			} as unknown as IHucodeShellControllerService,
+			{ onDidChangeFocus: Event.None } as unknown as IHostService,
+			{} as never,
+			{
+				onDidChangeConfiguration: Event.None,
+				getValue: () => undefined,
+			} as unknown as IConfigurationService,
+			{ warn: () => undefined } as never,
+		));
+		widget.render(mainWindow.document.createElement('div'));
+		return didOpen;
+	}
+
 	test('opens the clicked row while the tree focus is on another row',
 		async () => {
 			const alpha = worktreeItem({ worktreePath: '/repo/alpha' });
@@ -2224,89 +2329,11 @@ suite('ProjectSwitcherContribution', () => {
 			};
 			const calls: string[] = [];
 			const finished = new DeferredPromise<void>();
-			const didOpen = disposables.add(new Emitter<{
-				readonly element: ProjectSwitcherItem;
-			}>());
-			const services = disposables.add(new TestInstantiationService());
-			services.stubInstance(ProjectSwitcherRenderer, {});
-			services.stubInstance(ProjectSwitcherDragAndDrop, {});
-			services.stubInstance(WorkbenchObjectTree, {
-				contextKeyService: {
-					createKey: () => ({ set: () => undefined }),
-				},
-				onDidChangeSelection: Event.None,
-				onDidChangeFocus: Event.None,
-				onDidChangeCollapseState: Event.None,
-				onContextMenu: Event.None,
-				onDidOpen: didOpen.event,
-				getFocus: () => [alpha],
-				getSelection: () => [alpha],
-				dispose: () => undefined,
-			} as unknown as WorkbenchObjectTree<unknown, void>);
-			const widget = disposables.add(new ProjectSwitcherWidget(
-				services,
-				{} as never,
-				{
-					createKey: () => ({ set: () => undefined }),
-				} as unknown as IContextKeyService,
-				{
-					onDidChangeProjects: Event.None,
-					onDidChangeGitWorktreeTargets: Event.None,
-					clearGitWorktreeTargets: async () => undefined,
-					getProjects: () => new Promise<readonly ProjectRecord[]>(
-						() => undefined
-					),
-					setLastActiveWorktree: async (
-						projectId: string,
-						worktreePath: string
-					) => {
-						calls.push(`setLastActive:${projectId}:${worktreePath}`);
-					},
-				} as unknown as IProjectManagerService,
-				{
-					onDidChangeWorkspaceFolders: Event.None,
-					onDidChangeWorkbenchState: Event.None,
-					getWorkbenchState: () => WorkbenchState.EMPTY,
-				} as unknown as IWorkspaceContextService,
-				{} as unknown as INotificationService,
-				{
-					executeCommand: async (id: string) => {
-						calls.push(`command:${id}`);
-						finished.complete();
-					},
-				} as unknown as ICommandService,
-				{
-					get: () => undefined,
-					store: () => undefined,
-				} as unknown as IStorageService,
-				{ isOmniWindow: true } as IWorkbenchEnvironmentService,
-				{
-					onDidChangeState: Event.None,
-					setProjectSwitcherNavigationState: async () => undefined,
-					setProjectSwitcherSectionOrder: async () => undefined,
-					setHostedWorkbenchRestorePolicy: async () => undefined,
-					getState: () => new Promise<IHucodeHostedWorkspaceState>(
-						() => undefined
-					),
-					focusNormalWindowByPath: async () => false,
-					openWorkspace: async (path: string, projectId?: string) => {
-						calls.push(`openWorkspace:${path}:${projectId}`);
-						return hostedState();
-					},
-					focusWorkspace: async () => {
-						calls.push('focusWorkspace');
-						finished.complete();
-					},
-				} as unknown as IHucodeShellControllerService,
-				{ onDidChangeFocus: Event.None } as unknown as IHostService,
-				{} as never,
-				{
-					onDidChangeConfiguration: Event.None,
-					getValue: () => undefined,
-				} as unknown as IConfigurationService,
-				{ warn: () => undefined } as never,
-			));
-			widget.render(mainWindow.document.createElement('div'));
+			const didOpen = renderOmniRowOpenWidget({
+				focused: alpha,
+				calls,
+				onOpened: () => finished.complete(),
+			});
 
 			didOpen.fire({ element: separator });
 			didOpen.fire({ element: bravo });
@@ -2318,6 +2345,78 @@ suite('ProjectSwitcherContribution', () => {
 				'focusWorkspace',
 			]);
 		});
+
+	test('shows an error when a row cannot be opened', async () => {
+		const bravo = worktreeItem({
+			label: 'Bravo',
+			worktreePath: '/repo/bravo',
+		});
+		const calls: string[] = [];
+		const notified = new DeferredPromise<unknown>();
+		const didOpen = renderOmniRowOpenWidget({
+			focused: bravo,
+			calls,
+			openError: new Error('The folder is missing.'),
+			onError: message => { notified.complete(message); },
+		});
+
+		didOpen.fire({ element: bravo });
+
+		assert.strictEqual(
+			await notified.p,
+			`Could not open 'Bravo': The folder is missing.`
+		);
+		assert.deepStrictEqual(calls, ['openWorkspace:/repo/bravo:project-1']);
+	});
+
+	test('does not report an open whose reply timed out as failed', async () => {
+		const bravo = worktreeItem({
+			label: 'Bravo',
+			worktreePath: '/repo/bravo',
+		});
+		const notified = new DeferredPromise<unknown>();
+		const didOpen = renderOmniRowOpenWidget({
+			focused: bravo,
+			calls: [],
+			openError: new HucodeShellControllerTimeoutError(),
+			onWarning: message => { notified.complete(message); },
+		});
+
+		didOpen.fire({ element: bravo });
+
+		assert.strictEqual(
+			await notified.p,
+			`Opening 'Bravo' is taking longer than expected.`
+		);
+	});
+
+	test('keeps Enter and Space on an inline action away from the tree', () => {
+		const renderer = new ProjectSwitcherRenderer(
+			() => 'compact',
+			() => true,
+			async () => undefined,
+			{ executeCommand: async () => undefined } as unknown as ICommandService
+		);
+		const container = mainWindow.document.createElement('div');
+		const template = renderer.renderTemplate(container);
+		const events: string[] = [];
+		container.addEventListener('keydown', event =>
+			events.push(`tree:${event.key}`));
+		const prevented = ['Enter', ' ', 'ArrowDown'].map(key => {
+			const event = new KeyboardEvent('keydown', {
+				key, bubbles: true, cancelable: true,
+			});
+			template.trailingAction.button.dispatchEvent(event);
+			return event.defaultPrevented;
+		});
+
+		// The browser activates the button from an unprevented Enter or Space.
+		assert.deepStrictEqual({ events, prevented }, {
+			events: ['tree:ArrowDown'],
+			prevented: [false, false, false],
+		});
+		renderer.disposeTemplate(template);
+	});
 
 	test('routes both context-menu unload actions through the sidebar handler',
 		async () => {
@@ -2544,6 +2643,85 @@ suite('ProjectSwitcherContribution', () => {
 		});
 	});
 
+	test('moves tree focus off a keyboard user only when the active row changes',
+		async () => {
+			const current = worktreeItem({ isActive: true });
+			const navigated = worktreeItem({ worktreePath: '/repo/other' });
+			const treeContainer = mainWindow.document.createElement('div');
+			treeContainer.tabIndex = 0;
+			mainWindow.document.body.append(treeContainer);
+			disposables.add(toDisposable(() => treeContainer.remove()));
+			const update = async (options: {
+				readonly reveal: boolean;
+				readonly domFocused: boolean;
+				readonly focus: ProjectSwitcherItem[];
+				readonly hasActive?: boolean;
+			}) => {
+				if (options.domFocused) {
+					treeContainer.focus();
+				} else {
+					treeContainer.blur();
+				}
+				let focus = options.focus;
+				let selection: ProjectSwitcherItem[] = [navigated];
+				const host = prototypeHost(ProjectSwitcherWidget.prototype, {
+					itemsById: new Map([[current.id, current]]),
+					collapsedOmniSections: new Set<string>(),
+					environmentService: { isOmniWindow: true },
+					treeContainer,
+					getActiveWorktreePath: () => options.hasActive === false
+						? undefined
+						: current.worktreePath,
+					tree: {
+						hasElement: () => true,
+						reveal: async () => undefined,
+						getFocus: () => focus,
+						setSelection: (items: ProjectSwitcherItem[]) => {
+							selection = items;
+						},
+						setFocus: (items: ProjectSwitcherItem[]) => {
+							focus = items;
+						},
+					},
+					viewItemContext: { set: () => undefined },
+				}) as unknown as {
+					updateCurrentWorktreeSelection(
+						options: { reveal: boolean }
+					): Promise<void>;
+				};
+				await host.updateCurrentWorktreeSelection(options);
+				return { focus, selection };
+			};
+			const focus = [navigated];
+
+			assert.deepStrictEqual({
+				refresh: await update({ reveal: false, domFocused: true, focus }),
+				refreshWithoutActive: await update({
+					reveal: false, domFocused: true, focus, hasActive: false,
+				}),
+				refreshWithoutTreeFocus: await update({
+					reveal: false, domFocused: true, focus: [],
+				}),
+				refreshWhileUnfocused: await update({
+					reveal: false, domFocused: false, focus,
+				}),
+				activeRowChanged: await update({
+					reveal: true, domFocused: true, focus,
+				}),
+			}, {
+				refresh: { focus, selection: [current] },
+				refreshWithoutActive: { focus, selection: [] },
+				refreshWithoutTreeFocus: {
+					focus: [current], selection: [current],
+				},
+				refreshWhileUnfocused: {
+					focus: [current], selection: [current],
+				},
+				activeRowChanged: { focus: [current], selection: [current] },
+			});
+		}
+	);
+
 	test('does not select an item after an asynchronous reveal is superseded', async () => {
 		const selected: ProjectSwitcherItem[][] = [];
 		const focused: ProjectSwitcherItem[][] = [];
@@ -2595,6 +2773,70 @@ suite('ProjectSwitcherContribution', () => {
 		assert.deepStrictEqual({ selected, focused }, {
 			selected: [],
 			focused: [],
+		});
+	});
+
+	test('drops a history entry whose folder is missing', async () => {
+		const errors: unknown[] = [];
+		const opened: string[] = [];
+		const host = prototypeHost(ProjectSwitcherWidget.prototype, {
+			worktreeNavigationHistory: [
+				'/repo/a', '/repo/c', '/repo/missing', '/repo/c', '/repo/d',
+			].map(worktreePath => ({ projectId: 'project-1', worktreePath })),
+			worktreeNavigationIndex: 3,
+			hasSeededNavigationHistory: true,
+			getActiveSelectionTarget: () => ({
+				projectId: 'project-1',
+				worktreePath: '/repo/c',
+			}),
+			projects: [projectRecord()],
+			isNavigatingWorktreeHistory: false,
+			projectManagerService: {
+				getProjects: async () => [projectRecord()],
+				setLastActiveWorktree: async () => undefined,
+			},
+			environmentService: { isOmniWindow: true },
+			shellService: {
+				focusHostedWorkspaceByPath: async () => false,
+				focusNormalWindowByPath: async () => false,
+				setProjectSwitcherNavigationState: async () => undefined,
+				focusWorkspace: async () => undefined,
+				openWorkspace: async (path: string) => {
+					opened.push(path);
+					if (path === '/repo/missing') {
+						// As it arrives over IPC, without its class.
+						const { name, message } =
+							createHucodeWorkspaceUnavailableError(path);
+						throw Object.assign(new Error(message), { name });
+					}
+				},
+			},
+			hostService: {},
+			notificationService: { error: (value: unknown) => errors.push(value) },
+			canGoBackContext: { set: () => undefined },
+			canGoForwardContext: { set: () => undefined },
+		}) as unknown as {
+			goBack(): Promise<void>;
+			recordActiveWorktree(projects: readonly ProjectRecord[]): void;
+		};
+
+		await host.goBack();
+		// Publishing the navigation state makes the shell emit a state change,
+		// which records the workbench that is still active.
+		host.recordActiveWorktree([projectRecord()]);
+		await host.goBack();
+
+		assert.deepStrictEqual({
+			opened,
+			errors,
+			history: (Reflect.get(host, 'worktreeNavigationHistory') as
+				{ worktreePath: string }[]).map(target => target.worktreePath),
+			index: Reflect.get(host, 'worktreeNavigationIndex'),
+		}, {
+			opened: ['/repo/missing', '/repo/a'],
+			errors: [`The folder is missing or unavailable: '/repo/missing'`],
+			history: ['/repo/a', '/repo/c', '/repo/d'],
+			index: 0,
 		});
 	});
 
@@ -2655,7 +2897,7 @@ suite('ProjectSwitcherContribution', () => {
 		}, {
 			index: 1,
 			navigating: false,
-			errors: ['Error: open failed'],
+			errors: ['open failed'],
 			contexts: [
 				{ key: 'back', value: true },
 				{ key: 'forward', value: false },

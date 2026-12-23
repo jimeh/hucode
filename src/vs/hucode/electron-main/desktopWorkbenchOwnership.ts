@@ -1495,6 +1495,18 @@ export async function routeHucodeDesktopWorkspaceOpen(
 	return { kind: 'superseded' };
 }
 
+/**
+ * Throws the error of a routed open that failed. A request that was superseded,
+ * or whose workbench was removed before the route finished, has none.
+ */
+export function assertHucodeDesktopWorkspaceOpened(
+	outcome: HucodeDesktopWorkbenchRouteOutcome
+): void {
+	if (outcome.kind === 'failed' && outcome.error) {
+		throw outcome.error;
+	}
+}
+
 function restoreHucodeTransferringOwner(
 	coordinator: HucodeDesktopWorkbenchOwnershipCoordinator,
 	token: IHucodeDesktopWorkbenchOwnershipToken

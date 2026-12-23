@@ -2252,7 +2252,7 @@ suite('ResidentHostedWorkspacesController', () => {
 			controller.notifyHostedWorkspaceReady('instance-1');
 			viewFactory.views[0].rawWebContents.emit('render-process-gone');
 
-			let replacementOpen: Promise<void> | undefined;
+			let replacementOpen: Promise<boolean> | undefined;
 			viewFactory.views[0].rawWebContents.closeHook = () => {
 				teardownStarted.complete();
 				replacementOpen = controller.openAdmittedWorkspace(
@@ -2965,6 +2965,20 @@ suite('ResidentHostedWorkspacesController', () => {
 			views: 0,
 			objectUrls: 0,
 		});
+	});
+
+	test('reports whether the folder to open exists', async () => {
+		const existing = createWorktree('existing');
+		const { controller } = createController();
+
+		assert.deepStrictEqual({
+			missing: await controller.openAdmittedWorkspace(
+				join(tempRoot, 'missing'),
+				'project'
+			),
+			existing: await controller.openAdmittedWorkspace(existing, 'project'),
+			reopened: await controller.openAdmittedWorkspace(existing, 'project'),
+		}, { missing: false, existing: true, reopened: true });
 	});
 
 	test('classifies inaccessible hosted folders as unavailable', () => {
@@ -7335,7 +7349,7 @@ suite('ResidentHostedWorkspacesController', () => {
 							heldStat,
 							target
 						);
-					let sidebarOpen: Promise<void>;
+					let sidebarOpen: Promise<boolean>;
 					if (join === 'stat join') {
 						sidebarOpen = controller.openAdmittedWorkspace(target);
 						const sidebarStat = await heldStat.next(target);
@@ -7425,7 +7439,7 @@ suite('ResidentHostedWorkspacesController', () => {
 					{ kind: 'regular', windowId: 42 }
 				);
 				assert.strictEqual(waiting.kind, 'reserved-conflict');
-				let rerouted: Promise<void> | undefined;
+				let rerouted: Promise<boolean> | undefined;
 				if (waiting.kind === 'reserved-conflict') {
 					void waiting.settled.then(() => {
 						const current = ownershipCoordinator.lookup(resolvedPath(target));

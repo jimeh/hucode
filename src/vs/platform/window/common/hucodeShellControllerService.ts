@@ -152,10 +152,12 @@ export interface IHucodeShellControllerService {
 		projectId?: string
 	): Promise<boolean>;
 	focusNormalWindowByPath(worktreePath: string): Promise<boolean>;
+	/** Opens a workspace, rejecting when it could not be opened. */
 	openWorkspace(
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState>;
+	/** Opens and focuses a workspace, rejecting when it could not be opened. */
 	openAndFocusWorkspace(
 		worktreePath: string,
 		projectId?: string

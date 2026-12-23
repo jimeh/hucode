@@ -1513,21 +1513,25 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 	}
 
-	/** Creates or activates a hosted workbench after main-process routing. */
+	/**
+	 * Creates or activates a hosted workbench after main-process routing. Returns
+	 * false when it cannot because the folder is missing, and true otherwise,
+	 * including for a request that no longer applies.
+	 */
 	async openAdmittedWorkspace(
 		worktreePath: string,
 		projectId?: string,
 		canActivate: () => boolean = () => true,
 		canApply: () => boolean = () => true,
 		beforeCreate?: () => Promise<void>
-	): Promise<void> {
+	): Promise<boolean> {
 		if (this.shuttingDown) {
-			return;
+			return true;
 		}
 
 		await this.ensureRestored();
 		if (this.shuttingDown || !canApply()) {
-			return;
+			return true;
 		}
 
 		// Take the activation intent at request time so that overlapping opens
@@ -1546,7 +1550,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			: await this.prepareAdmission(worktreePath);
 		if (folder &&
 			(this.shuttingDown || !canApply() || this._store.isDisposed)) {
-			return;
+			return true;
 		}
 		// An open through a symlink alias of a folder that a live instance in
 		// this window already serves continues under that instance's own path,
@@ -1585,7 +1589,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				pendingRecovery.canApply = canApply;
 			}
 			await pendingRecovery.completed;
-			return;
+			return true;
 		}
 		let existing = this.hostedWorkspaces.getInstanceByPath(worktreePath);
 		const instanceBeforeTeardown = existing;
@@ -1618,7 +1622,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				if (canActivate()) {
 					this.activateInstance(existing, activationIntent);
 				}
-				return;
+				return true;
 			}
 
 			if (existing.state !== 'dormant' &&
@@ -1630,7 +1634,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 						this.getOwnershipOwner(instanceId)
 					);
 					if (reassigned.kind !== 'reassigned') {
-						return;
+						return true;
 					}
 					let completeRecovery!: () => void;
 					const completed = new Promise<void>(resolve => {
@@ -1690,7 +1694,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 						this.finishCrashRecovery(pathKey, recoveryOperation);
 					}
 					this.emitState();
-					return;
+					return true;
 				}
 			}
 		}
@@ -1726,7 +1730,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				canActivate()) {
 				this.activateInstance(existing, activationIntent);
 			}
-			return;
+			return true;
 		}
 
 		// Unreachable without a prepared admission: a live instance at request
@@ -1793,6 +1797,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			}
 			this.emitState();
 		}
+		return admission.stat !== undefined;
 	}
 
 	private finishCrashRecovery(

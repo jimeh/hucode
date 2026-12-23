@@ -59,6 +59,7 @@ import { IWindowsMainService, OpenContext } from
 import { applyHucodeOmniWorkbenchMigrationToWindowState } from
 	'../../platform/windows/electron-main/windowsStateHandler.js';
 import {
+	createHucodeWorkspaceUnavailableError,
 	IHucodeCompleteProjectCatalogEntry,
 	IHucodeHostedWorkspaceState,
 	IHucodeHostedWorkspaceOwner,
@@ -120,6 +121,7 @@ import {
 import { bindEditorMigrationWriterLease, EditorMigrationWriterLeaseAuthority } from './migration/editorMigrationWriterLease.js';
 import {
 	admitHucodeRegularWorkbench,
+	assertHucodeDesktopWorkspaceOpened,
 	createHucodeDesktopOwnershipState,
 	getHucodeDesktopRestoreArbitrationPaths,
 	getHucodeDesktopWorkbenchPathOf,
@@ -983,10 +985,10 @@ export class HucodeShellMainService extends Disposable
 					};
 				},
 				openInRequestingWindow: (path, requestedProjectId) =>
-					this.getOrCreateController(windowId).openAdmittedWorkspace(
+					this.openInController(
+						this.getOrCreateController(windowId),
 						path,
 						requestedProjectId,
-						canApply,
 						canApply,
 						beforeCreate
 					),
@@ -1015,10 +1017,10 @@ export class HucodeShellMainService extends Disposable
 					if (!controller || !instance) {
 						return false;
 					}
-					await controller.openAdmittedWorkspace(
+					await this.openInController(
+						controller,
 						instance.worktreePath,
 						requestedProjectId ?? instance.projectId,
-						canApply,
 						canApply
 					);
 					return true;
@@ -1028,6 +1030,26 @@ export class HucodeShellMainService extends Disposable
 			});
 		} catch (error) {
 			return { kind: 'failed', error };
+		}
+	}
+
+	/** Opens an admitted workspace, throwing when its folder is missing. */
+	private async openInController(
+		controller: ResidentHostedWorkspacesController,
+		worktreePath: string,
+		projectId: string | undefined,
+		canApply: () => boolean,
+		beforeCreate?: () => Promise<void>
+	): Promise<void> {
+		const folderExists = await controller.openAdmittedWorkspace(
+			worktreePath,
+			projectId,
+			canApply,
+			canApply,
+			beforeCreate
+		);
+		if (!folderExists && canApply()) {
+			throw createHucodeWorkspaceUnavailableError(worktreePath);
 		}
 	}
 
@@ -1152,7 +1174,9 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		await this.routeWorkspaceOpen(windowId, worktreePath, projectId);
+		assertHucodeDesktopWorkspaceOpened(
+			await this.routeWorkspaceOpen(windowId, worktreePath, projectId)
+		);
 		return this.withDesktopOwnershipState(
 			windowId,
 			this.getOrCreateController(windowId).getState()
@@ -1164,7 +1188,9 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		await this.routeWorkspaceOpen(windowId, worktreePath, projectId);
+		assertHucodeDesktopWorkspaceOpened(
+			await this.routeWorkspaceOpen(windowId, worktreePath, projectId)
+		);
 		return this.withDesktopOwnershipState(
 			windowId,
 			this.getOrCreateController(windowId).getState()

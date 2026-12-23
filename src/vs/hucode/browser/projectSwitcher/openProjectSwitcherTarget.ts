@@ -161,7 +161,7 @@ async function focusNormalWindowByPathBestEffort(
 }
 
 /** Focuses the opened workspace without failing the completed navigation. */
-async function focusWorkspaceBestEffort(
+export async function focusWorkspaceBestEffort(
 	shellService: IHucodeShellControllerService
 ): Promise<void> {
 	try {

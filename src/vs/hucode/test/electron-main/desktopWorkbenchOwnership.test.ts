@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
 import {
 	admitHucodeRegularWorkbench,
+	assertHucodeDesktopWorkspaceOpened,
 	HucodeDesktopWorkbenchOwnershipCoordinator,
 	HucodeRegularWindowLoadCoordinator,
 	HucodeRegularWindowOwnershipLifetimes,
@@ -2150,6 +2151,42 @@ suite('HucodeDesktopWorkbenchOwnershipCoordinator', () => {
 			});
 			return { resolver, effects, state, route };
 		}
+
+		test('reports only an open that failed itself as an error', async () => {
+			const coordinator = createCoordinator();
+			const outcome = await routeHucodeDesktopWorkspaceOpen({
+				coordinator,
+				windowId: 1,
+				worktreePath: '/folder',
+				projectId: 'project',
+				canApply: () => true,
+				resolvePath: async path => target(path),
+				addFolderToCatalog: async () => assert.fail('already cataloged'),
+				// The workbench opens and is unloaded before the route finishes.
+				openInRequestingWindow: async path => {
+					const opened = coordinator.reserve(target(path), {
+						kind: 'hosted',
+						windowId: 1,
+						instanceId: 'opened',
+					});
+					assert.strictEqual(opened.kind, 'reserved');
+					if (opened.kind === 'reserved') {
+						coordinator.release(opened.reservation);
+					}
+				},
+				focusRegularOwner: () => assert.fail('no owner'),
+				openHostedOwner: async () => assert.fail('no owner'),
+				focusHostedOwner: () => assert.fail('no owner'),
+			});
+
+			assert.deepStrictEqual(outcome, { kind: 'failed' });
+			assertHucodeDesktopWorkspaceOpened(outcome);
+			assertHucodeDesktopWorkspaceOpened({ kind: 'superseded' });
+			const cause = new Error('open failed');
+			assert.throws(() => assertHucodeDesktopWorkspaceOpened(
+				{ kind: 'failed', error: cause }
+			), cause);
+		});
 
 		test('a route invalidated during its initial resolution focuses nothing',
 			async () => {

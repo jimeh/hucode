@@ -5,6 +5,7 @@
 
 import { mainWindow } from '../../../base/browser/window.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { getErrorMessage } from '../../../base/common/errors.js';
 import { Event } from '../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
@@ -779,7 +780,7 @@ async function switchAdjacentProjectWorktree(
 			hostedShellService
 		);
 	} catch (error) {
-		notificationService.error(String(error));
+		notificationService.error(getErrorMessage(error));
 	}
 }
 
@@ -862,7 +863,7 @@ async function switchLastActiveProjectWorktree(
 			hostedShellService
 		);
 	} catch (error) {
-		notificationService.error(String(error));
+		notificationService.error(getErrorMessage(error));
 	}
 }
 
@@ -974,7 +975,7 @@ async function quickSwitchLoadedProjectWorktree(
 			hostedShellService
 		);
 	} catch (error) {
-		notificationService.error(String(error));
+		notificationService.error(getErrorMessage(error));
 	}
 }
 
@@ -1112,7 +1113,7 @@ registerAction2(class extends Action2 {
 				hostedShellService
 			);
 		} catch (error) {
-			notificationService.error(String(error));
+			notificationService.error(getErrorMessage(error));
 		}
 	}
 });

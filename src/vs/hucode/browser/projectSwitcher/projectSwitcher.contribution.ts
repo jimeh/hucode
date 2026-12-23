@@ -29,6 +29,7 @@ import {
 	ITreeRenderer,
 } from '../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { getErrorMessage } from '../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
 import { basename } from '../../../base/common/path.js';
@@ -91,9 +92,12 @@ import { OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID } from
 import {
 	IHucodeHostedWorkbenchInstance,
 	IHucodeHostedWorkspaceState,
+	isHucodeWorkspaceUnavailableError,
 } from '../../common/omniWindow.js';
-import { IHucodeShellControllerService } from
-	'../../../platform/window/common/hucodeShellControllerService.js';
+import {
+	HucodeShellControllerTimeoutError,
+	IHucodeShellControllerService,
+} from '../../../platform/window/common/hucodeShellControllerService.js';
 import {
 	CREATE_WORKTREE_COMMAND_ID,
 	ADD_WORKBENCH_COMMAND_ID,
@@ -550,10 +554,19 @@ export class ProjectSwitcherRenderer
 				stopPropagation(event);
 				action.currentAction?.();
 			};
+			// The tree binds these keys, which would open the row instead of
+			// activating the focused button.
+			const onKeyDown = (event: KeyboardEvent) => {
+				if (event.key === 'Enter' || event.key === ' ') {
+					event.stopPropagation();
+				}
+			};
+			button.addEventListener('keydown', onKeyDown);
 			button.addEventListener('mousedown', stopPropagation);
 			button.addEventListener('dblclick', stopPropagation);
 			button.addEventListener('click', onClick);
 			disposables.push(
+				() => button.removeEventListener('keydown', onKeyDown),
 				() => button.removeEventListener('mousedown', stopPropagation),
 				() => button.removeEventListener('dblclick', stopPropagation),
 				() => button.removeEventListener('click', onClick)
@@ -1645,7 +1658,10 @@ export class ProjectSwitcherWidget extends Disposable {
 		}));
 		this._register(this.tree.onContextMenu(event => this.onContextMenu(event)));
 		this._register(this.tree.onDidOpen(event => {
-			void this.onDidOpenItem(event.element);
+			const item = event.element;
+			this.onDidOpenItem(item).catch(error =>
+				this.reportOpenItemFailed(item, error)
+			);
 		}));
 		this.updateEmptyState();
 
@@ -1703,6 +1719,28 @@ export class ProjectSwitcherWidget extends Disposable {
 		await this.navigateWorktreeHistory(1);
 	}
 
+	private reportOpenItemFailed(
+		item: ProjectSwitcherItem | undefined,
+		error: unknown
+	): void {
+		const label = item?.label ?? '';
+		// The shell can still complete an open whose reply timed out.
+		if (error instanceof HucodeShellControllerTimeoutError) {
+			this.notificationService.warn(localize(
+				'openProjectSwitcherItemSlow',
+				"Opening '{0}' is taking longer than expected.",
+				label
+			));
+			return;
+		}
+		this.notificationService.error(localize(
+			'openProjectSwitcherItemFailed',
+			"Could not open '{0}': {1}",
+			label,
+			getErrorMessage(error)
+		));
+	}
+
 	private async navigateWorktreeHistory(delta: -1 | 1): Promise<void> {
 		const nextIndex = this.worktreeNavigationIndex + delta;
 		const historyTarget = this.worktreeNavigationHistory[nextIndex];
@@ -1726,11 +1764,38 @@ export class ProjectSwitcherWidget extends Disposable {
 			);
 			this.worktreeNavigationIndex = nextIndex;
 		} catch (error) {
-			this.notificationService.error(String(error));
+			// A missing folder must not block the entries beyond it.
+			if (isHucodeWorkspaceUnavailableError(error)) {
+				this.removeFromNavigationHistory(historyTarget);
+			}
+			this.notificationService.error(getErrorMessage(error));
 		} finally {
 			this.isNavigatingWorktreeHistory = false;
 			this.updateNavigationContexts();
 		}
+	}
+
+	/**
+	 * Removes a target from the history and joins equal neighbors. The current
+	 * position stays on the entry of the active workbench, because recording
+	 * that workbench again would otherwise truncate the history.
+	 */
+	private removeFromNavigationHistory(
+		removed: IProjectSwitcherSelectionTarget
+	): void {
+		const history: IProjectSwitcherSelectionTarget[] = [];
+		let index = -1;
+		this.worktreeNavigationHistory.forEach((target, position) => {
+			if (!selectionTargetsEqual(target, removed) &&
+				!selectionTargetsEqual(target, history.at(-1))) {
+				history.push(target);
+			}
+			if (position === this.worktreeNavigationIndex) {
+				index = history.length - 1;
+			}
+		});
+		this.worktreeNavigationHistory = history;
+		this.worktreeNavigationIndex = index;
 	}
 
 	private async loadCachedProjects(): Promise<void> {
@@ -2617,6 +2682,13 @@ export class ProjectSwitcherWidget extends Disposable {
 			return;
 		}
 
+		// A refresh that leaves the active workbench unchanged must not take
+		// the row that keyboard navigation has reached.
+		const keepFocus = () => !options.reveal &&
+			this.treeContainer !== undefined &&
+			dom.isAncestorOfActiveElement(this.treeContainer) &&
+			tree.getFocus().length > 0;
+
 		// Shell state changes can rebuild the tree while a previous selection
 		// update is still in flight, replacing every item instance. Only apply
 		// selection when this update still owns the rendered items, and only
@@ -2625,7 +2697,9 @@ export class ProjectSwitcherWidget extends Disposable {
 		const currentWorktree = this.getCurrentWorktreeItem();
 		if (!currentWorktree) {
 			tree.setSelection([]);
-			tree.setFocus([]);
+			if (!keepFocus()) {
+				tree.setFocus([]);
+			}
 			return;
 		}
 
@@ -2673,6 +2747,9 @@ export class ProjectSwitcherWidget extends Disposable {
 		}
 
 		tree.setSelection([currentWorktree]);
+		if (keepFocus()) {
+			return;
+		}
 		tree.setFocus([currentWorktree]);
 		this.viewItemContext?.set(currentWorktree.contextValue);
 	}
@@ -3098,7 +3175,7 @@ registerAction2(class extends Action2 {
 			}
 			await shellService.focusWorkspace();
 		} catch (error) {
-			notificationService.error(String(error));
+			notificationService.error(getErrorMessage(error));
 		}
 	}
 });
@@ -3123,18 +3200,23 @@ registerAction2(class extends Action2 {
 		const projectManagerService = accessor.get(IProjectManagerService);
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
 		const hostService = accessor.get(IHostService);
-		const state = await shellService.getState();
-		const record = state.retainedWorkbenches?.find(candidate =>
-			candidate.id === workbenchId
-		);
-		if (record) {
-			await openProjectSwitcherTarget(
-				{ worktreePath: URI.revive(record.folderUri).fsPath },
-				projectManagerService,
-				environmentService,
-				shellService,
-				hostService
+		const notificationService = accessor.get(INotificationService);
+		try {
+			const state = await shellService.getState();
+			const record = state.retainedWorkbenches?.find(candidate =>
+				candidate.id === workbenchId
 			);
+			if (record) {
+				await openProjectSwitcherTarget(
+					{ worktreePath: URI.revive(record.folderUri).fsPath },
+					projectManagerService,
+					environmentService,
+					shellService,
+					hostService
+				);
+			}
+		} catch (error) {
+			notificationService.error(getErrorMessage(error));
 		}
 	}
 });
@@ -3364,7 +3446,7 @@ registerAction2(class extends Action2 {
 				hostService
 			);
 		} catch (error) {
-			notificationService.error(String(error));
+			notificationService.error(getErrorMessage(error));
 		}
 	}
 });
@@ -3420,7 +3502,7 @@ registerAction2(class extends Action2 {
 				hostService
 			);
 		} catch (error) {
-			notificationService.error(String(error));
+			notificationService.error(getErrorMessage(error));
 		}
 	}
 });

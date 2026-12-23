@@ -72,6 +72,11 @@ const HUCODE_OMNI_SHELL_LAYOUT_ACTION_IDS = new Set([
 	'workbench.action.toggleSidebarPosition',
 ]);
 
+/**
+ * Namespace of the workbench commands that act on the focused list or tree.
+ */
+const HUCODE_OMNI_LIST_ACTION_PREFIX = 'list.';
+
 export const HUCODE_OMNI_PROJECTS_SELECTOR =
 	'.hucode-omni-projects-view, .hucode-project-switcher-view';
 
@@ -220,6 +225,17 @@ export function isHucodeOmniShellAction(commandId: string): boolean {
 		HUCODE_OMNI_SHELL_ACTION_PREFIXES.some(prefix =>
 			commandId.startsWith(prefix)
 		);
+}
+
+/**
+ * Returns whether a command navigates or acts on the focused list or tree.
+ * Such a command belongs to the Projects tree while that has focus, including
+ * the ones the tree does not support: a hosted workbench would apply them to
+ * whichever list it focused last. This only routes; the shell does not own
+ * these commands, and hosted workbenches run them for their own lists.
+ */
+export function isHucodeOmniListAction(commandId: string): boolean {
+	return commandId.startsWith(HUCODE_OMNI_LIST_ACTION_PREFIX);
 }
 
 /**
