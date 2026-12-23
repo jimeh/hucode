@@ -42,17 +42,22 @@ export class Server extends IPCServer {
 			const onDidClientReconnect = new Emitter<void>();
 			const reconnectDisposable = toDisposable(() => {
 				onDidClientReconnect.fire();
+				// Dispose only after `fire` returns. Disposing from one of its listeners
+				// drops the remaining ones, including the one `IPCServer` cleans up in.
+				onDidClientReconnect.dispose();
 			});
 			Server.Clients.set(id, reconnectDisposable);
 
-			const onMessage = createScopedOnMessageEvent(id, 'vscode:message') as Event<VSBuffer>;
+			// `IPCServer` starts listening for the disconnect with the first message, so
+			// a client that never sent one must not pick up its successor's messages.
+			let disconnected = false;
+			const onMessage = Event.filter(createScopedOnMessageEvent(id, 'vscode:message') as Event<VSBuffer>, () => !disconnected);
 			const onDidClientDisconnect = Event.any(Event.signal(createScopedOnMessageEvent(id, 'vscode:disconnect')), onDidClientReconnect.event);
 			Event.once(onDidClientDisconnect)(() => {
+				disconnected = true;
 				if (Server.Clients.get(id) === reconnectDisposable) {
 					Server.Clients.delete(id);
 				}
-
-				onDidClientReconnect.dispose();
 			});
 			const protocol = new ElectronProtocol(webContents, onMessage);
 

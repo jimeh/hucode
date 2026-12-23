@@ -19,9 +19,11 @@ import { fileURLToPath } from 'url';
 import {
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
+	openHostedWorkbenchSmokeFile,
 	readOmniWorkbenchSmokeRows,
 	runHostedWorkbenchClipboardBridgeSmoke,
 	runHostedWorkbenchSmokeCommand,
+	waitForHostedWorkbenchSmokeEditorContents,
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
@@ -31,6 +33,7 @@ import {
 
 const defaultTimeoutMs = 300_000;
 const maximumCrashWaitMs = 30_000;
+const maximumEditorContentsWaitMs = 30_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
@@ -1133,6 +1136,18 @@ export async function runLinuxOmniSmoke(
 			runtime,
 			alphaPath
 		));
+		// A main-process connection left over from the previous document answers
+		// each file read again, which repeats the text in the editor.
+		await waitForHostedWorkbenchSmokeEditorContents(
+			await openHostedWorkbenchSmokeFile(
+				hostedPage,
+				hostedPage,
+				bridgeFileName,
+				getRemainingTimeout(deadline)
+			),
+			await fs.readFile(path.join(alphaPath, bridgeFileName), 'utf8'),
+			Math.min(getRemainingTimeout(deadline), maximumEditorContentsWaitMs)
+		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
 			hostedPage,
