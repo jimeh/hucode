@@ -42,6 +42,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { SwitchCompositeViewAction } from '../compositeBarActions.js';
 import { IHostService } from '../../../services/host/browser/host.js';
+import { isHucodeHostedWindowInactive, onDidChangeHucodeHostedWindowActivity } from '../../../services/host/browser/hucodeHostedWindowActivity.js';
 
 export class ActivitybarPart extends Part {
 
@@ -219,6 +220,7 @@ export class ActivitybarPart extends Part {
 			}
 		};
 		this._register(this.hostService.onDidChangeFocus(updateStyles));
+		this._register(onDidChangeHucodeHostedWindowActivity(this.hostService)(updateStyles));
 		this._register(this.hostService.onDidChangeActiveWindow(windowId => {
 			this.activeWindowId = windowId;
 			updateStyles();
@@ -329,7 +331,7 @@ export class ActivitybarPart extends Part {
 		let backgroundColor = ACTIVITY_BAR_BACKGROUND;
 		if (this.configurationService.getValue<boolean>(LayoutSettings.MODERN_UI) === true) {
 			const isWindowActive = this.activeWindowId === undefined ? mainWindow.document.hasFocus() : this.activeWindowId === mainWindow.vscodeWindowId;
-			const isInactive = !this.hostService.hasFocus || !isWindowActive;
+			const isInactive = isHucodeHostedWindowInactive(this.hostService, mainWindow) ?? (!this.hostService.hasFocus || !isWindowActive);
 			backgroundColor = isInactive ? MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND : MODERN_ACTIVITY_BAR_BACKGROUND;
 		}
 		const background = this.getColor(backgroundColor) || '';

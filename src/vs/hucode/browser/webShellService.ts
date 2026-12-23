@@ -3,12 +3,17 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getWindowId } from '../../base/browser/dom.js';
+import {
+	addDisposableListener,
+	disposableWindowInterval,
+	getWindowId,
+} from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { Emitter, Event } from '../../base/common/event.js';
 import { getServerProductSegment, Schemas } from '../../base/common/network.js';
 import {
+	combinedDisposable,
 	Disposable,
 	DisposableStore,
 	IDisposable,
@@ -500,6 +505,13 @@ export interface IWebHucodeShellBrowserAdapter {
 	focusIframeContent(iframe: HTMLIFrameElement): void;
 	/** Whether `iframe` currently owns focus in the shell document. */
 	isIframeFocused(iframe: HTMLIFrameElement): boolean;
+	/** Whether the page has focus, in the shell document or in an iframe. */
+	hasPageFocus(): boolean;
+	/**
+	 * Reports moments at which {@link hasPageFocus} may have changed. Not every
+	 * change has a DOM event, so this also fires at a regular interval.
+	 */
+	addPageFocusListener(listener: () => void): IDisposable;
 	createMessageChannel(): MessageChannel;
 	postPortMessage(
 		iframe: HTMLIFrameElement,
@@ -508,6 +520,8 @@ export interface IWebHucodeShellBrowserAdapter {
 	): void;
 	showVersionMismatch(): void;
 }
+
+const PAGE_FOCUS_CHECK_INTERVAL = 500;
 
 function defaultWebHucodeShellBrowserAdapter():
 	IWebHucodeShellBrowserAdapter {
@@ -529,6 +543,23 @@ function defaultWebHucodeShellBrowserAdapter():
 		focusIframe: iframe => iframe.focus(),
 		focusIframeContent: iframe => iframe.contentWindow?.focus(),
 		isIframeFocused: iframe => iframe.ownerDocument.activeElement === iframe,
+		hasPageFocus: () => mainWindow.document.hasFocus(),
+		addPageFocusListener: listener => combinedDisposable(
+			addDisposableListener(mainWindow, 'focus', listener),
+			addDisposableListener(mainWindow, 'blur', listener),
+			addDisposableListener(
+				mainWindow.document,
+				'visibilitychange',
+				listener
+			),
+			// While a webview nested in a workbench holds the keyboard, neither
+			// the shell nor the workbench hears of the page losing focus.
+			disposableWindowInterval(
+				mainWindow,
+				() => { listener(); },
+				PAGE_FOCUS_CHECK_INTERVAL
+			)
+		),
 		createMessageChannel: () => new MessageChannel(),
 		postPortMessage: (iframe, message, port) => {
 			iframe.contentWindow?.postMessage(
@@ -617,6 +648,9 @@ export class WebHucodeShellController extends Disposable
 	private readonly _onDidChangeWindowState =
 		this._register(new Emitter<IHucodeShellWindowStateChange>());
 	readonly onDidChangeWindowState = this._onDidChangeWindowState.event;
+	private readonly _onDidChangePageFocus =
+		this._register(new Emitter<void>());
+	private pageFocused: boolean;
 
 	constructor(
 		options: IWebHucodeShellOptions,
@@ -681,11 +715,23 @@ export class WebHucodeShellController extends Disposable
 			}
 		}));
 		this._register(this.browser.addMessageListener(this.onMessage));
+		this.pageFocused = this.browser.hasPageFocus();
+		this._register(this.browser.addPageFocusListener(
+			() => this.updatePageFocus()
+		));
 		this._register(toDisposable(() => {
 			for (const instance of this.instancesById.values()) {
 				this.disposeConnection(instance);
 			}
 		}));
+	}
+
+	private updatePageFocus(): void {
+		const focused = this.browser.hasPageFocus();
+		if (this.pageFocused !== focused) {
+			this.pageFocused = focused;
+			this._onDidChangePageFocus.fire();
+		}
 	}
 
 	async getWindowState(
@@ -2080,6 +2126,9 @@ export class WebHucodeShellController extends Disposable
 				break;
 			}
 			case HucodeOmniWebChildMessageType.Focus:
+				// Separate from the state below, whose emission an unload in
+				// progress can hold back for seconds.
+				this.updatePageFocus();
 				instance.focused = message.focused && instance.visible;
 				if (instance.focused) {
 					if (this.activeInstanceId === instance.instanceId) {
@@ -2161,7 +2210,10 @@ export class WebHucodeShellController extends Disposable
 		};
 		const delegate: IHucodeHostedShellDelegate = {
 			onDidChangeState: Event.map(
-				this.onDidChangeWindowState,
+				Event.any<unknown>(
+					this.onDidChangeWindowState,
+					this._onDidChangePageFocus.event
+				),
 				() => this.getHostedAuthorityState(instance)
 			),
 			getState: async () => {
@@ -2301,6 +2353,7 @@ export class WebHucodeShellController extends Disposable
 			projectSwitcherCanGoBack: state.projectSwitcherCanGoBack,
 			projectSwitcherCanGoForward: state.projectSwitcherCanGoForward,
 			activeInstanceId: state.activeInstanceId,
+			ownerWindowFocused: this.pageFocused,
 			instances: state.instances.map(candidate => ({
 				instanceId: candidate.instanceId,
 				state: candidate.state,
@@ -2928,7 +2981,8 @@ export class WebHucodeShellController extends Disposable
 		const replacement = this.replaceHostedIframe(
 			instance,
 			expectedIframe,
-			instance.visible && instance.focused
+			instance.visible &&
+			(instance.focused || this.browser.isIframeFocused(expectedIframe))
 		);
 		instance.pendingReloadIframe = replacement;
 		instance.pendingReloadIframeReplaced = true;
@@ -3146,6 +3200,8 @@ export class WebHucodeShellController extends Disposable
 
 	private removeInstance(instance: IHostedIframeInstance): void {
 		const wasActive = this.activeInstanceId === instance.instanceId;
+		const hadFocus = !!instance.iframe &&
+			this.browser.isIframeFocused(instance.iframe);
 		instance.state = 'unloaded';
 		this.disarmLoadWatchdog(instance);
 		instance.pendingReloadConnectionGeneration = undefined;
@@ -3158,6 +3214,10 @@ export class WebHucodeShellController extends Disposable
 			const next = getMostRecentHostedWorkspace(this.instancesById.values());
 			if (next) {
 				this.activateInstance(next);
+				if (hadFocus) {
+					// Removing the focused iframe leaves the page without focus.
+					this.focusIframe(next);
+				}
 				return;
 			}
 		}

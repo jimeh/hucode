@@ -25,6 +25,7 @@ import {
 	HUCODE_UNAVAILABLE_HOSTED_SHELL_STATE,
 	HucodeHostedShellOperationOutcome,
 	IHucodeHostedShellAuthorityState,
+	IHucodeHostedShellState,
 	IHucodeHostedShellBinding,
 	IHucodeHostedShellDelegate,
 	IHucodeHostedShellService,
@@ -128,6 +129,7 @@ suite('HucodeHostedShellService', () => {
 			projectSwitcherCanGoBack: true,
 			projectSwitcherCanGoForward: false,
 			activeInstanceId: 'other',
+			ownerWindowFocused: true,
 			instances: [
 				{
 					instanceId: 'self',
@@ -213,6 +215,7 @@ suite('HucodeHostedShellService', () => {
 			lifecycleState: 'loaded',
 			active: false,
 			visible: false,
+			ownerWindowFocused: true,
 		});
 		assert.deepStrictEqual(await facade.getNavigationSnapshot!(),
 			state.navigationSnapshot);
@@ -305,6 +308,7 @@ suite('HucodeHostedShellService', () => {
 		state = {
 			...state,
 			activeInstanceId: 'self',
+			ownerWindowFocused: true,
 			instances: [{
 				instanceId: 'self',
 				state: 'active',
@@ -348,6 +352,7 @@ suite('HucodeHostedShellService', () => {
 				projectsSidebarVisible: true,
 				projectSwitcherCanGoBack: false,
 				projectSwitcherCanGoForward: false,
+				ownerWindowFocused: true,
 				instances: [{
 					instanceId: 'self',
 					state: 'loaded',
@@ -396,6 +401,7 @@ suite('HucodeHostedShellService', () => {
 			projectSwitcherCanGoBack: false,
 			projectSwitcherCanGoForward: false,
 			activeInstanceId: 'self',
+			ownerWindowFocused: true,
 			instances: [{
 				instanceId: 'self',
 				state: 'active',
@@ -429,6 +435,13 @@ suite('HucodeHostedShellService', () => {
 			],
 		});
 		assert.deepStrictEqual(events, []);
+		emitter.fire({ ...base, ownerWindowFocused: false });
+		assert.deepStrictEqual(
+			events.map(event =>
+				(event as IHucodeHostedShellState).ownerWindowFocused),
+			[false]
+		);
+		events.length = 0;
 		emitter.fire({
 			...base,
 			activeInstanceId: undefined,
@@ -463,6 +476,7 @@ suite('HucodeHostedShellService', () => {
 				projectSwitcherCanGoBack: false,
 				projectSwitcherCanGoForward: false,
 				activeInstanceId: 'self',
+				ownerWindowFocused: true,
 				instances: [{
 					instanceId: 'self',
 					state: 'active',
@@ -514,6 +528,7 @@ suite('HucodeHostedShellService', () => {
 				projectSwitcherCanGoBack: false,
 				projectSwitcherCanGoForward: false,
 				activeInstanceId: active ? 'self' : 'sibling',
+				ownerWindowFocused: true,
 				instances: [{
 					instanceId: 'self',
 					state: active ? 'active' : 'loaded',
@@ -565,6 +580,7 @@ suite('HucodeHostedShellService', () => {
 				projectSwitcherCanGoBack: false,
 				projectSwitcherCanGoForward: false,
 				activeInstanceId: 'self',
+				ownerWindowFocused: true,
 				instances: [{
 					instanceId: 'self',
 					state: 'active',

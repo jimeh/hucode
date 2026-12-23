@@ -302,6 +302,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private readonly _onDidChangeState =
 		this._register(new Emitter<IHucodeHostedWorkspaceState>());
 	readonly onDidChangeState = this._onDidChangeState.event;
+	private readonly _onDidChangeOwnerWindowFocus =
+		this._register(new Emitter<void>());
+	readonly onDidChangeOwnerWindowFocus =
+		this._onDidChangeOwnerWindowFocus.event;
+	private ownerWindowFocused = false;
 
 	private readonly hostedWorkspaces: HostedWorkspaceStateModel<
 		IHostedWorkbenchInstance
@@ -476,10 +481,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 
 		if (this.window.win) {
+			this.ownerWindowFocused = this.window.win.isFocused();
 			const onWindowBlur = () => {
 				this.windowFocusRestoreSurface = this.getFocusedSurface();
+				this.setOwnerWindowFocused(false);
 			};
 			const onWindowFocus = () => {
+				this.setOwnerWindowFocused(true);
 				this.restoreWindowFocus();
 			};
 
@@ -489,6 +497,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.window.win?.off('blur', onWindowBlur);
 				this.window.win?.off('focus', onWindowFocus);
 			}));
+		}
+	}
+
+	private setOwnerWindowFocused(focused: boolean): void {
+		if (this.ownerWindowFocused !== focused) {
+			this.ownerWindowFocused = focused;
+			this._onDidChangeOwnerWindowFocus.fire();
 		}
 	}
 
@@ -543,6 +558,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			projectSwitcherCanGoBack: state.projectSwitcherCanGoBack,
 			projectSwitcherCanGoForward: state.projectSwitcherCanGoForward,
 			activeInstanceId: state.activeInstanceId,
+			ownerWindowFocused: this.ownerWindowFocused,
 			instances: state.instances.map(candidate => ({
 				instanceId: candidate.instanceId,
 				state: candidate.state,

@@ -18,7 +18,7 @@ import {
 	IHucodeHostedShellState,
 } from '../../../../../platform/window/common/hucodeHostedShellService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { focusHucodeHostedOmniWorkbench, getHucodeHostedOmniScreenshot, HucodeHostedOmniFocusTracker } from '../../electron-browser/hucodeHostedOmniHost.js';
+import { focusHucodeHostedOmniWorkbench, getHucodeHostedOmniScreenshot, HucodeHostedOmniFocusTracker, HucodeHostedWindowControls } from '../../electron-browser/hucodeHostedOmniHost.js';
 
 suite('HucodeHostedOmniHost', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -282,6 +282,39 @@ suite('HucodeHostedOmniHost', () => {
 			),
 			undefined
 		);
+	});
+
+	test('sends window control colors only while the workbench is shown', async () => {
+		const shell = createShellService();
+		const sent: Parameters<INativeHostService['updateWindowControls']>[0][] = [];
+		const controls = disposables.add(new HucodeHostedWindowControls(
+			shell.service,
+			async options => { sent.push(options); }
+		));
+
+		await controls.update({ height: 35 });
+		await controls.update({ backgroundColor: 'red', foregroundColor: 'white' });
+		await controls.update({ dimmed: true });
+		const whileHidden = sent.splice(0);
+		shell.stateEmitter.fire(hostedState(true, true));
+		const onShown = sent.splice(0);
+		await controls.update({ backgroundColor: 'blue' });
+		shell.stateEmitter.fire(HUCODE_UNAVAILABLE_HOSTED_SHELL_STATE);
+		await controls.update({ foregroundColor: 'black' });
+		const whileShown = sent.splice(0);
+		shell.stateEmitter.fire(hostedState(false, false));
+		await controls.update({ backgroundColor: 'green' });
+		const onceHiddenAgain = sent.splice(0);
+		shell.stateEmitter.fire(hostedState(true, true));
+		const onShownAgain = sent.splice(0);
+
+		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain }, {
+			whileHidden: [{ height: 35 }, { dimmed: true }],
+			onShown: [{ backgroundColor: 'red', foregroundColor: 'white' }],
+			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }],
+			onceHiddenAgain: [],
+			onShownAgain: [{ backgroundColor: 'green', foregroundColor: 'black' }],
+		});
 	});
 
 	test('focuses the hosted workbench in place of its owner window', async () => {

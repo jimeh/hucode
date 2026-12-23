@@ -6070,6 +6070,29 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 	});
 
+	test('reports owner window focus to hosted workbenches', async () => {
+		const { controller, window } = createController();
+		await controller.openAdmittedWorkspace(
+			createWorktree('alpha'),
+			'project-alpha'
+		);
+		const binding = controller.acquireHostedShellBinding(1)!;
+		const isFocused = () =>
+			controller.getHostedShellAuthorityState(binding).ownerWindowFocused;
+		const reported = [isFocused()];
+		disposables.add(controller.onDidChangeOwnerWindowFocus(
+			() => reported.push(isFocused())
+		));
+
+		// Focus moving between the shell and a workbench stays in the window.
+		window.win!.webContents.emit('focus');
+		window.win!.emit('blur');
+		window.win!.emit('blur');
+		window.win!.emit('focus');
+
+		assert.deepStrictEqual(reported, [true, false, true]);
+	});
+
 	test('hosted shell bindings are sender-bound and generation-scoped',
 		async () => {
 			const alpha = createWorktree('alpha');

@@ -554,8 +554,11 @@ export class HucodeShellMainService extends Disposable
 	): IHucodeHostedShellService {
 		const delegate: IHucodeHostedShellDelegate = {
 			onDidChangeState: Event.map(
-				Event.filter(this.onDidChangeWindowState, change =>
-					change.windowId === binding.windowId),
+				Event.any<unknown>(
+					Event.filter(this.onDidChangeWindowState, change =>
+						change.windowId === binding.windowId),
+					controller.onDidChangeOwnerWindowFocus
+				),
 				() => controller.getHostedShellAuthorityState(binding)
 			),
 			getState: async () =>

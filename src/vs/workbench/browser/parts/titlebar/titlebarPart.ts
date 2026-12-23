@@ -29,6 +29,7 @@ import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../
 import { HucodeMenuId } from '../../../../platform/actions/common/hucodeMenuIds.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IHostService } from '../../../services/host/browser/host.js';
+import { isHucodeHostedWindowInactive, onDidChangeHucodeHostedWindowActivity } from '../../../services/host/browser/hucodeHostedWindowActivity.js';
 import { WindowTitle } from './windowTitle.js';
 import { CommandCenterControl } from './commandCenterControl.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
@@ -348,6 +349,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 
 	private registerListeners(): void {
 		this._register(this.hostService.onDidChangeFocus(() => this.updateStyles()));
+		this._register(onDidChangeHucodeHostedWindowActivity(this.hostService)(() => this.updateStyles()));
 		this._register(this.hostService.onDidChangeActiveWindow(windowId => {
 			this.activeWindowId = windowId;
 			this.updateStyles();
@@ -931,7 +933,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 		// Part container
 		if (this.element) {
 			const isWindowActive = this.activeWindowId === undefined ? this.targetWindow.document.hasFocus() : this.activeWindowId === this.targetWindow.vscodeWindowId;
-			const isInactive = !this.hostService.hasFocus || !isWindowActive;
+			const isInactive = isHucodeHostedWindowInactive(this.hostService, this.targetWindow) ?? (!this.hostService.hasFocus || !isWindowActive);
 			if (isInactive) {
 				this.element.classList.add('inactive');
 			} else {
