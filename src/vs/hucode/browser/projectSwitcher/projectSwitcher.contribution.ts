@@ -86,10 +86,8 @@ import {
 	PROJECT_MANAGER_GIT_TARGET_LIMIT,
 	ProjectRecord,
 } from '../../../platform/projectManager/common/projectManager.js';
-import {
-	OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID,
-	OPEN_SELECTED_IN_OMNI_WINDOW_COMMAND_ID,
-} from '../../../platform/window/common/hucodeOmniCommandRouting.js';
+import { OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID } from
+	'../../../platform/window/common/hucodeOmniCommandRouting.js';
 import {
 	IHucodeHostedWorkbenchInstance,
 	IHucodeHostedWorkspaceState,
@@ -119,7 +117,10 @@ import {
 	setLastActiveWorktreeBestEffort,
 	type IProjectSwitcherSelectionTarget,
 } from './switchProjectWorktree.contribution.js';
-import { openSelectionInStandaloneWindow } from '../omniSelectionOpen.js';
+import {
+	openSelectionInStandaloneWindow,
+	openTargetInOmniWindow,
+} from '../omniSelectionOpen.js';
 import {
 	canonicalizeProjectSwitcherTarget,
 	sortProjectSwitcherNavigationHistory,
@@ -307,6 +308,20 @@ function getDropPosition(
 	return isBeforeDropPosition(targetSector)
 		? ListDragOverEffectPosition.Before
 		: ListDragOverEffectPosition.After;
+}
+
+function getItemSelectionTarget(
+	item: ProjectSwitcherItem | undefined
+): IProjectSwitcherSelectionTarget | undefined {
+	if (isWorktreeItem(item)) {
+		return {
+			projectId: item.projectId,
+			worktreePath: item.worktreePath,
+		};
+	}
+	return isRetainedWorkbenchItem(item)
+		? { worktreePath: item.worktreePath }
+		: undefined;
 }
 
 function toHandleArg(item: ProjectSwitcherItem): TreeViewItemHandleArg {
@@ -1662,27 +1677,13 @@ export class ProjectSwitcherWidget extends Disposable {
 
 	getSelectionTarget(): IProjectSwitcherSelectionTarget | undefined {
 		const item = this.tree?.getFocus()[0] ?? this.tree?.getSelection()[0] ?? undefined;
-		if (isWorktreeItem(item)) {
-			return {
-				projectId: item.projectId,
-				worktreePath: item.worktreePath,
-			};
-		}
-
-		if (isRetainedWorkbenchItem(item)) {
-			return { worktreePath: item.worktreePath };
+		const target = getItemSelectionTarget(item);
+		if (target || this.environmentService.isOmniWindow) {
+			return target;
 		}
 
 		if (isProjectItem(item)) {
-			if (this.environmentService.isOmniWindow) {
-				return undefined;
-			}
-
 			return this.getProjectSelectionTarget(item.projectId);
-		}
-
-		if (this.environmentService.isOmniWindow) {
-			return undefined;
 		}
 
 		return this.projects[0]
@@ -1960,9 +1961,16 @@ export class ProjectSwitcherWidget extends Disposable {
 				return;
 			}
 
-			await this.commandService.executeCommand(
-				OPEN_SELECTED_IN_OMNI_WINDOW_COMMAND_ID
-			);
+			// Use the opened item: passive reconciliation can move the tree's
+			// focus back to the active workbench at any time.
+			const target = getItemSelectionTarget(item);
+			if (target) {
+				await openTargetInOmniWindow(
+					target,
+					this.shellService,
+					this.projectManagerService
+				);
+			}
 			return;
 		}
 
@@ -2478,8 +2486,16 @@ export class ProjectSwitcherWidget extends Disposable {
 							'openWorktreeInNewWindow',
 							'Open in New Window'
 						),
-					run: () => this.commandService.executeCommand(
-						OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID
+					run: () => openSelectionInStandaloneWindow(
+						getItemSelectionTarget(item),
+						this.hostService,
+						this.shellService,
+						this.projectManagerService,
+						this.notificationService,
+						localize(
+							'openWorktreeSelectionMissing',
+							'Select a worktree first.'
+						)
 					),
 				}),
 			];

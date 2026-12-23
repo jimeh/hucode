@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDisposable, toDisposable } from '../../base/common/lifecycle.js';
-import { localize2 } from '../../nls.js';
+import { localize, localize2 } from '../../nls.js';
 import {
 	Action2,
 	type IAction2Options,
@@ -12,8 +11,7 @@ import {
 import type { ILocalizedString } from
 	'../../platform/action/common/action.js';
 import { registerOmniShellAction2 } from './omniShellCommandRegistration.js';
-import { InstantiationType, registerSingleton } from '../../platform/instantiation/common/extensions.js';
-import { createDecorator, ServicesAccessor } from '../../platform/instantiation/common/instantiation.js';
+import { ServicesAccessor } from '../../platform/instantiation/common/instantiation.js';
 import { IsOmniWindowContext } from '../../workbench/common/contextkeys.js';
 import { IsDevelopmentContext } from '../../platform/contextkey/common/contextkeys.js';
 import { ContextKeyExpr } from '../../platform/contextkey/common/contextkey.js';
@@ -27,81 +25,21 @@ import {
 	OPEN_SELECTED_IN_OMNI_WINDOW_COMMAND_ID,
 	RELOAD_WORKSPACE_COMMAND_ID,
 } from '../../platform/window/common/hucodeOmniCommandRouting.js';
-
-interface IHucodeOmniWindowUIDelegate {
-	focusProjectPane(): void;
-	openSelectedInOmni(): Promise<void>;
-	openSelectedInStandalone(): Promise<void>;
-	focusWorkspace(): Promise<void>;
-	reloadWorkspace(): Promise<void>;
-	closeWorkspace(): Promise<void>;
-}
-
-/**
- * Browser-side command surface for the Omni-window shell UI.
- */
-export const IHucodeOmniWindowUIService =
-	createDecorator<IHucodeOmniWindowUIService>('hucodeOmniWindowUIService');
-
-/**
- * Exposes shell actions that operate on the active Omni-window renderer UI.
- */
-export interface IHucodeOmniWindowUIService {
-	readonly _serviceBrand: undefined;
-
-	registerDelegate(delegate: IHucodeOmniWindowUIDelegate): IDisposable;
-	focusProjectPane(): void;
-	openSelectedInOmni(): Promise<void>;
-	openSelectedInStandalone(): Promise<void>;
-	focusWorkspace(): Promise<void>;
-	reloadWorkspace(): Promise<void>;
-	closeWorkspace(): Promise<void>;
-}
-
-class HucodeOmniWindowUIService implements IHucodeOmniWindowUIService {
-	declare readonly _serviceBrand: undefined;
-
-	private delegate: IHucodeOmniWindowUIDelegate | undefined;
-
-	registerDelegate(delegate: IHucodeOmniWindowUIDelegate): IDisposable {
-		this.delegate = delegate;
-		return toDisposable(() => {
-			if (this.delegate === delegate) {
-				this.delegate = undefined;
-			}
-		});
-	}
-
-	focusProjectPane(): void {
-		this.delegate?.focusProjectPane();
-	}
-
-	openSelectedInOmni(): Promise<void> {
-		return this.delegate?.openSelectedInOmni() ?? Promise.resolve();
-	}
-
-	openSelectedInStandalone(): Promise<void> {
-		return this.delegate?.openSelectedInStandalone() ?? Promise.resolve();
-	}
-
-	focusWorkspace(): Promise<void> {
-		return this.delegate?.focusWorkspace() ?? Promise.resolve();
-	}
-
-	reloadWorkspace(): Promise<void> {
-		return this.delegate?.reloadWorkspace() ?? Promise.resolve();
-	}
-
-	closeWorkspace(): Promise<void> {
-		return this.delegate?.closeWorkspace() ?? Promise.resolve();
-	}
-}
-
-registerSingleton(
-	IHucodeOmniWindowUIService,
-	HucodeOmniWindowUIService,
-	InstantiationType.Delayed
-);
+import { IHucodeShellControllerService } from
+	'../../platform/window/common/hucodeShellControllerService.js';
+import { INotificationService } from
+	'../../platform/notification/common/notification.js';
+import { IProjectManagerService } from
+	'../../platform/projectManager/common/projectManager.js';
+import { IHostService } from '../../workbench/services/host/browser/host.js';
+import { IWorkbenchLayoutService, Parts } from
+	'../../workbench/services/layout/browser/layoutService.js';
+import {
+	openSelectionInOmniWindow,
+	openSelectionInStandaloneWindow,
+} from './omniSelectionOpen.js';
+import { getSelectedProjectSwitcherTarget } from
+	'./projectSwitcher/projectSwitcher.contribution.js';
 
 abstract class BaseOmniWindowAction extends Action2 {
 	constructor(
@@ -131,7 +69,7 @@ registerOmniShellAction2(FOCUS_PROJECT_PANE_COMMAND_ID, class extends BaseOmniWi
 	}
 
 	override run(accessor: ServicesAccessor): void {
-		accessor.get(IHucodeOmniWindowUIService).focusProjectPane();
+		accessor.get(IWorkbenchLayoutService).focusPart(Parts.SIDEBAR_PART);
 	}
 });
 
@@ -147,7 +85,16 @@ registerOmniShellAction2(OPEN_SELECTED_IN_OMNI_WINDOW_COMMAND_ID, class extends 
 	}
 
 	override run(accessor: ServicesAccessor): Promise<void> {
-		return accessor.get(IHucodeOmniWindowUIService).openSelectedInOmni();
+		return openSelectionInOmniWindow(
+			getSelectedProjectSwitcherTarget(),
+			accessor.get(IHucodeShellControllerService),
+			accessor.get(IProjectManagerService),
+			accessor.get(INotificationService),
+			localize(
+				'omniSelectWorktreeFirst',
+				'Select a project or worktree first.'
+			)
+		);
 	}
 });
 
@@ -163,9 +110,17 @@ registerOmniShellAction2(OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID, class extends B
 	}
 
 	override run(accessor: ServicesAccessor): Promise<void> {
-		return accessor.get(
-			IHucodeOmniWindowUIService
-		).openSelectedInStandalone();
+		return openSelectionInStandaloneWindow(
+			getSelectedProjectSwitcherTarget(),
+			accessor.get(IHostService),
+			accessor.get(IHucodeShellControllerService),
+			accessor.get(IProjectManagerService),
+			accessor.get(INotificationService),
+			localize(
+				'omniSelectWorktreeFirstStandalone',
+				'Select a project or worktree first.'
+			)
+		);
 	}
 });
 
@@ -181,7 +136,7 @@ registerOmniShellAction2(FOCUS_WORKSPACE_COMMAND_ID, class extends BaseOmniWindo
 	}
 
 	override run(accessor: ServicesAccessor): Promise<void> {
-		return accessor.get(IHucodeOmniWindowUIService).focusWorkspace();
+		return accessor.get(IHucodeShellControllerService).focusWorkspace();
 	}
 });
 
@@ -205,7 +160,7 @@ registerOmniShellAction2(RELOAD_WORKSPACE_COMMAND_ID, class extends BaseOmniWind
 	}
 
 	override run(accessor: ServicesAccessor): Promise<void> {
-		return accessor.get(IHucodeOmniWindowUIService).reloadWorkspace();
+		return accessor.get(IHucodeShellControllerService).reloadWorkspace();
 	}
 });
 
@@ -220,7 +175,7 @@ registerOmniShellAction2(CLOSE_WORKSPACE_COMMAND_ID, class extends BaseOmniWindo
 		);
 	}
 
-	override run(accessor: ServicesAccessor): Promise<void> {
-		return accessor.get(IHucodeOmniWindowUIService).closeWorkspace();
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IHucodeShellControllerService).closeWorkspace();
 	}
 });

@@ -24,6 +24,7 @@ import { IProjectSwitcherSelectionTarget } from
 import {
 	openSelectionInOmniWindow,
 	openSelectionInStandaloneWindow,
+	openTargetInOmniWindow,
 } from '../../browser/omniSelectionOpen.js';
 
 suite('OmniSelectionOpen', () => {
@@ -88,6 +89,9 @@ suite('OmniSelectionOpen', () => {
 					instances: [],
 				};
 			},
+			async focusWorkspace() {
+				calls.push('focusWorkspace');
+			},
 			async prepareWorkspaceForStandaloneOpen(request: Parameters<
 				IHucodeShellControllerService[
 				'prepareWorkspaceForStandaloneOpen'
@@ -121,7 +125,7 @@ suite('OmniSelectionOpen', () => {
 		const calls: string[] = [];
 		const messages: string[] = [];
 
-		const result = await openSelectionInOmniWindow(
+		await openSelectionInOmniWindow(
 			undefined,
 			shell(calls),
 			projectManager(calls),
@@ -129,24 +133,41 @@ suite('OmniSelectionOpen', () => {
 			'Select first'
 		);
 
-		assert.strictEqual(result, undefined);
 		assert.deepStrictEqual(messages, ['Select first']);
 		assert.deepStrictEqual(calls, []);
 	});
 
-	test('focuses existing normal window instead of opening in Omni',
+	test('opens and then focuses the selected worktree in Omni', async () => {
+		const calls: string[] = [];
+		const messages: string[] = [];
+
+		await openSelectionInOmniWindow(
+			selection,
+			shell(calls),
+			projectManager(calls),
+			notifications(messages),
+			'Select first'
+		);
+
+		assert.deepStrictEqual(messages, []);
+		assert.deepStrictEqual(calls, [
+			'focusNormal:/repo',
+			'openWorkspace:/repo:project',
+			'setLastActive:project:/repo',
+			'focusWorkspace',
+		]);
+	});
+
+	test('leaves the hosted workspace alone when a normal window owns the path',
 		async () => {
 			const calls: string[] = [];
 
-			const result = await openSelectionInOmniWindow(
+			await openTargetInOmniWindow(
 				selection,
 				shell(calls, { focusNormalResult: true }),
-				projectManager(calls),
-				notifications([]),
-				'Select first'
+				projectManager(calls)
 			);
 
-			assert.strictEqual(result, undefined);
 			assert.deepStrictEqual(calls, [
 				'focusNormal:/repo',
 				'setLastActive:project:/repo',
@@ -157,18 +178,17 @@ suite('OmniSelectionOpen', () => {
 	test('opens in Omni when normal-window lookup fails', async () => {
 		const calls: string[] = [];
 
-		await withExpectedUnexpectedError(() => openSelectionInOmniWindow(
+		await withExpectedUnexpectedError(() => openTargetInOmniWindow(
 			selection,
 			shell(calls, { focusNormalResult: new Error('lookup failed') }),
-			projectManager(calls),
-			notifications([]),
-			'Select first'
+			projectManager(calls)
 		));
 
 		assert.deepStrictEqual(calls, [
 			'focusNormal:/repo',
 			'openWorkspace:/repo:project',
 			'setLastActive:project:/repo',
+			'focusWorkspace',
 		]);
 	});
 
