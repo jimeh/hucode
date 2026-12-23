@@ -9,7 +9,7 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IFilesConfigurationService, AutoSaveMode } from '../../filesConfiguration/common/filesConfigurationService.js';
 import { IWorkingCopyService } from '../common/workingCopyService.js';
 import { IWorkingCopy, IWorkingCopyIdentifier, WorkingCopyCapabilities } from '../common/workingCopy.js';
-import { ILifecycleService, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
+import { ILifecycleService, InternalBeforeShutdownEvent, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService } from '../../lifecycle/common/unattendedRestart.js';
 import { ConfirmResult, IFileDialogService, IDialogService, getFileNamesMessage } from '../../../../platform/dialogs/common/dialogs.js';
 import { WorkbenchState, IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -23,7 +23,7 @@ import { SaveReason } from '../../../common/editor.js';
 import { INativeWorkbenchEnvironmentService } from '../../environment/electron-browser/environmentService.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
-import { Promises, raceCancellation } from '../../../../base/common/async.js';
+import { Promises, raceCancellation, timeout } from '../../../../base/common/async.js';
 import { IWorkingCopyEditorService } from '../common/workingCopyEditorService.js';
 
 export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker implements IWorkbenchContribution {
@@ -74,7 +74,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		return undefined;
 	}
 
-	protected async onFinalBeforeShutdown(reason: ShutdownReason): Promise<boolean> {
+	protected async onFinalBeforeShutdown(reason: ShutdownReason, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
 
 		// Important: we are about to shutdown and handle modified working copies
 		// and backups. We do not want any pending backup ops to interfer with
@@ -97,7 +97,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			// Modified working copies need treatment on shutdown
 			const modifiedWorkingCopies = this.workingCopyService.modifiedWorkingCopies;
 			if (modifiedWorkingCopies.length) {
-				return await this.onBeforeShutdownWithModified(reason, modifiedWorkingCopies);
+				return await this.onBeforeShutdownWithModified(reason, modifiedWorkingCopies, runOnCommit);
 			}
 
 			// No modified working copies
@@ -109,7 +109,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		}
 	}
 
-	protected async onBeforeShutdownWithModified(reason: ShutdownReason, modifiedWorkingCopies: readonly IWorkingCopy[]): Promise<boolean> {
+	protected async onBeforeShutdownWithModified(reason: ShutdownReason, modifiedWorkingCopies: readonly IWorkingCopy[], runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
 
 		// If auto save is enabled, save all non-untitled working copies
 		// and then check again for modified copies
@@ -127,17 +127,17 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			// If we still have modified working copies, we either have untitled ones or working copies that cannot be saved
 			const remainingModifiedWorkingCopies = this.workingCopyService.modifiedWorkingCopies;
 			if (remainingModifiedWorkingCopies.length) {
-				return this.handleModifiedBeforeShutdown(remainingModifiedWorkingCopies, reason);
+				return this.handleModifiedBeforeShutdown(remainingModifiedWorkingCopies, reason, runOnCommit);
 			}
 
 			return this.noVeto([...modifiedWorkingCopies]); // no veto (modified auto-saved)
 		}
 
 		// Auto save is not enabled
-		return this.handleModifiedBeforeShutdown(modifiedWorkingCopies, reason);
+		return this.handleModifiedBeforeShutdown(modifiedWorkingCopies, reason, runOnCommit);
 	}
 
-	private async handleModifiedBeforeShutdown(modifiedWorkingCopies: readonly IWorkingCopy[], reason: ShutdownReason): Promise<boolean> {
+	private async handleModifiedBeforeShutdown(modifiedWorkingCopies: readonly IWorkingCopy[], reason: ShutdownReason, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
 
 		// Trigger backup if configured and enabled for shutdown reason
 		let backups: IWorkingCopy[] = [];
@@ -174,7 +174,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		// the working copies that did not successfully backup
 
 		try {
-			return await this.confirmBeforeShutdown(remainingModifiedWorkingCopies);
+			return await this.confirmBeforeShutdown(remainingModifiedWorkingCopies, runOnCommit);
 		} catch (error) {
 			if (this.environmentService.isExtensionDevelopment) {
 				this.logService.error(`[backup tracker] error saving or reverting modified working copies: ${error}`);
@@ -322,7 +322,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		return { backups, error };
 	}
 
-	private async confirmBeforeShutdown(modifiedWorkingCopies: IWorkingCopy[]): Promise<boolean> {
+	private async confirmBeforeShutdown(modifiedWorkingCopies: IWorkingCopy[], runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
 
 		// Save
 		const confirm = await this.fileDialogService.showSaveConfirm(modifiedWorkingCopies.map(workingCopy => workingCopy.name));
@@ -345,17 +345,47 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 
 		// Don't Save
 		else if (confirm === ConfirmResult.DONT_SAVE) {
-			try {
-				await this.doRevertAllBeforeShutdown(modifiedWorkingCopies);
-			} catch (error) {
-				this.logService.error(`[backup tracker] error reverting modified working copies: ${error}`); // do not block the shutdown on errors from revert
+			if (runOnCommit) {
+				this.revertOnCommit(modifiedWorkingCopies, runOnCommit);
+
+				return false; // no veto (modified reverted once the shutdown is certain)
 			}
 
-			return this.noVeto(modifiedWorkingCopies); // no veto (modified reverted)
+			return this.revertBeforeShutdown(modifiedWorkingCopies); // no veto (modified reverted)
 		}
 
 		// Cancel
 		return true; // veto (user canceled)
+	}
+
+	private async revertBeforeShutdown(modifiedWorkingCopies: IWorkingCopy[]): Promise<boolean> {
+		try {
+			await this.doRevertAllBeforeShutdown(modifiedWorkingCopies);
+		} catch (error) {
+			this.logService.error(`[backup tracker] error reverting modified working copies: ${error}`); // do not block the shutdown on errors from revert
+		}
+
+		return this.noVeto(modifiedWorkingCopies);
+	}
+
+	// Hucode: a hosted workbench can stay open after the user chose not to save,
+	// so its working copies remain modified and backed up until it shuts down.
+	private revertOnCommit(modifiedWorkingCopies: IWorkingCopy[], runOnCommit: NonNullable<InternalBeforeShutdownEvent['runOnCommit']>): void {
+		const contentVersions = new Map(modifiedWorkingCopies.map(workingCopy => [workingCopy, this.getContentVersion(workingCopy)]));
+
+		runOnCommit(async () => {
+
+			// The shutdown is certain now, so backup operations do not resume
+			this.cancelBackupOperations();
+			this.suspendBackupOperations();
+
+			// The user did not agree to lose changes made after the answer
+			await this.revertBeforeShutdown(modifiedWorkingCopies.filter(workingCopy => contentVersions.get(workingCopy) === this.getContentVersion(workingCopy)));
+
+			// Reverted untitled editors close in a task of their own, which has to
+			// happen before the UI state is stored or they would open again
+			await timeout(0);
+		});
 	}
 
 	private doSaveAllBeforeShutdown(workingCopies: IWorkingCopy[], reason: SaveReason): Promise<void> {

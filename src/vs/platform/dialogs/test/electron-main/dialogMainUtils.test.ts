@@ -20,12 +20,13 @@ suite('Dialog', () => {
 		deepEqual(buttonIndeces, indeces);
 	}
 
+	const testProductService: IProductService = {
+		_serviceBrand: undefined,
+		...product,
+		nameLong: 'Test'
+	};
+
 	test('massageMessageBoxOptions', () => {
-		const testProductService: IProductService = {
-			_serviceBrand: undefined,
-			...product,
-			nameLong: 'Test'
-		};
 
 		// All platforms
 		const allPlatformsMassagedOptions = massageMessageBoxOptions({ buttons: ['1'], message: 'message' }, testProductService);
@@ -166,6 +167,24 @@ suite('Dialog', () => {
 			assertOptions(fourButtonCancel_4, ['4', '3', '2', '1'], 3, 4, [3, 2, 1, 0]);
 			assertOptions(fourButtonNegativeCancel, ['4', '3', '2', '1'], 3, -1, [3, 2, 1, 0]);
 		}
+	});
+
+	test('massageMessageBoxOptions - explicit default button (Hucode)', () => {
+
+		// Labels of the default and cancel button, for each position of cancel
+		const describe = (defaultId?: number) => [0, 1, 2].map(cancelId => {
+			const { options } = massageMessageBoxOptions({ buttons: ['1', '2', '3'], defaultId, cancelId, message: 'message' }, testProductService);
+			return [options.buttons?.[options.defaultId!], options.buttons?.[options.cancelId!]];
+		});
+
+		// It stays the same button wherever the platform moves it
+		deepEqual([0, 1, 2].map(describe), ['1', '2', '3'].map(button => [[button, '1'], [button, '2'], [button, '3']]));
+
+		// An index without a button changes nothing
+		deepEqual([3, -1].map(describe), [describe(), describe()]);
+
+		const warning = massageMessageBoxOptions({ buttons: ['Close Anyway', 'Cancel'], defaultId: 1, cancelId: 1, message: 'message' }, testProductService);
+		assertOptions(warning, isLinux ? ['Cancel', 'Close Anyway'] : ['Close Anyway', 'Cancel'], isLinux ? 0 : 1, isLinux ? 0 : 1, isLinux ? [1, 0] : [0, 1]);
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

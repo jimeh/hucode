@@ -25,6 +25,8 @@ interface IBeforeUnloadRequest {
 	readonly okChannel: string;
 	readonly cancelChannel: string;
 	readonly preparationId: string;
+	readonly startChannel: string;
+	readonly askedAt?: number;
 }
 
 class TestIpcMain extends EventEmitter implements IHostedWorkspaceIpcMain {
@@ -202,6 +204,53 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 			run.result?.outcome,
 			run.result?.answered,
 		], [undefined, 'unresponsive', true]);
+	});
+
+	test('a renderer may start only while its request is pending', async () => {
+		contents.answersPings = false;
+		const { run, settled } = start();
+		const [request] = contents.preparations;
+		await clock.tickAsync(4500);
+		ipc.reply(request.startChannel, 4711);
+		await clock.tickAsync(3999);
+		const withinBudget = run.result;
+		await clock.tickAsync(501);
+		await settled;
+		// A renderer that wakes up now must not get an answer.
+		ipc.reply(request.startChannel, 4712);
+
+		assert.deepStrictEqual({
+			withinBudget,
+			result: run.result,
+			requests: contents.preparations,
+			leftovers: leftovers(),
+		}, {
+			withinBudget: undefined,
+			result: {
+				preparationId: request.preparationId,
+				outcome: 'unresponsive',
+				answered: true,
+			},
+			requests: [request, { ...request, askedAt: 4711 }],
+			leftovers: nothing,
+		});
+	});
+
+	test('one more ping tells whether a renderer recovered', async () => {
+		contents.answersPings = false;
+		const silent = handshake.isResponsive(renderer);
+		await clock.tickAsync(1000);
+		const gone = handshake.isResponsive(renderer);
+		contents.emit('render-process-gone');
+		contents.answersPings = true;
+		const recovered = handshake.isResponsive(renderer);
+		contents.failSends = true;
+		const unreachable = handshake.isResponsive(renderer);
+
+		assert.deepStrictEqual({
+			answers: await Promise.all([silent, gone, recovered, unreachable]),
+			leftovers: leftovers(),
+		}, { answers: [false, false, true, false], leftovers: nothing });
 	});
 
 	test('losing the process settles at once', async () => {

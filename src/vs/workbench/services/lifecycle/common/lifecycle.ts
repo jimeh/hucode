@@ -50,6 +50,15 @@ export interface InternalBeforeShutdownEvent extends BeforeShutdownEvent {
 	 * to be only used once internally.
 	 */
 	finalVeto(vetoFn: () => boolean | Promise<boolean>, id: string): void;
+
+	/**
+	 * Hucode: defers work until the shutdown can no longer be rolled back. It then
+	 * runs before `onWillShutdown` fires, and never when the shutdown is given up.
+	 *
+	 * Only set in a hosted workbench, which can stay open although it had no veto,
+	 * because another workbench of the same window has one.
+	 */
+	readonly runOnCommit?: (work: () => Promise<void>) => void;
 }
 
 /**

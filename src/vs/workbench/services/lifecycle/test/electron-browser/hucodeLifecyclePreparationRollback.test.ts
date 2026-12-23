@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ipcRenderer } from
 	'../../../../../base/parts/sandbox/electron-browser/globals.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ShutdownReason } from '../../common/lifecycle.js';
+import { InternalBeforeShutdownEvent, ShutdownReason } from '../../common/lifecycle.js';
 import { NativeLifecycleService } from '../../electron-browser/lifecycleService.js';
 import { workbenchInstantiationService } from '../../../../test/electron-browser/workbenchTestServices.js';
 
@@ -16,6 +18,7 @@ suite('Hucode lifecycle preparation rollback', () => {
 	let lifecycleService: TestLifecycleService;
 	let willUnloadListener: IpcRendererListener | undefined;
 	let beforeUnloadListener: IpcRendererListener | undefined;
+	let sent: { readonly channel: string; readonly args: unknown[] }[];
 	const disposables = new DisposableStore();
 
 	class TestLifecycleService extends NativeLifecycleService {
@@ -29,6 +32,10 @@ suite('Hucode lifecycle preparation rollback', () => {
 	}
 
 	setup(() => {
+		sent = [];
+		sinon.stub(ipcRenderer, 'send').callsFake((channel, ...args) => {
+			sent.push({ channel, args });
+		});
 		const originalOn = ipcRenderer.on;
 		const ipcRendererSpy = ipcRenderer as unknown as {
 			on(
@@ -60,45 +67,192 @@ suite('Hucode lifecycle preparation rollback', () => {
 		willUnloadListener = undefined;
 		beforeUnloadListener = undefined;
 		disposables.clear();
+		sinon.restore();
 	});
 
 	/** Delivers a before-unload request the way the main process sends it. */
-	async function requestBeforeUnload(preparationId?: string): Promise<void> {
+	async function requestBeforeUnload(
+		preparationId?: string,
+		askedAt?: number
+	): Promise<void> {
 		assert.ok(beforeUnloadListener);
 		await beforeUnloadListener({} as Parameters<IpcRendererListener>[0], {
 			okChannel: 'vscode:testOk',
 			cancelChannel: 'vscode:testCancel',
 			preparationId,
+			startChannel: preparationId && `vscode:start:${preparationId}`,
+			askedAt,
 			reason: ShutdownReason.CLOSE,
 		});
 	}
 
-	test('a preparation abandoned before it started asks nothing', async () => {
+	/** Answers the workbench's latest question the way the main process does. */
+	function grantStart(preparationId: string): Promise<void> {
+		const question = sent.findLast(({ channel }) =>
+			channel === `vscode:start:${preparationId}`);
+		return requestBeforeUnload(
+			preparationId,
+			question?.args[0] as number | undefined
+		);
+	}
+
+	/** Lets main commit, and resolves once the workbench has shut down. */
+	async function commit(preparationId: string): Promise<void> {
+		assert.ok(willUnloadListener);
+		await willUnloadListener({} as Parameters<IpcRendererListener>[0], {
+			replyChannel: 'vscode:testReply',
+			preparationId,
+			reason: ShutdownReason.CLOSE,
+		});
+	}
+
+	const sentChannels = () => sent.map(({ channel }) => channel);
+
+	test('a hosted workbench starts only after main answered', async () => {
 		let asked = 0;
 		disposables.add(lifecycleService.onBeforeShutdown(() => asked++));
 
-		const abandoned = requestBeforeUnload('preparation-1');
-		lifecycleService.abandonPreparation('preparation-1');
-		await abandoned;
-		const askedWhenAbandoned = asked;
+		// Main no longer answers this one: it gave up while the workbench hung.
+		await requestBeforeUnload('preparation-1');
+		const abandoned =
+			lifecycleService.abandonPreparation('preparation-1');
+		const askedWhenWithdrawn = asked;
 		await requestBeforeUnload('preparation-2');
+		await grantStart('preparation-2');
 
-		assert.deepStrictEqual({ askedWhenAbandoned, asked }, {
-			askedWhenAbandoned: 0,
+		assert.deepStrictEqual({
+			abandoned,
+			askedWhenWithdrawn,
+			asked,
+			channels: sentChannels(),
+		}, {
+			abandoned: false,
+			askedWhenWithdrawn: 0,
 			asked: 1,
+			channels: [
+				'vscode:start:preparation-1',
+				'vscode:start:preparation-2',
+				'vscode:testOk',
+			],
 		});
 	});
 
-	test('a repeated request joins the preparation it repeats', async () => {
+	test('an answer that arrives late has to be renewed', async () => {
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		let asked = 0;
 		disposables.add(lifecycleService.onBeforeShutdown(() => asked++));
 
-		await Promise.all([
-			requestBeforeUnload('preparation-1'),
-			requestBeforeUnload('preparation-1'),
-		]);
+		await requestBeforeUnload('preparation-1');
+		clock.setSystemTime(4000);
+		await grantStart('preparation-1');
+		const askedAfterLateAnswer = asked;
+		await grantStart('preparation-1');
 
-		assert.strictEqual(asked, 1);
+		assert.deepStrictEqual({ askedAfterLateAnswer, asked, sent }, {
+			askedAfterLateAnswer: 0,
+			asked: 1,
+			sent: [
+				{ channel: 'vscode:start:preparation-1', args: [1000] },
+				{ channel: 'vscode:start:preparation-1', args: [4000] },
+				{ channel: 'vscode:testOk', args: sent.at(-1)?.args },
+			],
+		});
+	});
+
+	test('a repeated request never runs participants twice', async () => {
+		for (const veto of [false, true]) {
+			const id = `preparation-${veto}`;
+			let asked = 0;
+			const listener = lifecycleService.onBeforeShutdown(event => {
+				asked++;
+				event.veto(veto, 'test');
+			});
+
+			// Repeated while main has not answered, is preparing, and after.
+			await requestBeforeUnload(id);
+			await requestBeforeUnload(id);
+			const preparing = grantStart(id);
+			await grantStart(id);
+			await requestBeforeUnload(id);
+			await preparing;
+			await grantStart(id);
+			listener.dispose();
+
+			assert.strictEqual(asked, 1, `veto: ${veto}`);
+		}
+	});
+
+	test('deferred work runs before will-shutdown, even when it fails', async () => {
+		const log: string[] = [];
+		const gate = new DeferredPromise<void>();
+		disposables.add(lifecycleService.onBeforeShutdown(event => {
+			const { runOnCommit } = event as InternalBeforeShutdownEvent;
+			runOnCommit?.(async () => {
+				log.push('failing work');
+				throw new Error('expected');
+			});
+			runOnCommit?.(async () => {
+				log.push('work started');
+				await gate.p;
+				log.push('work finished');
+			});
+		}));
+		disposables.add(lifecycleService.onWillShutdown(() =>
+			log.push('will-shutdown')));
+
+		await requestBeforeUnload('preparation-1');
+		await grantStart('preparation-1');
+		const afterAgreeing = [...log];
+		const committing = commit('preparation-1');
+		await gate.complete();
+		await committing;
+
+		assert.deepStrictEqual({ afterAgreeing, log, last: sentChannels().at(-1) }, {
+			afterAgreeing: [],
+			log: ['failing work', 'work started', 'work finished', 'will-shutdown'],
+			last: 'vscode:testReply',
+		});
+	});
+
+	test('deferred work of a rolled back preparation never runs', async () => {
+		const log: string[] = [];
+		const deferred: NonNullable<InternalBeforeShutdownEvent['runOnCommit']>[] = [];
+		let preparation = '';
+		let veto = false;
+		disposables.add(lifecycleService.onBeforeShutdown(event => {
+			const { runOnCommit } = event as InternalBeforeShutdownEvent;
+			const name = preparation;
+			assert.ok(runOnCommit);
+			runOnCommit(async () => { log.push(name); });
+			deferred.push(runOnCommit);
+			event.veto(veto, 'test');
+		}));
+		const prepare = async (id: string) => {
+			preparation = id;
+			await requestBeforeUnload(id);
+			await grantStart(id);
+		};
+
+		await prepare('abandoned');
+		lifecycleService.abandonPreparation('abandoned');
+		veto = true;
+		await prepare('vetoed');
+		veto = false;
+		await prepare('committed');
+		// A prompt of the abandoned preparation that is answered only now.
+		deferred[0](async () => { log.push('late answer'); });
+		await commit('committed');
+
+		assert.deepStrictEqual(log, ['committed']);
+	});
+
+	test('a regular window defers nothing', async () => {
+		let runOnCommit: unknown = 'not asked';
+		disposables.add(lifecycleService.onBeforeShutdown(event => {
+			runOnCommit = (event as InternalBeforeShutdownEvent).runOnCommit;
+		}));
+		await requestBeforeUnload();
+		assert.strictEqual(runOnCommit, undefined);
 	});
 
 	test('a regular window asks synchronously', () => {

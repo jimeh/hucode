@@ -8527,6 +8527,74 @@ suite('ResidentHostedWorkspacesController', () => {
 			}
 		);
 
+		test('a workbench that recovered under the warning is asked again',
+			async () => {
+				const operations = {
+					close: (harness: Harness) =>
+						harness.controller.closeWorkspace(),
+					reload: (harness: Harness) =>
+						harness.controller.reloadWorkspace(),
+					quit: (harness: Harness) =>
+						harness.controller.unloadAllWorkspaces(UnloadReason.QUIT),
+				};
+				for (const [name, run] of Object.entries(operations)) {
+					for (const agrees of [true, false]) {
+						const label = `${name}-${agrees}`;
+						let hangs = 2;
+						const harness: Harness = createController({
+							beforeUnloadTimeoutMs: 5,
+							confirmUnresponsive: async () => {
+								// Hangs again after the first recovery.
+								rawWebContents.autoPingReply = true;
+								hangs--;
+								return true;
+							},
+						});
+						await openWorkbenches(harness, label);
+						const { rawWebContents } = harness.viewFactory.views[0];
+						rawWebContents.sendHook = (channel, request) => {
+							if (channel !== 'vscode:onBeforeUnload') {
+								return false;
+							}
+							if (hangs > 0) {
+								rawWebContents.autoPingReply = false;
+							} else {
+								const { okChannel, cancelChannel } =
+									request as IPreparation;
+								queueMicrotask(() => harness.ipcMain.emitReply(
+									agrees ? okChannel : cancelChannel
+								));
+							}
+							return true;
+						};
+						await run(harness);
+
+						assert.deepStrictEqual({
+							asked: harness.unresponsiveRequests.length,
+							crashes: rawWebContents
+								.forcefullyCrashRendererCalls.length,
+							channels: channelsOf(harness, 0),
+							states: Object.values(statesOf(harness)),
+						}, {
+							asked: 2,
+							crashes: 0,
+							channels: [
+								'onBeforeUnload',
+								'onShutdownPreparationAbandoned',
+								'onBeforeUnload',
+								'onShutdownPreparationAbandoned',
+								'onBeforeUnload',
+								...(agrees ? ['onWillUnload'] : []),
+							],
+							states: !agrees ? ['active'] :
+								name === 'reload' ? ['loading'] :
+									name === 'quit' ? ['unloaded'] : [],
+						}, label);
+					}
+				}
+			}
+		);
+
 		test('losing the renderer during a prompt completes the close', async () => {
 			const harness = createController();
 			await openWorkbenches(harness, 'alpha');

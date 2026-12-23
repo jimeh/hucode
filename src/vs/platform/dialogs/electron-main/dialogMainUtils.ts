@@ -99,6 +99,12 @@ export function massageMessageBoxOptions(options: MessageBoxOptions, productServ
 		}
 	}
 
+	// Hucode: honour an explicit default button wherever it moved to
+	const explicitDefaultId = options.defaultId === undefined ? -1 : buttonIndeces.indexOf(options.defaultId);
+	if (explicitDefaultId !== -1) {
+		defaultId = explicitDefaultId;
+	}
+
 	massagedOptions.buttons = buttons;
 	massagedOptions.defaultId = defaultId;
 	massagedOptions.cancelId = cancelId;

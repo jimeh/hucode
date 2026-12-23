@@ -31,8 +31,9 @@ import {
 	ServiceRegistrationOutputScanner,
 } from './service-registration-smoke.ts';
 import {
+	answerHostedWorkbenchSmokePrompt,
 	assertHostedWorkbenchSmokeEdit,
-	cancelHostedWorkbenchSmokePrompt,
+	assertHostedWorkbenchSmokeEditIsUnsaved,
 	makeHostedWorkbenchSmokeEdit,
 	revertHostedWorkbenchSmokeEdit,
 	unsavedEditsSmokeFileName,
@@ -1683,8 +1684,9 @@ export async function runLinuxOmniSmoke(
 			hostedWorkbenchSmokeCommands.reloadDesktop,
 			getRemainingTimeout(deadline)
 		);
-		await cancelHostedWorkbenchSmokePrompt(
+		await answerHostedWorkbenchSmokePrompt(
 			hostedPage,
+			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
 		runtime = await waitForLinuxOmniPhase(
@@ -1710,8 +1712,9 @@ export async function runLinuxOmniSmoke(
 		);
 
 		await hostedPage.keyboard.press('Control+Q');
-		await cancelHostedWorkbenchSmokePrompt(
+		await answerHostedWorkbenchSmokePrompt(
 			hostedPage,
+			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
 		runtime = await waitForLinuxOmniPhase(
@@ -1725,15 +1728,18 @@ export async function runLinuxOmniSmoke(
 				'cancel quit from Alpha'
 			)
 		);
-		// With Alpha clean, the next quit asks in Bravo, which is hidden.
-		await revertHostedWorkbenchSmokeEdit(
+		// Alpha agrees to lose its edit, and Bravo, which is hidden, then keeps
+		// the application running. Alpha must not have lost anything.
+		await hostedPage.keyboard.press('Control+Q');
+		await answerHostedWorkbenchSmokePrompt(
 			hostedPage,
+			'Don\'t Save',
 			getUnsavedEditTimeout(deadline)
 		);
-		await hostedPage.keyboard.press('Control+Q');
 		const hiddenBravoPage = getTargetPage(runtime, relaunchedBravo);
-		await cancelHostedWorkbenchSmokePrompt(
+		await answerHostedWorkbenchSmokePrompt(
 			hiddenBravoPage,
+			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
 		runtime = await waitForLinuxOmniPhase(
@@ -1755,6 +1761,10 @@ export async function runLinuxOmniSmoke(
 			runtime,
 			bravoPath
 		));
+		await assertHostedWorkbenchSmokeEditIsUnsaved(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
 		await assertHostedWorkbenchSmokeEdit(
 			hiddenBravoPage,
 			bravoPath,

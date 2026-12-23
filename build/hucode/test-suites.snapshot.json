@@ -73,6 +73,7 @@
 		"src/vs/platform/backup/test/electron-main/hucodeHostedFolderBackup.test.ts",
 		"src/vs/platform/browserView/test/electron-main/browserViewHostedWebContents.test.ts",
 		"src/vs/platform/browserView/test/electron-main/browserViewNativeHost.test.ts",
+		"src/vs/platform/dialogs/test/electron-main/dialogMainUtils.test.ts",
 		"src/vs/platform/lifecycle/test/electron-main/hucodeWindowUnloadParticipant.test.ts",
 		"src/vs/platform/list/test/browser/hucodeListService.test.ts",
 		"src/vs/platform/projectManager/test/electron-main/projectManagerMainService.test.ts",

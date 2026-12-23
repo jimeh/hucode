@@ -3322,7 +3322,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	/**
 	 * Runs the before-unload phase of one workbench, including what the user
 	 * decides about it. A workbench that asks is shown, and one that stopped
-	 * responding is asked about in a native dialog.
+	 * responding is asked about in a native dialog. If it recovered while that
+	 * dialog was open, it is prepared again rather than ended.
 	 */
 	private async prepareInstance(
 		instance: IHostedWorkbenchInstance,
@@ -3358,18 +3359,22 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				);
 				return { kind: 'vetoed' };
 			case 'unresponsive':
-				// Roll back before asking, so that a workbench that recovers
-				// meanwhile does not start a prompt nobody waits for.
+				// Roll back what it may have started before it went silent.
 				this.unloadHandshake.sendAbandoned(renderer, preparationId);
 				// A workbench that is still loading has nothing to ask about,
 				// unless it answered before it went silent.
-				return instance.state === 'loading' && !answered ||
-					await this.confirmUnresponsive({
-						worktreePath: instance.worktreePath,
-						reason,
-					})
-					? { kind: 'terminate' }
-					: { kind: 'vetoed' };
+				if (instance.state === 'loading' && !answered) {
+					return { kind: 'terminate' };
+				}
+				if (!await this.confirmUnresponsive({
+					worktreePath: instance.worktreePath,
+					reason,
+				})) {
+					return { kind: 'vetoed' };
+				}
+				return await this.unloadHandshake.isResponsive(renderer)
+					? this.prepareInstance(instance, renderer, reason)
+					: { kind: 'terminate' };
 		}
 	}
 

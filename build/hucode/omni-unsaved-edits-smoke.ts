@@ -133,9 +133,20 @@ async function containsText(
 	return false;
 }
 
-/** Waits for the unsaved changes prompt in a workbench and cancels it. */
-export async function cancelHostedWorkbenchSmokePrompt(
+/** Asserts that a workbench, shown or hidden, still marks its edit unsaved. */
+export async function assertHostedWorkbenchSmokeEditIsUnsaved(
 	page: Page,
+	timeoutMs: number
+): Promise<void> {
+	await page.locator('.tab.dirty').filter({
+		hasText: unsavedEditsSmokeFileName,
+	}).first().waitFor({ state: 'attached', timeout: timeoutMs });
+}
+
+/** Waits for the unsaved changes prompt in a workbench and answers it. */
+export async function answerHostedWorkbenchSmokePrompt(
+	page: Page,
+	answer: 'Cancel' | 'Don\'t Save',
 	timeoutMs: number
 ): Promise<void> {
 	const dialog = page.locator('.monaco-dialog-box').filter({
@@ -143,7 +154,7 @@ export async function cancelHostedWorkbenchSmokePrompt(
 	});
 	await dialog.waitFor({ state: 'visible', timeout: timeoutMs });
 	await dialog.locator('.dialog-buttons .monaco-button').filter({
-		hasText: /^Cancel$/,
+		hasText: new RegExp(`^${answer}$`),
 	}).click({ timeout: timeoutMs });
 	await dialog.waitFor({ state: 'hidden', timeout: timeoutMs });
 }

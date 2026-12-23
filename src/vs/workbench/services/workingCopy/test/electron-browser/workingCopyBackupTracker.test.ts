@@ -693,6 +693,80 @@ suite('WorkingCopyBackupTracker (native)', function () {
 				await hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.QUIT, false, true, false, hosted);
 				await hotExitTest.call(this, HotExitConfiguration.ON_EXIT, ShutdownReason.RELOAD, false, true, false, hosted);
 			});
+
+			class HostedBeforeShutdownEvent extends TestBeforeShutdownEvent {
+				private readonly commitWork: (() => Promise<void>)[] = [];
+				readonly runOnCommit = (work: () => Promise<void>) => { this.commitWork.push(work); };
+
+				async commit(): Promise<void> {
+					for (const work of this.commitWork) {
+						await work();
+					}
+				}
+			}
+
+			/** Answers Don't Save for a modified file and a modified untitled editor. */
+			async function dontSaveTest(this: any, event: TestBeforeShutdownEvent) {
+				const { accessor, tracker, cleanup } = await createTracker(false, hosted);
+				await tracker.waitForReady();
+				accessor.filesConfigurationService.testOnFilesConfigurationChange({ files: { hotExit: HotExitConfiguration.OFF } });
+				accessor.fileDialogService.setConfirmResult(ConfirmResult.DONT_SAVE);
+
+				const resource = toResource.call(this, '/path/index.txt');
+				await accessor.editorService.openEditor({ resource, options: { pinned: true } });
+				const file = accessor.textFileService.files.get(resource)!;
+				await file.resolve();
+				await accessor.editorService.openEditor({ resource: undefined, contents: 'untitled text', options: { pinned: true } });
+				const untitled = accessor.workingCopyService.workingCopies.find(workingCopy => workingCopy.capabilities & WorkingCopyCapabilities.Untitled)!;
+				file.textEditorModel?.setValue('foo');
+				while (![file, untitled].every(workingCopy => accessor.workingCopyBackupService.hasBackupSync(workingCopy))) {
+					await accessor.workingCopyBackupService.joinBackupResource();
+				}
+
+				accessor.lifecycleService.fireBeforeShutdown(event);
+				const veto = await event.value;
+				const state = () => ({
+					modified: [file, untitled].filter(workingCopy => workingCopy.isModified()).length,
+					backups: [file, untitled].filter(workingCopy => accessor.workingCopyBackupService.hasBackupSync(workingCopy)).length,
+					editors: accessor.editorService.count,
+				});
+				return { veto, state, file, cleanup };
+			}
+
+			test('Don\'t Save takes effect only once the shutdown is certain', async function () {
+				const event = new HostedBeforeShutdownEvent();
+				const { veto, state, cleanup } = await dontSaveTest.call(this, event);
+				const answered = state();
+				await event.commit();
+
+				assert.deepStrictEqual({ veto, answered, committed: state() }, {
+					veto: false,
+					answered: { modified: 2, backups: 2, editors: 2 },
+					committed: { modified: 0, backups: 0, editors: 1 /* reverting closes the untitled editor */ },
+				});
+
+				await cleanup();
+			});
+
+			test('Don\'t Save does not cover changes made after the answer', async function () {
+				const event = new HostedBeforeShutdownEvent();
+				const { state, file, cleanup } = await dontSaveTest.call(this, event);
+				file.textEditorModel?.setValue('bar');
+				await event.commit();
+
+				assert.deepStrictEqual({ ...state(), file: file.isModified() }, { modified: 1, backups: 1, editors: 1, file: true });
+
+				await cleanup();
+			});
+
+			test('Don\'t Save takes effect at once when nothing can be deferred', async function () {
+				const { veto, state, cleanup } = await dontSaveTest.call(this, new TestBeforeShutdownEvent());
+
+				const { modified, backups } = state();
+				assert.deepStrictEqual({ veto, modified, backups }, { veto: false, modified: 0, backups: 0 });
+
+				await cleanup();
+			});
 		});
 
 		test('asks instead of backing up without a durable backup path', async function () {

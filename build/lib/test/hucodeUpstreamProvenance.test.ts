@@ -231,6 +231,8 @@ suite('Hucode upstream provenance', () => {
 					+ 'browserViewHostedWebContents.test.ts',
 				'src/vs/platform/browserView/test/electron-main/'
 					+ 'browserViewNativeHost.test.ts',
+				'src/vs/platform/dialogs/test/electron-main/'
+					+ 'dialogMainUtils.test.ts',
 				'src/vs/platform/extensionManagement/test/node/'
 					+ 'extensionSignatureVerificationService.test.ts',
 				'src/vs/platform/projectManager/test/common/'
@@ -261,12 +263,16 @@ suite('Hucode upstream provenance', () => {
 			surface => surface.upstream
 		);
 		const hostedUnsavedEditsPaths = [
+			'src/vs/platform/dialogs/electron-main/dialogMainUtils.ts',
 			'src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts',
 			'src/vs/platform/test/electron-main/workbenchTestServices.ts',
 			'src/vs/workbench/electron-browser/desktop.main.ts',
 			'src/vs/workbench/electron-browser/window.ts',
+			'src/vs/workbench/services/lifecycle/common/lifecycle.ts',
 			'src/vs/workbench/services/lifecycle/electron-browser/'
 				+ 'lifecycleService.ts',
+			'src/vs/workbench/services/workingCopy/common/'
+				+ 'workingCopyBackupTracker.ts',
 			'src/vs/workbench/services/workingCopy/electron-browser/'
 				+ 'workingCopyBackupTracker.ts',
 			'src/vs/workbench/services/workspaces/electron-browser/'

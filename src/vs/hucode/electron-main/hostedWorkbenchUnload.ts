@@ -91,6 +91,10 @@ export class HostedWorkbenchUnloadHandshake {
 	 * Asks a renderer whether it can unload. The answer may take as long as the
 	 * user needs, provided the renderer keeps answering pings. Unanswered pings
 	 * are counted rather than timed, so waking from sleep is not a hang.
+	 *
+	 * A renderer that was stuck can receive a request that has been given up on.
+	 * It therefore asks on `startChannel` before it starts, and only an answer
+	 * from here lets it start. Nobody answers once the request has settled.
 	 */
 	async beforeUnload(
 		renderer: IHostedUnloadRenderer,
@@ -100,6 +104,7 @@ export class HostedWorkbenchUnloadHandshake {
 		const token = this.createToken(renderer);
 		const okChannel = `vscode:ok${token}`;
 		const cancelChannel = `vscode:cancel${token}`;
+		const startChannel = `vscode:start${token}`;
 		const pingReplyChannel = `vscode:reply${token}`;
 		const outcome = new DeferredPromise<HostedBeforeUnloadOutcome>();
 		const disposables = new DisposableStore();
@@ -120,13 +125,22 @@ export class HostedWorkbenchUnloadHandshake {
 				);
 			});
 
-			const sendRequest = () => this.send(renderer, 'vscode:onBeforeUnload', {
+			const sendRequest = (askedAt?: number) => this.send(renderer, 'vscode:onBeforeUnload', {
 				okChannel,
 				cancelChannel,
 				preparationId: token,
+				startChannel,
+				askedAt,
 				reason,
 				willRestart: reason === UnloadReason.QUIT &&
 					this.options.willRestart(),
+			});
+			// Asking is a sign of life. The full silence budget that starts here
+			// outlasts the time for which the renderer trusts this answer.
+			this.onReply(disposables, startChannel, askedAt => {
+				missedPings = 0;
+				answered = true;
+				sendRequest(askedAt as number);
 			});
 			const sendPing = () => this.send(
 				renderer,
@@ -145,8 +159,7 @@ export class HostedWorkbenchUnloadHandshake {
 					return;
 				}
 				sendPing();
-			}, this.options.silenceTimeoutMs /
-			HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS);
+			}, this.pingIntervalMs);
 			// A workbench that was still loading can have missed the request.
 			this.pendingResends.set(renderer.instanceId, () => {
 				missedPings = 0;
@@ -173,6 +186,30 @@ export class HostedWorkbenchUnloadHandshake {
 	 */
 	notifyReady(instanceId: string): void {
 		this.pendingResends.get(instanceId)?.();
+	}
+
+	/** Pings a renderer that was unresponsive once more. */
+	async isResponsive(renderer: IHostedUnloadRenderer): Promise<boolean> {
+		const replyChannel = `vscode:reply${this.createToken(renderer)}`;
+		const responsive = new DeferredPromise<boolean>();
+		const disposables = new DisposableStore();
+		try {
+			this.onReply(disposables, replyChannel, () =>
+				void responsive.complete(true));
+			this.onProcessGone(disposables, renderer.webContents, () =>
+				void responsive.complete(false));
+			disposables.add(disposableTimeout(
+				() => void responsive.complete(false),
+				this.pingIntervalMs
+			));
+			return this.send(
+				renderer,
+				HOSTED_WORKBENCH_PING_CHANNEL,
+				{ replyChannel } satisfies IHostedWorkbenchPing
+			) && await responsive.p;
+		} finally {
+			disposables.dispose();
+		}
 	}
 
 	/**
@@ -301,6 +338,11 @@ export class HostedWorkbenchUnloadHandshake {
 		} finally {
 			disposables.dispose();
 		}
+	}
+
+	private get pingIntervalMs(): number {
+		return this.options.silenceTimeoutMs /
+			HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS;
 	}
 
 	private createToken(renderer: IHostedUnloadRenderer): string {

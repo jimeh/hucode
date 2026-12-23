@@ -494,9 +494,20 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode lets a before-shutdown participant in a hosted workbench defer work until the shutdown is certain",
+			"upstream": {
+				"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "46bd4d5c0015dc8d753e49f83187aff223628f6b"
+			},
+			"testSuites": []
+		},
+		{
 			"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode identifies each shutdown preparation, so a hosted workbench can roll one back, ignore a repeated request, and skip one that was abandoned before it started",
+			"reason": "Hucode identifies each shutdown preparation, so a hosted workbench can roll one back, starts one only after main confirms that it still waits, ignores a repeated request, and defers work until main commits",
 			"upstream": {
 				"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
 				"lastSyncedBaseline": "1.151.1",
@@ -505,9 +516,20 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode hands the native backup tracker the hook that defers work until a hosted shutdown is certain",
+			"upstream": {
+				"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "eb7608d9fe17dd4a9af0a288ca07089f2141a3a8"
+			},
+			"testSuites": []
+		},
+		{
 			"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode asks about unsaved edits when no durable backup path exists, and never treats closing a hosted workbench as closing the last window",
+			"reason": "Hucode asks about unsaved edits when no durable backup path exists, never treats closing a hosted workbench as closing the last window, and discards edits in a hosted workbench only once its shutdown is certain",
 			"upstream": {
 				"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
 				"lastSyncedBaseline": "1.151.1",
@@ -569,6 +591,22 @@
 			"kind": "hucode-owned-upstream-path",
 			"reason": "Hucode owns the window unload participant that the lifecycle main service runs",
 			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/dialogs/electron-main/dialogMainUtils.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode honours an explicit default button, so a warning about losing edits can default to Cancel",
+			"upstream": {
+				"path": "src/vs/platform/dialogs/electron-main/dialogMainUtils.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "f6a73f31f33ded324a2d65d8ecc52c05cd9f13f0"
+			},
+			"testSuites": [
+				{
+					"file": "src/vs/platform/dialogs/test/electron-main/dialogMainUtils.test.ts",
+					"reason": "Hucode patches the subject so that an explicit default button survives the platform button order"
+				}
+			]
 		}
 	]
 }

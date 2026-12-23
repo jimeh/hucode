@@ -56,14 +56,14 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 		this._register(this.workingCopyService.onDidChangeContent(workingCopy => this.onDidChangeContent(workingCopy)));
 
 		// Lifecycle
-		this._register(this.lifecycleService.onBeforeShutdown(event => (event as InternalBeforeShutdownEvent).finalVeto(() => this.onFinalBeforeShutdown(event.reason), 'veto.backups')));
+		this._register(this.lifecycleService.onBeforeShutdown(event => (event as InternalBeforeShutdownEvent).finalVeto(() => this.onFinalBeforeShutdown(event.reason, (event as InternalBeforeShutdownEvent).runOnCommit), 'veto.backups')));
 		this._register(this.lifecycleService.onWillShutdown(() => this.onWillShutdown()));
 
 		// Once a handler registers, restore backups
 		this._register(this.workingCopyEditorService.onDidRegisterHandler(handler => this.restoreBackups(handler)));
 	}
 
-	protected abstract onFinalBeforeShutdown(reason: ShutdownReason): boolean | Promise<boolean>;
+	protected abstract onFinalBeforeShutdown(reason: ShutdownReason, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): boolean | Promise<boolean>;
 
 	private onWillShutdown(): void {
 
