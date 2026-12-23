@@ -10,6 +10,7 @@ import { ILogService } from '../../platform/log/common/log.js';
 import {
 	IHucodeOmniCommandForwardingContext,
 	isHucodeHostedWorkbenchProfileAction,
+	isHucodeOmniListAction,
 	isHucodeOmniShellAction,
 	isHucodeOmniShellLayoutAction,
 } from '../../platform/window/common/hucodeOmniCommandRouting.js';
@@ -49,6 +50,7 @@ export class OmniCommandService extends CommandService {
 			!this.environmentService.isOmniShellWindow ||
 			this.commandForwardingContext.isForwardingDisabledFor(id) ||
 			isHucodeOmniShellAction(id) ||
+			isHucodeOmniListAction(id) ||
 			(
 				!hostedProfileAction &&
 				(

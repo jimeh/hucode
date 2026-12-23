@@ -12,6 +12,7 @@ import {
 	IRectangle,
 } from '../../platform/window/common/window.js';
 import { VSBuffer } from '../../base/common/buffer.js';
+import { localize } from '../../nls.js';
 import { UriComponents } from '../../base/common/uri.js';
 import { ShutdownReason } from '../../workbench/services/lifecycle/common/lifecycle.js';
 import {
@@ -25,6 +26,20 @@ import { IHucodeHostedAppearanceSnapshot } from
 
 export { UNLOAD_CURRENT_WORKTREE_COMMAND_ID } from
 	'../../platform/window/common/hucodeOmniCommandRouting.js';
+
+/**
+ * Creates the error an Omni shell reports when a folder has no hosted workbench
+ * after an open that raised no error of its own.
+ */
+export function createHucodeWorkspaceUnavailableError(
+	worktreePath: string
+): Error {
+	return new Error(localize(
+		'omniWorkspaceFolderUnavailable',
+		"The folder is missing or unavailable: '{0}'",
+		worktreePath
+	));
+}
 
 /**
  * Lifecycle state of a hosted Omni workbench instance.
@@ -134,6 +149,7 @@ export interface IHucodeShellService {
 		projectId?: string
 	): Promise<boolean>;
 	focusNormalWindowByPath(worktreePath: string): Promise<boolean>;
+	/** Opens a workspace, rejecting when it could not be opened. */
 	openWorkspace(
 		windowId: number,
 		worktreePath: string,
@@ -141,7 +157,7 @@ export interface IHucodeShellService {
 	): Promise<IHucodeHostedWorkspaceState>;
 	/**
 	 * Opens and focuses a workspace only while this request remains the latest
-	 * activation intent for the window.
+	 * activation intent for the window. Rejects when it could not be opened.
 	 */
 	openAndFocusWorkspace(
 		windowId: number,

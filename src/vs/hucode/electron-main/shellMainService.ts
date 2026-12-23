@@ -120,6 +120,7 @@ import {
 import { bindEditorMigrationWriterLease, EditorMigrationWriterLeaseAuthority } from './migration/editorMigrationWriterLease.js';
 import {
 	admitHucodeRegularWorkbench,
+	assertHucodeDesktopWorkspaceOpened,
 	createHucodeDesktopOwnershipState,
 	getHucodeDesktopRestoreArbitrationPaths,
 	getHucodeDesktopWorkbenchPathOf,
@@ -1152,7 +1153,10 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		await this.routeWorkspaceOpen(windowId, worktreePath, projectId);
+		assertHucodeDesktopWorkspaceOpened(
+			await this.routeWorkspaceOpen(windowId, worktreePath, projectId),
+			worktreePath
+		);
 		return this.withDesktopOwnershipState(
 			windowId,
 			this.getOrCreateController(windowId).getState()
@@ -1164,7 +1168,10 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		await this.routeWorkspaceOpen(windowId, worktreePath, projectId);
+		assertHucodeDesktopWorkspaceOpened(
+			await this.routeWorkspaceOpen(windowId, worktreePath, projectId),
+			worktreePath
+		);
 		return this.withDesktopOwnershipState(
 			windowId,
 			this.getOrCreateController(windowId).getState()

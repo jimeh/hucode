@@ -169,6 +169,57 @@ suite('OmniCommandService', () => {
 		}
 	);
 
+	test('runs list commands on the focused Projects tree and forwards others',
+		async () => {
+			const forwarded: string[] = [];
+			const service = disposables.add(new OmniCommandService(
+				new InstantiationService(new ServiceCollection([
+					IHucodeShellControllerService,
+					{
+						runActionInWorkspace(
+							request: INativeRunActionInWindowRequest
+						): Promise<boolean> {
+							forwarded.push(request.id);
+							return Promise.resolve(true);
+						},
+					} as unknown as IHucodeShellControllerService,
+				])),
+				new NullExtensionService(),
+				new NullLogService(),
+				{
+					isOmniWindow: true,
+					isOmniShellWindow: true,
+				} as IWorkbenchEnvironmentService,
+				new HucodeOmniCommandForwardingContext()
+			));
+			const tree = mainWindow.document.createElement('div');
+			tree.className = 'hucode-omni-projects-view';
+			tree.tabIndex = 0;
+			mainWindow.document.body.append(tree);
+			disposables.add(toDisposable(() => tree.remove()));
+			tree.focus();
+
+			const listCommands = ['list.focusDown', 'list.select'];
+			const hostedCommands = [
+				'workbench.action.showCommands',
+				'workbench.action.terminal.toggleTerminal',
+			];
+			const local: string[] = [];
+			for (const id of [...listCommands, ...hostedCommands]) {
+				disposables.add(CommandsRegistry.registerCommand(
+					id,
+					() => { local.push(id); }
+				));
+				await service.executeCommand(id);
+			}
+
+			assert.deepStrictEqual({ local, forwarded }, {
+				local: listCommands,
+				forwarded: hostedCommands,
+			});
+		}
+	);
+
 	test('does not run profile changes locally when no child accepts them',
 		async () => {
 			const commandId = 'workbench.profiles.actions.switchProfile';

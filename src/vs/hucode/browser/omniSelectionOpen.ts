@@ -14,8 +14,10 @@ import { IHucodeShellControllerService } from
 	'../../platform/window/common/hucodeShellControllerService.js';
 import { IProjectSwitcherSelectionTarget } from
 	'../common/projectSwitcher/switchProjectWorktreeModel.js';
-import { setLastActiveWorktreeBestEffort } from
-	'./projectSwitcher/openProjectSwitcherTarget.js';
+import {
+	focusWorkspaceBestEffort,
+	setLastActiveWorktreeBestEffort,
+} from './projectSwitcher/openProjectSwitcherTarget.js';
 
 /**
  * Opens the selected worktree target in the Omni window, or notifies when
@@ -42,7 +44,8 @@ export async function openSelectionInOmniWindow(
 
 /**
  * Opens a worktree target as a hosted workspace and focuses it, or focuses the
- * normal window that already owns the path.
+ * normal window that already owns the path. Rejects when the target could not
+ * be opened.
  */
 export async function openTargetInOmniWindow(
 	target: IProjectSwitcherSelectionTarget,
@@ -70,7 +73,7 @@ export async function openTargetInOmniWindow(
 		target.projectId,
 		target.worktreePath
 	);
-	await shellService.focusWorkspace();
+	await focusWorkspaceBestEffort(shellService);
 }
 
 /**

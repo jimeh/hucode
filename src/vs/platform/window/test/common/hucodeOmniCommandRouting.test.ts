@@ -13,6 +13,7 @@ import {
 	IMPORT_EDITOR_SETUP_COMMAND_ID,
 	isHucodeForwardedFromOmniShell,
 	isHucodeHostedWorkbenchProfileAction,
+	isHucodeOmniListAction,
 	isHucodeOmniShellAction,
 	isHucodeOmniShellLayoutAction,
 	OPEN_ONBOARDING_COMMAND_ID,
@@ -54,6 +55,25 @@ suite('HucodeOmniCommandRouting', () => {
 			true,
 			true,
 			false,
+		]);
+	});
+
+	test('separates list actions from shell-owned actions', () => {
+		assert.deepStrictEqual([
+			'list.focusDown',
+			'list.select',
+			'list.find',
+			'listener.start',
+			'workbench.action.showCommands',
+		].map(commandId => ({
+			list: isHucodeOmniListAction(commandId),
+			shell: isHucodeOmniShellAction(commandId),
+		})), [
+			{ list: true, shell: false },
+			{ list: true, shell: false },
+			{ list: true, shell: false },
+			{ list: false, shell: false },
+			{ list: false, shell: false },
 		]);
 	});
 

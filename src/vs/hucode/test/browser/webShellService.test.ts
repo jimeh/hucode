@@ -5535,10 +5535,11 @@ suite('WebHucodeShellService', () => {
 			const beforeOpenSaves = persistence.saveCalls;
 
 			folderExists = false;
-			const missing = await service.openWorkspace(
-				browser.windowId,
-				'/tmp/dormant'
+			await assert.rejects(
+				service.openWorkspace(browser.windowId, '/tmp/dormant'),
+				/'\/tmp\/dormant'/
 			);
+			const missing = await service.getWindowState(browser.windowId);
 
 			assert.deepStrictEqual({
 				instances: missing.instances,
@@ -5786,10 +5787,11 @@ suite('WebHucodeShellService', () => {
 			await service.openWorkspace(browser.windowId, '/tmp/current');
 			browser.iframeFocusCalls.length = 0;
 
-			const state = await service.openAndFocusWorkspace(
-				browser.windowId,
-				'/tmp/missing'
+			await assert.rejects(
+				service.openAndFocusWorkspace(browser.windowId, '/tmp/missing'),
+				/'\/tmp\/missing'/
 			);
+			const state = await service.getWindowState(browser.windowId);
 
 			assert.deepStrictEqual({
 				active: state.instances.find(instance =>

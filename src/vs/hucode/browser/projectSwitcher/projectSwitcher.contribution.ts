@@ -29,6 +29,7 @@ import {
 	ITreeRenderer,
 } from '../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { getErrorMessage } from '../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
 import { basename } from '../../../base/common/path.js';
@@ -1645,7 +1646,15 @@ export class ProjectSwitcherWidget extends Disposable {
 		}));
 		this._register(this.tree.onContextMenu(event => this.onContextMenu(event)));
 		this._register(this.tree.onDidOpen(event => {
-			void this.onDidOpenItem(event.element);
+			const item = event.element;
+			this.onDidOpenItem(item).catch(error =>
+				this.notificationService.error(localize(
+					'openProjectSwitcherItemFailed',
+					"Could not open '{0}': {1}",
+					item?.label ?? '',
+					getErrorMessage(error)
+				))
+			);
 		}));
 		this.updateEmptyState();
 
@@ -2617,6 +2626,13 @@ export class ProjectSwitcherWidget extends Disposable {
 			return;
 		}
 
+		// A refresh that leaves the active workbench unchanged must not take
+		// the row that keyboard navigation has reached.
+		const keepFocus = () => !options.reveal &&
+			this.treeContainer !== undefined &&
+			dom.isAncestorOfActiveElement(this.treeContainer) &&
+			tree.getFocus().length > 0;
+
 		// Shell state changes can rebuild the tree while a previous selection
 		// update is still in flight, replacing every item instance. Only apply
 		// selection when this update still owns the rendered items, and only
@@ -2625,7 +2641,9 @@ export class ProjectSwitcherWidget extends Disposable {
 		const currentWorktree = this.getCurrentWorktreeItem();
 		if (!currentWorktree) {
 			tree.setSelection([]);
-			tree.setFocus([]);
+			if (!keepFocus()) {
+				tree.setFocus([]);
+			}
 			return;
 		}
 
@@ -2673,6 +2691,9 @@ export class ProjectSwitcherWidget extends Disposable {
 		}
 
 		tree.setSelection([currentWorktree]);
+		if (keepFocus()) {
+			return;
+		}
 		tree.setFocus([currentWorktree]);
 		this.viewItemContext?.set(currentWorktree.contextValue);
 	}

@@ -789,6 +789,14 @@ human-facing guides rather than replacing them.
 - Keep the Omni command-service route scoped to Projects focus. Shell QuickInput
   widgets are renderer-local; forwarding their `quickInput.accept` or clipboard
   commands breaks project rename and other shell prompts.
+- While the Projects tree has focus, `list.*` commands run in the shell. A
+  hosted workbench would apply them to whichever list it focused last, so the
+  tree would ignore arrow keys and Enter.
+- `IHucodeShellControllerService.openWorkspace()` and `openAndFocusWorkspace()`
+  reject when the target could not be opened, including a missing folder. Do not
+  return the current state for a failed open; the caller would report nothing.
+- `NotificationsToasts` shows no toast under `--enable-smoke-test-driver`. To
+  check a toast in a running app, launch without that flag.
 - Hosted Omni paste cannot rely on `targetWindowId` alone:
   `NativeHostMainService.triggerPaste()` resolves that id to the shell
   `BrowserWindow.webContents`. Use the Hucode shell service to trigger native

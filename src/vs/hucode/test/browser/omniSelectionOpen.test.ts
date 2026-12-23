@@ -64,6 +64,7 @@ suite('OmniSelectionOpen', () => {
 		calls: string[],
 		options: {
 			readonly focusNormalResult?: boolean | Error;
+			readonly focusWorkspaceError?: Error;
 			readonly prepareDisposition?:
 			HucodeStandaloneWorkspaceOpenDisposition;
 		} = {}
@@ -91,6 +92,9 @@ suite('OmniSelectionOpen', () => {
 			},
 			async focusWorkspace() {
 				calls.push('focusWorkspace');
+				if (options.focusWorkspaceError) {
+					throw options.focusWorkspaceError;
+				}
 			},
 			async prepareWorkspaceForStandaloneOpen(request: Parameters<
 				IHucodeShellControllerService[
@@ -190,6 +194,18 @@ suite('OmniSelectionOpen', () => {
 			'setLastActive:project:/repo',
 			'focusWorkspace',
 		]);
+	});
+
+	test('keeps a completed open successful when focusing it fails', async () => {
+		const calls: string[] = [];
+
+		await withExpectedUnexpectedError(() => openTargetInOmniWindow(
+			selection,
+			shell(calls, { focusWorkspaceError: new Error('focus failed') }),
+			projectManager(calls)
+		));
+
+		assert.strictEqual(calls.at(-1), 'focusWorkspace');
 	});
 
 	test('accepts a standalone transfer completed by the main process', async () => {

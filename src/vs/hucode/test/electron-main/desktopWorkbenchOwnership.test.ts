@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
 import {
 	admitHucodeRegularWorkbench,
+	assertHucodeDesktopWorkspaceOpened,
 	HucodeDesktopWorkbenchOwnershipCoordinator,
 	HucodeRegularWindowLoadCoordinator,
 	HucodeRegularWindowOwnershipLifetimes,
@@ -2150,6 +2151,36 @@ suite('HucodeDesktopWorkbenchOwnershipCoordinator', () => {
 			});
 			return { resolver, effects, state, route };
 		}
+
+		test('reports a folder that could not be opened as an error', async () => {
+			const open = async (openInRequestingWindow: () => Promise<void>) =>
+				assertHucodeDesktopWorkspaceOpened(
+					await routeHucodeDesktopWorkspaceOpen({
+						coordinator: createCoordinator(),
+						windowId: 1,
+						worktreePath: '/missing',
+						projectId: 'project',
+						canApply: () => true,
+						resolvePath: async path => target(path),
+						addFolderToCatalog: async () =>
+							assert.fail('already cataloged'),
+						openInRequestingWindow,
+						focusRegularOwner: () => assert.fail('no owner'),
+						openHostedOwner: async () => assert.fail('no owner'),
+						focusHostedOwner: () => assert.fail('no owner'),
+					}),
+					'/missing'
+				);
+
+			// The controller creates no instance for a missing folder.
+			await assert.rejects(open(async () => undefined), /'\/missing'/);
+			const cause = new Error('attach failed');
+			assert.throws(() => assertHucodeDesktopWorkspaceOpened(
+				{ kind: 'failed', error: cause },
+				'/missing'
+			), cause);
+			assertHucodeDesktopWorkspaceOpened({ kind: 'superseded' }, '/missing');
+		});
 
 		test('a route invalidated during its initial resolution focuses nothing',
 			async () => {

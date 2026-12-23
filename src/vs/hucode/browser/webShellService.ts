@@ -68,6 +68,7 @@ import { ShutdownReason } from
 import { IBrowserWorkbenchEnvironmentService } from
 	'../../workbench/services/environment/browser/environmentService.js';
 import {
+	createHucodeWorkspaceUnavailableError,
 	HucodeHostedWorkbenchLifecycleState,
 	IHucodeCompleteProjectCatalogEntry,
 	IHucodeHostedWorkspaceOwner,
@@ -727,10 +728,11 @@ export class WebHucodeShellController extends Disposable
 			projectId ?? instance.projectId
 		);
 		if (instance.state === 'dormant') {
-			await this.openWorkspace(
+			await this.doOpenWorkspace(
 				this.windowId,
 				worktreePath,
-				effectiveProjectId
+				effectiveProjectId,
+				false
 			);
 			instance = this.getAvailableInstanceByPath(worktreePath);
 			if (!instance) {
@@ -769,12 +771,14 @@ export class WebHucodeShellController extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		return this.doOpenWorkspace(
+		const state = await this.doOpenWorkspace(
 			windowId,
 			worktreePath,
 			projectId,
 			false
 		);
+		await this.assertWorkspaceFolderExists(windowId, worktreePath);
+		return state;
 	}
 
 	async openAndFocusWorkspace(
@@ -782,12 +786,30 @@ export class WebHucodeShellController extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		return this.doOpenWorkspace(
+		const state = await this.doOpenWorkspace(
 			windowId,
 			worktreePath,
 			projectId,
 			true
 		);
+		await this.assertWorkspaceFolderExists(windowId, worktreePath);
+		return state;
+	}
+
+	/**
+	 * Throws when an open left no workbench because its folder is missing. An
+	 * open that was superseded, or whose workbench was removed since, is not a
+	 * failure.
+	 */
+	private async assertWorkspaceFolderExists(
+		windowId: number,
+		worktreePath: string
+	): Promise<void> {
+		if (windowId === this.windowId &&
+			!this.getAvailableInstanceByPath(worktreePath) &&
+			!await this.folderAccess.exists(worktreePath)) {
+			throw createHucodeWorkspaceUnavailableError(worktreePath);
+		}
 	}
 
 	private async navigateToFolderFromHosted(
@@ -1147,17 +1169,23 @@ export class WebHucodeShellController extends Disposable
 			this.navigationProjectManager.getCatalog) {
 			const ensured = await this.navigationProjectManager.ensureWorkbench(folder);
 			if (ensured.kind === 'projectWorktree') {
-				return this.openWorkspace(
+				return this.doOpenWorkspace(
 					windowId,
 					ensured.worktree.path,
-					ensured.projectId
+					ensured.projectId,
+					false
 				);
 			}
 			this.applyGlobalCatalog(
 				await this.navigationProjectManager.getCatalog()
 			);
 		}
-		return this.openWorkspace(windowId, folder.fsPath);
+		return this.doOpenWorkspace(
+			windowId,
+			folder.fsPath,
+			undefined,
+			false
+		);
 	}
 
 	private assertWorkbenchMigrationComplete(): void {
@@ -1512,7 +1540,7 @@ export class WebHucodeShellController extends Disposable
 			return false;
 		}
 
-		await this.openWorkspace(windowId, worktreePath, projectId);
+		await this.doOpenWorkspace(windowId, worktreePath, projectId, false);
 
 		const instance = this.getAvailableInstanceByPath(worktreePath);
 		if (!instance || instance.instanceId !== this.activeInstanceId) {
