@@ -78,8 +78,7 @@ type WindowControlsOptions =
 export class HucodeHostedWindowControls extends Disposable {
 
 	private isShown = false;
-	// Undoes the dimming that a workbench shown before may have left behind.
-	private latest: WindowControlsOptions = { dimmed: false };
+	private latest: WindowControlsOptions | undefined;
 
 	constructor(
 		hostedShellService: Pick<
@@ -115,8 +114,15 @@ export class HucodeHostedWindowControls extends Disposable {
 		}
 		const wasShown = this.isShown;
 		this.isShown = state.active && state.visible;
-		if (this.isShown && !wasShown) {
-			void this.send(this.latest).catch(onUnexpectedError);
+		if (this.isShown === wasShown) {
+			return;
+		}
+		// The shell dims the controls too, so only undo dimming of our own.
+		const dimmed = this.latest?.dimmed || undefined;
+		if (this.isShown && this.latest) {
+			void this.send({ ...this.latest, dimmed }).catch(onUnexpectedError);
+		} else if (!this.isShown && dimmed) {
+			void this.send({ dimmed: false }).catch(onUnexpectedError);
 		}
 	}
 }

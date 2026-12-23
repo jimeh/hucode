@@ -293,7 +293,7 @@ suite('HucodeHostedOmniHost', () => {
 		));
 
 		await controls.update({ height: 35 });
-		await controls.update({ backgroundColor: 'red', foregroundColor: 'white' });
+		await controls.update({ backgroundColor: 'red', foregroundColor: 'white', dimmed: false });
 		const whileHidden = sent.splice(0);
 		shell.stateEmitter.fire(hostedState(true, true));
 		const onShown = sent.splice(0);
@@ -304,12 +304,15 @@ suite('HucodeHostedOmniHost', () => {
 		shell.stateEmitter.fire(hostedState(false, false));
 		await controls.update({ backgroundColor: 'green' });
 		const onceHiddenAgain = sent.splice(0);
+		shell.stateEmitter.fire(hostedState(true, true));
+		const onShownAgain = sent.splice(0);
 
-		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain }, {
+		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain }, {
 			whileHidden: [],
-			onShown: [{ dimmed: false, height: 35, backgroundColor: 'red', foregroundColor: 'white' }],
+			onShown: [{ height: 35, backgroundColor: 'red', foregroundColor: 'white', dimmed: undefined }],
 			whileShown: [{ backgroundColor: 'blue' }, { dimmed: true }],
-			onceHiddenAgain: [],
+			onceHiddenAgain: [{ dimmed: false }],
+			onShownAgain: [{ height: 35, backgroundColor: 'green', foregroundColor: 'white', dimmed: true }],
 		});
 	});
 
