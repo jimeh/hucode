@@ -48,9 +48,13 @@ export class Server extends IPCServer {
 			});
 			Server.Clients.set(id, reconnectDisposable);
 
-			const onMessage = createScopedOnMessageEvent(id, 'vscode:message') as Event<VSBuffer>;
+			// `IPCServer` starts listening for the disconnect with the first message, so
+			// a client that never sent one must not pick up its successor's messages.
+			let disconnected = false;
+			const onMessage = Event.filter(createScopedOnMessageEvent(id, 'vscode:message') as Event<VSBuffer>, () => !disconnected);
 			const onDidClientDisconnect = Event.any(Event.signal(createScopedOnMessageEvent(id, 'vscode:disconnect')), onDidClientReconnect.event);
 			Event.once(onDidClientDisconnect)(() => {
+				disconnected = true;
 				if (Server.Clients.get(id) === reconnectDisposable) {
 					Server.Clients.delete(id);
 				}

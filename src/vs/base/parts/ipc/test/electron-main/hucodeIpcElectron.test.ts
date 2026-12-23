@@ -25,7 +25,7 @@ class TestRenderer {
 
 	private static nextId = 1;
 
-	private readonly id = TestRenderer.nextId++;
+	readonly id = TestRenderer.nextId++;
 	private readonly documentStore = new DisposableStore();
 	private readonly connectionStore = new DisposableStore();
 	private onMessage: Emitter<VSBuffer> | undefined;
@@ -50,16 +50,21 @@ class TestRenderer {
 		this.documentStore.clear();
 
 		const onMessage = this.onMessage = this.documentStore.add(new Emitter<VSBuffer>());
-		this.ipcMain.emit('vscode:hello', { sender: this.webContents });
-		// The server drops this handle without disposing it when the renderer
-		// disconnects, so release it with the renderer.
-		this.connectionStore.add(serverClients.get(this.id)!);
+		this.sayHello();
 		const client = this.documentStore.add(new IPCClient({
 			onMessage: onMessage.event,
 			send: message => this.ipcMain.emit('vscode:message', { sender: this.webContents }, message.buffer),
 		}, 'window:1'));
 
 		return client.getChannel('test');
+	}
+
+	/** Starts a connection without the first message that completes it. */
+	sayHello(): void {
+		this.ipcMain.emit('vscode:hello', { sender: this.webContents });
+		// The server drops this handle without disposing it when the renderer
+		// disconnects, so release it with the renderer.
+		this.connectionStore.add(serverClients.get(this.id)!);
 	}
 
 	disconnect(): void {
@@ -134,6 +139,18 @@ suite('Hucode Electron IPC Server', () => {
 		});
 	}
 
+	test('ignores a document that ended before its first message', async () => {
+		const renderer = store.add(new TestRenderer(ipcMain));
+		renderer.sayHello();
+
+		await renderer.load({ disconnect: false }).call('call');
+
+		assert.deepStrictEqual(
+			{ connections: server.connections.length, calls },
+			{ connections: 1, calls: ['call'] }
+		);
+	});
+
 	test('reloading one renderer keeps the connection of another', async () => {
 		const reloaded = store.add(new TestRenderer(ipcMain));
 		const other = store.add(new TestRenderer(ipcMain));
@@ -149,7 +166,7 @@ suite('Hucode Electron IPC Server', () => {
 		);
 	});
 
-	test('removes every IPC listener of a renderer that disconnected after a reload', () => {
+	test('forgets a renderer that disconnected after a reload', () => {
 		const countListeners = () => ['vscode:hello', 'vscode:message', 'vscode:disconnect'].map(channel => ipcMain.listenerCount(channel));
 		const before = countListeners();
 		const renderer = store.add(new TestRenderer(ipcMain));
@@ -158,6 +175,6 @@ suite('Hucode Electron IPC Server', () => {
 
 		renderer.disconnect();
 
-		assert.deepStrictEqual({ connections: server.connections, listeners: countListeners() }, { connections: [], listeners: before });
+		assert.deepStrictEqual({ connections: server.connections, tracked: serverClients.has(renderer.id), listeners: countListeners() }, { connections: [], tracked: false, listeners: before });
 	});
 });
