@@ -719,6 +719,13 @@ human-facing guides rather than replacing them.
   in the hosted state as `ownerWindowFocused`. Do not derive it from
   `nativeHostService.getActiveWindowId()`, which falls back to the last active
   window while the application is in the background.
+  Hidden workbenches repaint too, but share one set of native window controls,
+  so `HucodeHostedWindowControls` holds back their `updateWindowControls` calls
+  until they are shown.
+- On the web, a page gets no focus or blur event while a webview nested in a
+  hosted workbench holds the keyboard. The shell therefore also checks
+  `document.hasFocus()` at an interval. Removing the focused iframe leaves the
+  page without focus until something in it is focused again.
 - Shell-state consumers that subscribe before fetching their initial snapshot
   must not apply that snapshot after an `onDidChangeState` event arrives. The
   late snapshot can be older and overwrite live host or Projects state.

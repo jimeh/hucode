@@ -1996,6 +1996,89 @@ suite('WebHucodeShellService', () => {
 		);
 	});
 
+	test('reports page focus while an unload holds back other state',
+		async () => {
+			const { service, surface, browser } = createService();
+			const first = await service.openWorkspace(
+				browser.windowId,
+				'/tmp/hucode-worktree-one',
+				'project'
+			);
+			const closing = connectLifecycleBackedChild(
+				browser,
+				surface,
+				first.activeInstanceId!
+			);
+			const second = await service.openWorkspace(
+				browser.windowId,
+				'/tmp/hucode-worktree-two',
+				'project'
+			);
+			const instanceId = second.activeInstanceId!;
+			const visible = connectChild(browser, surface, instanceId);
+			const commitGate = new DeferredPromise<void>();
+			closing.workbench.commitUnloadGate = commitGate.p;
+			const blurred = Event.toPromise(Event.filter(
+				visible.shell.onDidChangeState,
+				state => state.ownerWindowFocused === false
+			));
+			await visible.shell.getState();
+
+			const closed = service.closeWorkspace(
+				browser.windowId,
+				first.activeInstanceId!
+			);
+			await closing.workbench.commitUnloadStarted.p;
+			// The blur of the focused iframe is the only signal here.
+			browser.setPageFocusedSilently(false);
+			postMessage(browser, surface, instanceId, {
+				type: HucodeOmniWebChildMessageType.Focus,
+				focused: false,
+			});
+			const reported = await raceTimeout(blurred, 2000);
+			await commitGate.complete();
+			await closed;
+
+			assert.strictEqual(reported?.ownerWindowFocused, false);
+		});
+
+	test('closing the focused workbench focuses the one shown next',
+		async () => {
+			const focusAfterClosing = async (shellFocused: boolean) => {
+				const { service, surface, browser } = createService();
+				const first = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/hucode-worktree-one',
+					'project'
+				);
+				connectChild(browser, surface, first.activeInstanceId!);
+				const second = await service.openWorkspace(
+					browser.windowId,
+					'/tmp/hucode-worktree-two',
+					'project'
+				);
+				const closing = connectChild(
+					browser,
+					surface,
+					second.activeInstanceId!
+				);
+				const getIframe = (instanceId: string) => Array.from(
+					surface.querySelectorAll('iframe')
+				).find(iframe =>
+					iframe.dataset.hucodeHostedInstanceId === instanceId);
+				browser.activeIframe = shellFocused
+					? undefined
+					: getIframe(second.activeInstanceId!);
+				await closing.shell.closeSelf();
+				return browser.activeIframe === getIframe(first.activeInstanceId!);
+			};
+
+			assert.deepStrictEqual({
+				fromWorkbench: await focusAfterClosing(false),
+				fromShell: await focusAfterClosing(true),
+			}, { fromWorkbench: true, fromShell: false });
+		});
+
 	test('caches appearance per instance across web connection replacement',
 		async () => {
 			const { service, surface, browser } = createService();
@@ -8465,8 +8548,12 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 	}
 
 	setPageFocused(focused: boolean): void {
-		this.pageFocused = focused;
+		this.setPageFocusedSilently(focused);
 		this.onDidChangePageFocus.fire();
+	}
+
+	setPageFocusedSilently(focused: boolean): void {
+		this.pageFocused = focused;
 	}
 
 	focusIframeContent(iframe: HTMLIFrameElement): void {

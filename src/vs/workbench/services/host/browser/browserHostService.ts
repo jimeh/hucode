@@ -88,7 +88,8 @@ export class BrowserHostService extends Disposable implements IHostService {
 		@ILogService private readonly logService: ILogService,
 		@IDialogService private readonly dialogService: IDialogService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
-		@IUserDataProfilesService private readonly userDataProfilesService: IUserDataProfilesService
+		@IUserDataProfilesService private readonly userDataProfilesService: IUserDataProfilesService,
+		@IHucodeHostedShellService hucodeHostedShellService: IHucodeHostedShellService
 	) {
 		super();
 
@@ -102,8 +103,9 @@ export class BrowserHostService extends Disposable implements IHostService {
 			};
 		}
 
-		this.hucodeHostedWindowActivity = environmentService.isHostedOmniWorkspace
-			? this._register(new HucodeHostedWindowActivity(instantiationService.invokeFunction(accessor => accessor.get(IHucodeHostedShellService))))
+		// The page URL sets the environment flag, but only a frame has a shell to report focus.
+		this.hucodeHostedWindowActivity = environmentService.isHostedOmniWorkspace && mainWindow.parent !== mainWindow
+			? this._register(new HucodeHostedWindowActivity(hucodeHostedShellService))
 			: undefined;
 
 		this.registerListeners();

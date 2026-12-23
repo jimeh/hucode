@@ -25,7 +25,8 @@ import { IWorkbenchEnvironmentService } from '../../environment/common/environme
  */
 export function createHucodeWorkbenchNativeHostService(
 	environmentService: INativeWorkbenchEnvironmentService,
-	mainProcessService: IMainProcessService
+	mainProcessService: IMainProcessService,
+	hostedShellService: IHucodeHostedShellService
 ): INativeHostService {
 	const service = new NativeHostService(
 		environmentService.window.id,
@@ -36,8 +37,22 @@ export function createHucodeWorkbenchNativeHostService(
 		return service;
 	}
 
+	// Lives as long as the renderer, like the service it adjusts.
+	const windowControls = new HucodeHostedWindowControls(
+		hostedShellService,
+		options => service.updateWindowControls(options)
+	);
+	const updateWindowControls = (options: WindowControlsOptions) =>
+		options.targetWindowId === undefined ||
+			options.targetWindowId === environmentService.window.id
+			? windowControls.update(options)
+			: service.updateWindowControls(options);
+
 	return new Proxy(service, {
 		get(target, property, receiver) {
+			if (property === 'updateWindowControls') {
+				return updateWindowControls;
+			}
 			if (
 				property === 'setRepresentedFilename' ||
 				property === 'setDocumentEdited'
@@ -48,6 +63,62 @@ export function createHucodeWorkbenchNativeHostService(
 			return Reflect.get(target, property, receiver);
 		}
 	}) as INativeHostService;
+}
+
+type WindowControlsOptions =
+	Parameters<INativeHostService['updateWindowControls']>[0];
+
+/**
+ * Sends a hosted workbench's window control updates only while it is shown.
+ *
+ * All workbenches of an Omni window share its native window controls, and
+ * hidden ones repaint their chrome too. Their updates wait here and apply
+ * when they are shown next.
+ */
+export class HucodeHostedWindowControls extends Disposable {
+
+	private isShown = false;
+	// Undoes the dimming that a workbench shown before may have left behind.
+	private latest: WindowControlsOptions = { dimmed: false };
+
+	constructor(
+		hostedShellService: Pick<
+			IHucodeHostedShellService,
+			'getState' | 'onDidChangeState'
+		>,
+		private readonly send: (options: WindowControlsOptions) => Promise<void>
+	) {
+		super();
+
+		let didReceiveStateChange = false;
+		this._register(hostedShellService.onDidChangeState(state => {
+			didReceiveStateChange = true;
+			this.updateState(state);
+		}));
+		void hostedShellService.getState().then(state => {
+			if (!didReceiveStateChange && !this._store.isDisposed) {
+				this.updateState(state);
+			}
+		}, onUnexpectedError);
+	}
+
+	async update(options: WindowControlsOptions): Promise<void> {
+		this.latest = { ...this.latest, ...options };
+		if (this.isShown) {
+			await this.send(options);
+		}
+	}
+
+	private updateState(state: IHucodeHostedShellState): void {
+		if (!state.available) {
+			return; // a lost connection does not hide the workbench
+		}
+		const wasShown = this.isShown;
+		this.isShown = state.active && state.visible;
+		if (this.isShown && !wasShown) {
+			void this.send(this.latest).catch(onUnexpectedError);
+		}
+	}
 }
 
 /**
