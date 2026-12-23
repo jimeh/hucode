@@ -29,6 +29,8 @@ interface IBeforeUnloadRequest {
 	readonly askedAt?: number;
 }
 
+const START_ANSWER_LIFETIME = 2000;
+
 class TestIpcMain extends EventEmitter implements IHostedWorkspaceIpcMain {
 	reply(channel: string, ...args: unknown[]): void {
 		this.emit(channel, undefined, ...args);
@@ -79,6 +81,82 @@ class TestRenderer extends EventEmitter {
 	}
 }
 
+/**
+ * A renderer that follows the protocol of a hosted workbench. While it hangs,
+ * messages wait, and it handles them in order once it recovers.
+ */
+class HostedRenderer extends EventEmitter {
+	readonly sent: string[] = [];
+	/** How often shutdown participants, and so prompts, could start. */
+	starts = 0;
+	private readonly queue: { channel: string; request: unknown }[] = [];
+	private hanging = false;
+	private pending: IBeforeUnloadRequest | undefined;
+
+	constructor(
+		private readonly ipc: TestIpcMain,
+		private readonly now: () => number
+	) {
+		super();
+	}
+
+	send(channel: string, request: unknown): void {
+		this.sent.push(channel);
+		if (this.hanging) {
+			this.queue.push({ channel, request });
+		} else {
+			this.handle(channel, request);
+		}
+	}
+
+	hang(): void {
+		this.hanging = true;
+	}
+
+	recover(): void {
+		this.hanging = false;
+		for (const { channel, request } of this.queue.splice(0)) {
+			this.handle(channel, request);
+		}
+	}
+
+	answer(agree: boolean): void {
+		assert.ok(this.pending);
+		this.ipc.reply(agree
+			? this.pending.okChannel
+			: this.pending.cancelChannel);
+	}
+
+	count(channel: string): number {
+		return this.sent.filter(sent => sent === channel).length;
+	}
+
+	isDestroyed(): boolean {
+		return false;
+	}
+
+	private handle(channel: string, payload: unknown): void {
+		if (channel === HOSTED_WORKBENCH_PING_CHANNEL) {
+			this.ipc.reply(
+				(payload as { replyChannel: string }).replyChannel,
+				{ dialogOpen: this.starts > 0 }
+			);
+		} else if (channel === 'vscode:onBeforeUnload') {
+			const request = payload as IBeforeUnloadRequest;
+			if (this.pending?.preparationId === request.preparationId) {
+				return;
+			}
+			if (request.askedAt === undefined ||
+				this.now() - request.askedAt > START_ANSWER_LIFETIME) {
+				this.ipc.reply(request.startChannel, this.now());
+				return;
+			}
+			this.pending = request;
+			this.starts++;
+		}
+	}
+}
+
 suite('HostedWorkbenchUnloadHandshake', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -119,13 +197,32 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 
 	teardown(() => clock.restore());
 
-	/** Starts a request and records when it settles. */
-	function start(onDialog: (open: boolean) => void = () => { }) {
-		const run: { result?: IHostedBeforeUnloadResult } = {};
+	/** Starts a request and records when it settles and what it asks. */
+	function start(
+		webContents: EventEmitter = contents,
+		onDidReportDialog: (open: boolean) => void = () => { }
+	) {
+		const run: {
+			result?: IHostedBeforeUnloadResult;
+			readonly warnings: {
+				readonly answered: boolean;
+				readonly decision: DeferredPromise<boolean>;
+			}[];
+		} = { warnings: [] };
 		const settled = handshake.beforeUnload(
-			renderer,
+			{
+				...renderer,
+				webContents: webContents as unknown as Electron.WebContents,
+			},
 			UnloadReason.CLOSE,
-			onDialog
+			{
+				onDidReportDialog,
+				onUnresponsive: answered => {
+					const decision = new DeferredPromise<boolean>();
+					run.warnings.push({ answered, decision });
+					return decision.p;
+				},
+			}
 		).then(result => { run.result = result; });
 		return { run, settled };
 	}
@@ -142,7 +239,7 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 
 	test('a renderer that answers pings may take as long as it needs', async () => {
 		const dialogs: boolean[] = [];
-		const { run, settled } = start(open => dialogs.push(open));
+		const { run, settled } = start(contents, open => dialogs.push(open));
 		contents.dialogOpen = true;
 		await clock.tickAsync(60_000);
 		const whilePrompting = run.result;
@@ -164,25 +261,38 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 		});
 	});
 
-	test('a silent renderer is unresponsive after five unanswered pings', async () => {
+	test('five unanswered pings in a row ask what to do', async () => {
 		contents.answersPings = false;
 		const { run, settled } = start();
 		await clock.tickAsync(4999);
-		const beforeBudget = run.result;
+		const beforeBudget = run.warnings.length;
+		await clock.tickAsync(1);
+		const { answered, decision } = run.warnings[0];
+		await clock.tickAsync(60_000);
+		const pingsWhileDeciding = contents.pings;
+		await decision.complete(true);
+		await clock.tickAsync(999);
+		const whileChecking = run.result;
 		await clock.tickAsync(1);
 		await settled;
 
 		assert.deepStrictEqual({
 			beforeBudget,
+			answered,
+			pingsWhileDeciding,
+			whileChecking,
 			outcome: run.result?.outcome,
-			answered: run.result?.answered,
+			warnings: run.warnings.length,
 			pings: contents.pings,
 			leftovers: leftovers(),
 		}, {
-			beforeBudget: undefined,
-			outcome: 'unresponsive',
+			beforeBudget: 0,
 			answered: false,
-			pings: 5,
+			pingsWhileDeciding: 5,
+			whileChecking: undefined,
+			outcome: 'unresponsive',
+			warnings: 1,
+			pings: 6,
 			leftovers: nothing,
 		});
 	});
@@ -195,62 +305,238 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 		await clock.tickAsync(1000);
 		contents.answersPings = false;
 		await clock.tickAsync(4000);
-		const afterAnswer = run.result;
+		const afterAnswer = run.warnings.length;
 		await clock.tickAsync(1000);
+		await run.warnings[0].decision.complete(false);
 		await settled;
 
 		assert.deepStrictEqual([
 			afterAnswer,
-			run.result?.outcome,
-			run.result?.answered,
-		], [undefined, 'unresponsive', true]);
+			run.warnings.length,
+			run.warnings[0].answered,
+		], [0, 1, true]);
 	});
 
-	test('a renderer may start only while its request is pending', async () => {
+	test('a renderer may start only while its request waits for it', async () => {
 		contents.answersPings = false;
 		const { run, settled } = start();
 		const [request] = contents.preparations;
+		const ask = (askedAt: number) =>
+			ipc.reply(request.startChannel, askedAt);
 		await clock.tickAsync(4500);
-		ipc.reply(request.startChannel, 4711);
+		ask(1);
 		await clock.tickAsync(3999);
-		const withinBudget = run.result;
+		const withinBudget = run.warnings.length;
 		await clock.tickAsync(501);
+		// Nobody answers while the warning is open.
+		ask(2);
+		const underWarning = contents.preparations.length;
+		await run.warnings[0].decision.complete(true);
+		await clock.tickAsync(0);
+		// Asking now shows that the renderer recovered.
+		ask(3);
+		ask(4);
+		ipc.reply(request.cancelChannel);
 		await settled;
-		// A renderer that wakes up now must not get an answer.
-		ipc.reply(request.startChannel, 4712);
+		ask(5);
 
 		assert.deepStrictEqual({
 			withinBudget,
+			underWarning,
 			result: run.result,
 			requests: contents.preparations,
 			leftovers: leftovers(),
 		}, {
-			withinBudget: undefined,
+			withinBudget: 0,
+			underWarning: 2,
 			result: {
 				preparationId: request.preparationId,
-				outcome: 'unresponsive',
-				answered: true,
+				outcome: 'vetoed',
 			},
-			requests: [request, { ...request, askedAt: 4711 }],
+			requests: [
+				request,
+				{ ...request, askedAt: 1 },
+				request,
+				{ ...request, askedAt: 4 },
+			],
 			leftovers: nothing,
 		});
 	});
 
-	test('one more ping tells whether a renderer recovered', async () => {
-		contents.answersPings = false;
-		const silent = handshake.isResponsive(renderer);
-		await clock.tickAsync(1000);
-		const gone = handshake.isResponsive(renderer);
-		contents.emit('render-process-gone');
-		contents.answersPings = true;
-		const recovered = handshake.isResponsive(renderer);
-		contents.failSends = true;
-		const unreachable = handshake.isResponsive(renderer);
+	/** What the renderer was doing when it went silent, or did meanwhile. */
+	const states = ['not started', 'prompt open', 'agreed', 'refused'] as const;
+	const fates = ['recovered', 'silent', 'gone'] as const;
+	const cancelled = { outcome: 'vetoed', rollbacks: 1, requests: 2 };
+	const expectations = {
+		'not started': {
+			cancel: {
+				// Recovering under the warning asks once more, in vain.
+				recovered: { ...cancelled, starts: 0, requests: 1 },
+				silent: { ...cancelled, starts: 0, requests: 1 },
+				gone: { outcome: 'vetoed', rollbacks: 0, starts: 0, requests: 1 },
+			},
+			goOn: {
+				recovered: { outcome: 'ready', rollbacks: 0, starts: 1, requests: 3 },
+				silent: { outcome: 'unresponsive', rollbacks: 0, starts: 0, requests: 1 },
+				gone: { outcome: 'gone', rollbacks: 0, starts: 0, requests: 1 },
+			},
+		},
+		'prompt open': {
+			cancel: {
+				recovered: { ...cancelled, starts: 1 },
+				silent: { ...cancelled, starts: 1 },
+				gone: { ...cancelled, rollbacks: 0, starts: 1 },
+			},
+			goOn: {
+				recovered: { outcome: 'ready', rollbacks: 0, starts: 1, requests: 3 },
+				silent: { outcome: 'unresponsive', rollbacks: 0, starts: 1, requests: 2 },
+				gone: { outcome: 'gone', rollbacks: 0, starts: 1, requests: 2 },
+			},
+		},
+		'agreed': {
+			cancel: {
+				recovered: { ...cancelled, starts: 1 },
+				silent: { ...cancelled, starts: 1 },
+				gone: { ...cancelled, rollbacks: 0, starts: 1 },
+			},
+			goOn: {
+				recovered: { outcome: 'ready', rollbacks: 0, starts: 1, requests: 2 },
+				silent: { outcome: 'ready', rollbacks: 0, starts: 1, requests: 2 },
+				gone: { outcome: 'gone', rollbacks: 0, starts: 1, requests: 2 },
+			},
+		},
+		'refused': {
+			cancel: {
+				recovered: { ...cancelled, starts: 1 },
+				silent: { ...cancelled, starts: 1 },
+				gone: { ...cancelled, rollbacks: 0, starts: 1 },
+			},
+			goOn: {
+				recovered: { outcome: 'vetoed', rollbacks: 0, starts: 1, requests: 2 },
+				silent: { outcome: 'vetoed', rollbacks: 0, starts: 1, requests: 2 },
+				gone: { outcome: 'gone', rollbacks: 0, starts: 1, requests: 2 },
+			},
+		},
+	};
+	for (const state of states) {
+		for (const decision of ['cancel', 'goOn'] as const) {
+			for (const fate of fates) {
+				test(`warning: ${state}, ${decision}, ${fate}`, async () => {
+					const hosted = new HostedRenderer(ipc, () => clock.now);
+					if (state === 'not started') {
+						hosted.hang();
+					}
+					const { run, settled } = start(hosted);
+					hosted.hang();
+					await clock.tickAsync(5000);
+					const startsBefore = hosted.starts;
+
+					if (state === 'agreed' || state === 'refused') {
+						hosted.recover();
+						hosted.answer(state === 'agreed');
+						hosted.hang();
+					}
+					if (fate === 'recovered') {
+						hosted.recover();
+					} else if (fate === 'gone') {
+						hosted.emit('render-process-gone');
+					}
+					const underWarning = {
+						result: run.result,
+						starts: hosted.starts - startsBefore,
+					};
+					await run.warnings[0].decision.complete(decision === 'goOn');
+					await clock.tickAsync(1000);
+					if (!run.result) {
+						hosted.answer(true);
+					}
+					await settled;
+					// Whatever is still queued must not start anything.
+					const { starts } = hosted;
+					hosted.recover();
+
+					assert.deepStrictEqual({
+						underWarning,
+						outcome: run.result?.outcome,
+						rollbacks: hosted.count(
+							'vscode:onShutdownPreparationAbandoned'
+						),
+						starts,
+						startsLater: hosted.starts - starts,
+						requests: hosted.count('vscode:onBeforeUnload'),
+						warnings: run.warnings.length,
+						leftovers: {
+							...leftovers(),
+							contents: hosted.eventNames().length,
+						},
+					}, {
+						underWarning: { result: undefined, starts: 0 },
+						...expectations[state][decision][fate],
+						startsLater: 0,
+						warnings: 1,
+						leftovers: nothing,
+					});
+				});
+			}
+		}
+	}
+
+	test('the warning returns when a recovered renderer hangs again', async () => {
+		const hosted = new HostedRenderer(ipc, () => clock.now);
+		const { run, settled } = start(hosted);
+		for (let round = 0; round < 2; round++) {
+			hosted.hang();
+			await clock.tickAsync(5000);
+			hosted.recover();
+			await run.warnings[round].decision.complete(true);
+			await clock.tickAsync(0);
+		}
+		hosted.hang();
+		await clock.tickAsync(4999);
+		const beforeBudget = run.warnings.length;
+		await clock.tickAsync(1);
+		await run.warnings[2].decision.complete(false);
+		await settled;
 
 		assert.deepStrictEqual({
-			answers: await Promise.all([silent, gone, recovered, unreachable]),
-			leftovers: leftovers(),
-		}, { answers: [false, false, true, false], leftovers: nothing });
+			beforeBudget,
+			warnings: run.warnings.length,
+			outcome: run.result?.outcome,
+			starts: hosted.starts,
+			rollbacks: hosted.count('vscode:onShutdownPreparationAbandoned'),
+		}, {
+			beforeBudget: 2,
+			warnings: 3,
+			outcome: 'vetoed',
+			starts: 1,
+			rollbacks: 1,
+		});
+	});
+
+	test('losing the process during the last check settles at once', async () => {
+		contents.answersPings = false;
+		const { run, settled } = start();
+		await clock.tickAsync(5000);
+		await run.warnings[0].decision.complete(true);
+		await clock.tickAsync(0);
+		contents.emit('render-process-gone');
+		await settled;
+		assert.deepStrictEqual(
+			[run.result?.outcome, leftovers()],
+			['gone', nothing]
+		);
+	});
+
+	test('a warning that cannot be shown keeps the workbench', async () => {
+		contents.answersPings = false;
+		const { run, settled } = start();
+		await clock.tickAsync(5000);
+		await run.warnings[0].decision.error(new Error('failed'));
+		await settled;
+		assert.deepStrictEqual(
+			[run.result?.outcome, leftovers()],
+			['vetoed', nothing]
+		);
 	});
 
 	test('losing the process settles at once', async () => {
@@ -266,9 +552,10 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 		}
 	});
 
-	test('a renderer that cannot be asked is unresponsive at once', async () => {
+	test('a renderer that cannot be reached is asked about at once', async () => {
 		contents.failSends = true;
 		const { run, settled } = start();
+		await run.warnings[0].decision.complete(true);
 		await settled;
 		assert.deepStrictEqual(
 			[run.result?.outcome, leftovers()],
@@ -276,30 +563,37 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 		);
 	});
 
-	test('becoming ready repeats an unanswered request once', async () => {
+	test('a workbench that connects or becomes ready is asked again', async () => {
 		contents.answersPings = false;
 		const { run, settled } = start();
 		await clock.tickAsync(4500);
-		handshake.notifyReady('other');
-		handshake.notifyReady('instance');
+		handshake.notifyAlive('other');
+		handshake.notifyAlive('instance');
 		await clock.tickAsync(4000);
-		const afterReady = run.result;
-		ipc.reply(contents.preparations[1].cancelChannel);
+		const afterBudget = run.warnings.length;
+		await clock.tickAsync(1000);
+		handshake.notifyAlive('instance');
+		const underWarning = contents.preparations.length;
+		await run.warnings[0].decision.complete(true);
+		await clock.tickAsync(0);
+		handshake.notifyAlive('instance');
+		ipc.reply(contents.preparations[2].cancelChannel);
 		await settled;
-		handshake.notifyReady('instance');
+		handshake.notifyAlive('instance');
 
 		assert.deepStrictEqual({
-			afterReady,
+			afterBudget,
+			answered: run.warnings[0].answered,
+			underWarning,
 			outcome: run.result?.outcome,
-			requests: contents.preparations.length,
-			samePreparation: contents.preparations[0].preparationId ===
-				contents.preparations[1].preparationId,
+			requests: contents.preparations,
 			leftovers: leftovers(),
 		}, {
-			afterReady: undefined,
+			afterBudget: 0,
+			answered: true,
+			underWarning: 2,
 			outcome: 'vetoed',
-			requests: 2,
-			samePreparation: true,
+			requests: Array(3).fill(contents.preparations[0]),
 			leftovers: nothing,
 		});
 	});

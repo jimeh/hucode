@@ -119,7 +119,9 @@ Backed-up edits return the next time the folder opens, in Omni or in a regular
 window. After a crash, Hucode restores the last backup, which it writes about a
 second after each edit. If a workbench stops responding, Hucode asks whether to
 close or reload it anyway, which loses edits that were not backed up yet. If the
-workbench has recovered by the time you answer, it backs up or asks as usual.
+workbench has recovered by the time you answer, it backs up or asks as usual,
+and a save prompt that was already open is the one that counts. **Cancel** keeps
+the workbench open even if you have answered that prompt.
 
 ## Profiles and Appearance
 

@@ -42,10 +42,11 @@ export interface IHostedUnloadRenderer {
 
 /**
  * - `ready`: the workbench agreed and waits for will-unload.
- * - `vetoed`: the workbench refused and rolled itself back.
+ * - `vetoed`: the workbench refused and rolled itself back, or the user kept an
+ *   unresponsive one and the request was withdrawn.
  * - `gone`: the renderer process no longer exists.
- * - `unresponsive`: the renderer could not be asked, or gave no sign of life
- *   for the whole budget.
+ * - `unresponsive`: the user goes on without the workbench, and it still gives
+ *   no sign of life. Its process has to be ended.
  */
 export type HostedBeforeUnloadOutcome =
 	'ready' | 'vetoed' | 'gone' | 'unresponsive';
@@ -54,8 +55,18 @@ export type HostedBeforeUnloadOutcome =
 export interface IHostedBeforeUnloadResult {
 	readonly preparationId: string;
 	readonly outcome: HostedBeforeUnloadOutcome;
-	/** Whether the renderer gave any sign of life. */
-	readonly answered: boolean;
+}
+
+/** What a before-unload request reports, and asks, while it is pending. */
+export interface IHostedBeforeUnloadDelegate {
+	/** The renderer answered a ping or a dialog opened or closed in it. */
+	onDidReportDialog(dialogOpen: boolean): void;
+	/**
+	 * Decides whether to go on without a renderer that stopped responding.
+	 * `answered` tells whether it gave any sign of life before. Called again
+	 * when a renderer that recovered goes silent once more.
+	 */
+	onUnresponsive(answered: boolean): Promise<boolean>;
 }
 
 /** Collaborators and limits of {@link HostedWorkbenchUnloadHandshake}. */
@@ -94,12 +105,17 @@ export class HostedWorkbenchUnloadHandshake {
 	 *
 	 * A renderer that was stuck can receive a request that has been given up on.
 	 * It therefore asks on `startChannel` before it starts, and only an answer
-	 * from here lets it start. Nobody answers once the request has settled.
+	 * from here lets it start. Nobody answers while `onUnresponsive` decides, or
+	 * once the request has settled.
+	 *
+	 * The request stays pending during that decision. A refusal withdraws it,
+	 * whatever the renderer answered meanwhile. Otherwise that answer counts,
+	 * and a renderer that recovered without one continues the same request.
 	 */
 	async beforeUnload(
 		renderer: IHostedUnloadRenderer,
 		reason: UnloadReason,
-		onDidReportDialog: (dialogOpen: boolean) => void
+		delegate: IHostedBeforeUnloadDelegate
 	): Promise<IHostedBeforeUnloadResult> {
 		const token = this.createToken(renderer);
 		const okChannel = `vscode:ok${token}`;
@@ -108,108 +124,140 @@ export class HostedWorkbenchUnloadHandshake {
 		const pingReplyChannel = `vscode:reply${token}`;
 		const outcome = new DeferredPromise<HostedBeforeUnloadOutcome>();
 		const disposables = new DisposableStore();
+		const pingTimer = disposables.add(new IntervalTimer());
+		/**
+		 * - `waiting`: the renderer may start, and pings watch over it.
+		 * - `deciding`: `onUnresponsive` is pending.
+		 * - `checking`: one more ping tells whether the renderer recovered.
+		 */
+		let phase: 'waiting' | 'deciding' | 'checking' = 'waiting';
+		let answer: 'ready' | 'vetoed' | 'gone' | undefined;
 		let missedPings = 0;
 		let answered = false;
+
+		const settle = (newAnswer: 'ready' | 'vetoed' | 'gone') => {
+			answer = newAnswer;
+			if (phase !== 'deciding') {
+				void outcome.complete(newAnswer);
+			}
+		};
+		const sendRequest = (askedAt?: number) => this.send(renderer, 'vscode:onBeforeUnload', {
+			okChannel,
+			cancelChannel,
+			preparationId: token,
+			startChannel,
+			askedAt,
+			reason,
+			willRestart: reason === UnloadReason.QUIT &&
+				this.options.willRestart(),
+		});
+		const startPinging = (): boolean => {
+			pingTimer.cancelAndSet(() => {
+				if (++missedPings <
+					HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS) {
+					this.sendPing(renderer, pingReplyChannel);
+				} else {
+					void handleSilence();
+				}
+			}, this.pingIntervalMs);
+			return this.sendPing(renderer, pingReplyChannel);
+		};
+		const handleSignOfLife = () => {
+			missedPings = 0;
+			answered = true;
+			if (phase === 'checking') {
+				// A renderer that already started ignores the repeat, and one
+				// that was refused asks again.
+				phase = 'waiting';
+				sendRequest();
+			}
+		};
+		const handleSilence = async () => {
+			if (phase === 'checking') {
+				void outcome.complete('unresponsive');
+				return;
+			}
+			phase = 'deciding';
+			pingTimer.cancel();
+			this.options.logService.warn(
+				'[HucodeShellMainService] Hosted workspace stopped ' +
+				`responding before unload for ${renderer.worktreePath}.`
+			);
+			let goOn = false;
+			try {
+				goOn = await delegate.onUnresponsive(answered);
+			} catch (error) {
+				this.options.logService.error(
+					'[HucodeShellMainService] Failed to ask about the ' +
+					`unresponsive workspace ${renderer.worktreePath}: ${error}`
+				);
+			}
+			if (!goOn) {
+				if (answer !== 'gone') {
+					this.sendAbandoned(renderer, token);
+				}
+				void outcome.complete('vetoed');
+			} else if (answer) {
+				void outcome.complete(answer);
+			} else {
+				phase = 'checking';
+				missedPings =
+					HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS - 1;
+				if (!startPinging()) {
+					void outcome.complete('unresponsive');
+				}
+			}
+		};
+
 		try {
-			this.onReply(disposables, okChannel, () =>
-				void outcome.complete('ready'));
-			this.onReply(disposables, cancelChannel, () =>
-				void outcome.complete('vetoed'));
+			this.onReply(disposables, okChannel, () => settle('ready'));
+			this.onReply(disposables, cancelChannel, () => settle('vetoed'));
 			this.onProcessGone(disposables, renderer.webContents, () =>
-				void outcome.complete('gone'));
+				settle('gone'));
 			this.onReply(disposables, pingReplyChannel, reply => {
-				missedPings = 0;
-				answered = true;
-				onDidReportDialog(
+				handleSignOfLife();
+				delegate.onDidReportDialog(
 					!!(reply as IHostedWorkbenchPingReply | undefined)?.dialogOpen
 				);
-			});
-
-			const sendRequest = (askedAt?: number) => this.send(renderer, 'vscode:onBeforeUnload', {
-				okChannel,
-				cancelChannel,
-				preparationId: token,
-				startChannel,
-				askedAt,
-				reason,
-				willRestart: reason === UnloadReason.QUIT &&
-					this.options.willRestart(),
 			});
 			// Asking is a sign of life. The full silence budget that starts here
 			// outlasts the time for which the renderer trusts this answer.
 			this.onReply(disposables, startChannel, askedAt => {
-				missedPings = 0;
-				answered = true;
-				sendRequest(askedAt as number);
-			});
-			const sendPing = () => this.send(
-				renderer,
-				HOSTED_WORKBENCH_PING_CHANNEL,
-				{ replyChannel: pingReplyChannel } satisfies IHostedWorkbenchPing
-			);
-			const timer = disposables.add(new IntervalTimer());
-			timer.cancelAndSet(() => {
-				if (++missedPings >=
-					HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS) {
-					this.options.logService.warn(
-						'[HucodeShellMainService] Hosted workspace stopped ' +
-						`responding before unload for ${renderer.worktreePath}.`
-					);
-					void outcome.complete('unresponsive');
-					return;
+				const mayStart = phase === 'waiting';
+				handleSignOfLife();
+				if (mayStart) {
+					sendRequest(askedAt as number);
 				}
-				sendPing();
-			}, this.pingIntervalMs);
+			});
 			// A workbench that was still loading can have missed the request.
 			this.pendingResends.set(renderer.instanceId, () => {
-				missedPings = 0;
-				sendRequest();
+				const repeat = phase === 'waiting';
+				handleSignOfLife();
+				if (repeat) {
+					sendRequest();
+				}
 			});
 			disposables.add(toDisposable(() =>
 				this.pendingResends.delete(renderer.instanceId)));
 
 			if (sendRequest()) {
-				sendPing();
+				startPinging();
 			} else {
-				void outcome.complete('unresponsive');
+				void handleSilence();
 			}
-			const settledOutcome = await outcome.p;
-			return { preparationId: token, outcome: settledOutcome, answered };
+			return { preparationId: token, outcome: await outcome.p };
 		} finally {
 			disposables.dispose();
 		}
 	}
 
 	/**
-	 * Repeats an unanswered before-unload request to a workbench that has just
-	 * become ready. The renderer ignores a repeat of a request it did receive.
+	 * Tells a pending request that its workbench has just connected or become
+	 * ready, and repeats the request in case the workbench missed it. The
+	 * renderer ignores a repeat of a request that it already started.
 	 */
-	notifyReady(instanceId: string): void {
+	notifyAlive(instanceId: string): void {
 		this.pendingResends.get(instanceId)?.();
-	}
-
-	/** Pings a renderer that was unresponsive once more. */
-	async isResponsive(renderer: IHostedUnloadRenderer): Promise<boolean> {
-		const replyChannel = `vscode:reply${this.createToken(renderer)}`;
-		const responsive = new DeferredPromise<boolean>();
-		const disposables = new DisposableStore();
-		try {
-			this.onReply(disposables, replyChannel, () =>
-				void responsive.complete(true));
-			this.onProcessGone(disposables, renderer.webContents, () =>
-				void responsive.complete(false));
-			disposables.add(disposableTimeout(
-				() => void responsive.complete(false),
-				this.pingIntervalMs
-			));
-			return this.send(
-				renderer,
-				HOSTED_WORKBENCH_PING_CHANNEL,
-				{ replyChannel } satisfies IHostedWorkbenchPing
-			) && await responsive.p;
-		} finally {
-			disposables.dispose();
-		}
 	}
 
 	/**
@@ -261,7 +309,7 @@ export class HostedWorkbenchUnloadHandshake {
 	}
 
 	/** Rolls back a preparation of a renderer that may never answer. */
-	sendAbandoned(
+	private sendAbandoned(
 		renderer: IHostedUnloadRenderer,
 		preparationId: string,
 		replyChannel?: string
@@ -343,6 +391,17 @@ export class HostedWorkbenchUnloadHandshake {
 	private get pingIntervalMs(): number {
 		return this.options.silenceTimeoutMs /
 			HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS;
+	}
+
+	private sendPing(
+		renderer: IHostedUnloadRenderer,
+		replyChannel: string
+	): boolean {
+		return this.send(
+			renderer,
+			HOSTED_WORKBENCH_PING_CHANNEL,
+			{ replyChannel } satisfies IHostedWorkbenchPing
+		);
 	}
 
 	private createToken(renderer: IHostedUnloadRenderer): string {

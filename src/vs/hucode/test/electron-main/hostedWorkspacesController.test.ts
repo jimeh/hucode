@@ -8235,10 +8235,9 @@ suite('ResidentHostedWorkspacesController', () => {
 							worktreePath: alpha,
 							reason: UnloadReason.RELOAD,
 						}],
-						channels: [
-							'onBeforeUnload',
-							'onShutdownPreparationAbandoned',
-						],
+						channels: reloadAnyway
+							? ['onBeforeUnload']
+							: ['onBeforeUnload', 'onShutdownPreparationAbandoned'],
 						crashes: reloadAnyway ? 1 : 0,
 						reloads: reloadAnyway ? 1 : 0,
 						states: [reloadAnyway ? 'loading' : 'active'],
@@ -8247,33 +8246,137 @@ suite('ResidentHostedWorkspacesController', () => {
 			}
 		);
 
-		test('a loading workbench is only asked about after a sign of life',
+		test('only a loading workbench whose code never connected ends unasked',
 			async () => {
-				for (const answersOnce of [false, true]) {
-					const harness = createController({ beforeUnloadTimeoutMs: 5 });
-					await harness.controller.openAdmittedWorkspace(
-						createWorktree(`loading-${answersOnce}`),
+				interface ILoadingWorkbench {
+					readonly controller: ResidentHostedWorkspacesController;
+					readonly webContents: TestWebContents;
+				}
+				const navigate = ({ webContents }: ILoadingWorkbench) =>
+					webContents.startNavigation(false, true);
+				const connect = ({ controller, webContents }: ILoadingWorkbench) =>
+					assert.ok(controller.acquireHostedShellBinding(webContents.id));
+				const reload = async (workbench: ILoadingWorkbench) => {
+					workbench.controller.notifyHostedWorkspaceReady('instance-1');
+					await workbench.controller.reloadWorkspace();
+					navigate(workbench);
+				};
+				const cases: Record<string, {
+					readonly before?: (workbench: ILoadingWorkbench) => unknown;
+					readonly whileAsking?: (workbench: ILoadingWorkbench) => void;
+					readonly asked: boolean;
+				}> = {
+					'no sign of life': { before: navigate, asked: false },
+					'connected': {
+						before: workbench => {
+							navigate(workbench);
+							connect(workbench);
+						},
+						asked: true,
+					},
+					'connection lost': {
+						before: workbench => {
+							navigate(workbench);
+							connect(workbench);
+							const { controller, webContents } = workbench;
+							controller.releaseHostedShellBinding(
+								controller.acquireHostedShellBinding(webContents.id)!
+							);
+						},
+						asked: true,
+					},
+					'connected before a reload': {
+						before: async workbench => {
+							navigate(workbench);
+							connect(workbench);
+							await reload(workbench);
+						},
+						asked: false,
+					},
+					'connected after a reload': {
+						before: async workbench => {
+							navigate(workbench);
+							await reload(workbench);
+							connect(workbench);
+						},
+						asked: true,
+					},
+					'connects while asked': { whileAsking: connect, asked: true },
+					'answers one ping': {
+						whileAsking: ({ webContents }) => webContents.replyToPing(),
+						asked: true,
+					},
+				};
+				const actual: Record<string, unknown> = {};
+				const expected: Record<string, unknown> = {};
+				for (const [name, { before, whileAsking, asked }] of
+					Object.entries(cases)) {
+					const { controller, unresponsiveRequests, viewFactory } =
+						createController({ beforeUnloadTimeoutMs: 5 });
+					await controller.openAdmittedWorkspace(
+						createWorktree(name.replaceAll(' ', '-')),
 						'project'
 					);
-					const { rawWebContents } = harness.viewFactory.views[0];
-					rawWebContents.sendHook = channel => {
-						rawWebContents.autoPingReply = false;
-						return channel === 'vscode:onBeforeUnload';
-					};
-					rawWebContents.autoPingReply = false;
-					const closing = harness.controller.closeWorkspace();
-					if (answersOnce) {
-						while (rawWebContents.pings.length === 0) {
+					const webContents = viewFactory.views[0].rawWebContents;
+					await before?.({ controller, webContents });
+					const { state } = controller.getState().instances[0];
+					webContents.autoPingReply = false;
+					webContents.sendHook = channel =>
+						channel === 'vscode:onBeforeUnload';
+					const closing = controller.closeWorkspace();
+					if (whileAsking) {
+						while (webContents.pings.length === 0) {
 							await Promise.resolve();
 						}
-						rawWebContents.replyToPing();
+						whileAsking({ controller, webContents });
 					}
 
-					assert.deepStrictEqual({
+					actual[name] = {
+						state,
 						closed: await closing,
-						asked: harness.unresponsiveRequests.length,
-					}, { closed: !answersOnce, asked: answersOnce ? 1 : 0 });
+						asked: unresponsiveRequests.length,
+						crashes: webContents.forcefullyCrashRendererCalls.length,
+					};
+					expected[name] = {
+						state: 'loading',
+						closed: !asked,
+						asked: asked ? 1 : 0,
+						crashes: asked ? 0 : 1,
+					};
 				}
+				assert.deepStrictEqual(actual, expected);
+			}
+		);
+
+		test('a loading workbench gets a request again that its page missed',
+			async () => {
+				const harness = createController();
+				await harness.controller.openAdmittedWorkspace(
+					createWorktree('alpha'),
+					'project-alpha'
+				);
+				// The page has no listener yet, but will answer every ping.
+				const held = holdPreparations(harness, 0);
+				const unloading = harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+				const missed = await held.next();
+				const repeated = held.next();
+				harness.controller.acquireHostedShellBinding(1);
+				held.accept(await repeated);
+
+				assert.deepStrictEqual({
+					vetoed: await unloading,
+					sameRequest: (await repeated).preparationId ===
+						missed.preparationId,
+					asked: harness.unresponsiveRequests.length,
+					channels: channelsOf(harness, 0),
+				}, {
+					vetoed: false,
+					sameRequest: true,
+					asked: 0,
+					channels: ['onBeforeUnload', 'onBeforeUnload', 'onWillUnload'],
+				});
 			}
 		);
 
@@ -8520,14 +8623,14 @@ suite('ResidentHostedWorkspacesController', () => {
 					crashes: 1,
 					channels: [
 						['onBeforeUnload', 'onWillUnload'],
-						['onBeforeUnload', 'onShutdownPreparationAbandoned'],
+						['onBeforeUnload'],
 					],
 					closed: [1, 1],
 				});
 			}
 		);
 
-		test('a workbench that recovered under the warning is asked again',
+		test('a workbench that recovered under the warning continues its request',
 			async () => {
 				const operations = {
 					close: (harness: Harness) =>
@@ -8580,9 +8683,7 @@ suite('ResidentHostedWorkspacesController', () => {
 							crashes: 0,
 							channels: [
 								'onBeforeUnload',
-								'onShutdownPreparationAbandoned',
 								'onBeforeUnload',
-								'onShutdownPreparationAbandoned',
 								'onBeforeUnload',
 								...(agrees ? ['onWillUnload'] : []),
 							],

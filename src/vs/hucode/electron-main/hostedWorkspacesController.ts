@@ -205,7 +205,7 @@ type HostedUnloadPreparation =
 	| { readonly kind: 'prepared'; readonly preparationId: string }
 	/** Has no running renderer that could hold unsaved edits. */
 	| { readonly kind: 'gone' }
-	/** Did not answer, and may be ended without asking it again. */
+	/** Does not respond, and the user goes on without it. */
 	| { readonly kind: 'terminate' }
 	| { readonly kind: 'vetoed' };
 
@@ -248,6 +248,12 @@ interface IHostedWorkbenchInstance {
 	 * same document only acquires or releases its hosted-shell connection.
 	 */
 	documentGeneration: number;
+	/**
+	 * The {@link documentGeneration} whose code last acquired a hosted-shell
+	 * connection. A document requests it before it renders any workbench part,
+	 * so one that never did cannot hold unsaved edits.
+	 */
+	connectedDocumentGeneration?: number;
 	appliedBounds?: IRectangle;
 	/**
 	 * Workspace identifier from the stat behind the latest hosted
@@ -556,6 +562,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 
 		this.invalidateHostedShellBinding(instance);
+		instance.connectedDocumentGeneration = instance.documentGeneration;
+		// Starting up can take most of the silence budget of a pending unload.
+		this.unloadHandshake.notifyAlive(instance.instanceId);
 		return {
 			windowId: this.window.id,
 			instanceId: instance.instanceId,
@@ -775,7 +784,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return;
 		}
 
-		this.unloadHandshake.notifyReady(instanceId);
+		this.unloadHandshake.notifyAlive(instanceId);
 		const state = getReadyHostedWorkspaceState(
 			instance,
 			this.activeInstanceId
@@ -3322,8 +3331,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	/**
 	 * Runs the before-unload phase of one workbench, including what the user
 	 * decides about it. A workbench that asks is shown, and one that stopped
-	 * responding is asked about in a native dialog. If it recovered while that
-	 * dialog was open, it is prepared again rather than ended.
+	 * responding is asked about in a native dialog.
 	 */
 	private async prepareInstance(
 		instance: IHostedWorkbenchInstance,
@@ -3334,17 +3342,25 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return { kind: 'gone' };
 		}
 		let dialogOpen = false;
-		const { outcome, preparationId, answered } = await this.unloadHandshake.beforeUnload(
+		const { outcome, preparationId } = await this.unloadHandshake.beforeUnload(
 			renderer,
 			reason,
-			isOpen => {
-				// Show each dialog once, so the user can still look at another
-				// workbench before answering it.
-				if (isOpen && !dialogOpen) {
-					instance.waitingOnUser = true;
-					this.showWorkspaceWaitingOnUser(instance.instanceId);
-				}
-				dialogOpen = isOpen;
+			{
+				onDidReportDialog: isOpen => {
+					// Show each dialog once, so the user can still look at
+					// another workbench before answering it.
+					if (isOpen && !dialogOpen) {
+						instance.waitingOnUser = true;
+						this.showWorkspaceWaitingOnUser(instance.instanceId);
+					}
+					dialogOpen = isOpen;
+				},
+				onUnresponsive: async answered =>
+					!answered && !this.canHoldUnsavedEdits(instance) ||
+					this.confirmUnresponsive({
+						worktreePath: instance.worktreePath,
+						reason,
+					}),
 			}
 		).finally(() => instance.waitingOnUser = false);
 		switch (outcome) {
@@ -3352,30 +3368,24 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				return { kind: 'prepared', preparationId };
 			case 'gone':
 				return { kind: 'gone' };
+			case 'unresponsive':
+				return { kind: 'terminate' };
 			case 'vetoed':
 				this.logService.trace(
 					'[HucodeShellMainService] Hosted workspace unload ' +
 					`vetoed for ${instance.worktreePath}.`
 				);
 				return { kind: 'vetoed' };
-			case 'unresponsive':
-				// Roll back what it may have started before it went silent.
-				this.unloadHandshake.sendAbandoned(renderer, preparationId);
-				// A workbench that is still loading has nothing to ask about,
-				// unless it answered before it went silent.
-				if (instance.state === 'loading' && !answered) {
-					return { kind: 'terminate' };
-				}
-				if (!await this.confirmUnresponsive({
-					worktreePath: instance.worktreePath,
-					reason,
-				})) {
-					return { kind: 'vetoed' };
-				}
-				return await this.unloadHandshake.isResponsive(renderer)
-					? this.prepareInstance(instance, renderer, reason)
-					: { kind: 'terminate' };
 		}
+	}
+
+	/**
+	 * Whether the current document can have been edited. A workbench counts as
+	 * loading until some time after that, so its state alone cannot tell.
+	 */
+	private canHoldUnsavedEdits(instance: IHostedWorkbenchInstance): boolean {
+		return instance.state !== 'loading' ||
+			instance.connectedDocumentGeneration === instance.documentGeneration;
 	}
 
 	/** Ends a stuck renderer without recording it as a crash. */

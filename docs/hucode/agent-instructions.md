@@ -627,19 +627,28 @@ human-facing guides rather than replacing them.
 - A desktop before-unload answer has no time limit, because it can wait for the
   user. `HostedWorkbenchUnloadHandshake` pings the renderer every second
   instead, and five unanswered pings in a row mean that it is unresponsive.
-  Main then asks in a native dialog whether to go on. Cancel, the default
-  button, leaves the workbench alone. After "Reload Anyway" or "Close Anyway",
-  main pings once more: a workbench that recovered meanwhile starts the normal
-  handshake again, and only one that stays silent has its process ended.
-  A crashed workbench, or one that was still loading and never answered, is not
-  asked about.
+  Main then asks in a native dialog whether to go on. The request stays pending
+  meanwhile, so that one operation never asks to save twice. Cancel, the
+  default button, withdraws it and leaves the workbench alone, whatever the
+  workbench answered in between. After "Reload Anyway" or "Close Anyway", that
+  answer counts. Without one, main pings once more: a workbench that recovered
+  continues the same request, and only one that stays silent has its process
+  ended. If it hangs again, the dialog comes back.
+- A crashed workbench is not asked about, nor is one whose code never
+  connected. Do not decide the latter from the `loading` state alone: it ends
+  only at `AfterRestored`, seconds after the user can type. A document that
+  acquired its hosted-shell port counts as editable, because startup requests
+  that port before it renders any part. Acquiring it also starts the silence
+  budget again and repeats the request, which a page that is still loading can
+  miss.
 - A hosted workbench that was stuck can receive a before-unload request that
   main has given up on. It must not run any `onBeforeShutdown` listener for it.
   The request therefore names a `startChannel`: the renderer asks there first,
   and main repeats the request with `askedAt` as the answer for as long as it
-  waits. The renderer trusts an answer for two seconds, which must stay shorter
-  than the silence after which main gives up. Regular windows and the Omni
-  shell get no `startChannel` and start at once.
+  waits, but not while the "not responding" dialog is open. The renderer trusts
+  an answer for two seconds, which must stay shorter than the silence after
+  which main stops answering. Regular windows and the Omni shell get no
+  `startChannel` and start at once.
 - Agreeing to unload is not final in a hosted workbench: another workbench can
   still veto, and the operation can be superseded. An `onBeforeShutdown`
   listener must not do anything there that a rollback cannot undo. "Don't Save"
