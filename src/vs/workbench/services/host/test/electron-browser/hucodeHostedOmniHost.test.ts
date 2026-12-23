@@ -284,7 +284,7 @@ suite('HucodeHostedOmniHost', () => {
 		);
 	});
 
-	test('sends window control colors and height only while the workbench is shown', async () => {
+	test('sends window control colors only while the workbench is shown', async () => {
 		const shell = createShellService();
 		const sent: Parameters<INativeHostService['updateWindowControls']>[0][] = [];
 		const controls = disposables.add(new HucodeHostedWindowControls(
@@ -309,11 +309,11 @@ suite('HucodeHostedOmniHost', () => {
 		const onShownAgain = sent.splice(0);
 
 		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain }, {
-			whileHidden: [{ dimmed: true }],
-			onShown: [{ height: 35, backgroundColor: 'red', foregroundColor: 'white' }],
+			whileHidden: [{ height: 35 }, { dimmed: true }],
+			onShown: [{ backgroundColor: 'red', foregroundColor: 'white' }],
 			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }],
 			onceHiddenAgain: [],
-			onShownAgain: [{ height: 35, backgroundColor: 'green', foregroundColor: 'black' }],
+			onShownAgain: [{ backgroundColor: 'green', foregroundColor: 'black' }],
 		});
 	});
 

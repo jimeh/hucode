@@ -720,8 +720,9 @@ human-facing guides rather than replacing them.
   `nativeHostService.getActiveWindowId()`, which falls back to the last active
   window while the application is in the background.
   Hidden workbenches repaint too, but share one set of native window controls,
-  so `HucodeHostedWindowControls` holds back their `updateWindowControls` calls
-  until they are shown.
+  so `HucodeHostedWindowControls` holds back their colors until they are shown.
+  Height and dimming pass through; replaying them on show can apply a stale
+  value.
 - On the web, a page gets no focus or blur event while a webview nested in a
   hosted workbench holds the keyboard. The shell therefore also checks
   `document.hasFocus()` at an interval. Removing the focused iframe leaves the
