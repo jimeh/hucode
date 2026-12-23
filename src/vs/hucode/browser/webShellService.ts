@@ -3,12 +3,13 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getWindowId } from '../../base/browser/dom.js';
+import { addDisposableListener, getWindowId } from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { Emitter, Event } from '../../base/common/event.js';
 import { getServerProductSegment, Schemas } from '../../base/common/network.js';
 import {
+	combinedDisposable,
 	Disposable,
 	DisposableStore,
 	IDisposable,
@@ -500,6 +501,10 @@ export interface IWebHucodeShellBrowserAdapter {
 	focusIframeContent(iframe: HTMLIFrameElement): void;
 	/** Whether `iframe` currently owns focus in the shell document. */
 	isIframeFocused(iframe: HTMLIFrameElement): boolean;
+	/** Whether the page has focus, in the shell document or in an iframe. */
+	hasPageFocus(): boolean;
+	/** Reports moments at which {@link hasPageFocus} may have changed. */
+	addPageFocusListener(listener: () => void): IDisposable;
 	createMessageChannel(): MessageChannel;
 	postPortMessage(
 		iframe: HTMLIFrameElement,
@@ -529,6 +534,16 @@ function defaultWebHucodeShellBrowserAdapter():
 		focusIframe: iframe => iframe.focus(),
 		focusIframeContent: iframe => iframe.contentWindow?.focus(),
 		isIframeFocused: iframe => iframe.ownerDocument.activeElement === iframe,
+		hasPageFocus: () => mainWindow.document.hasFocus(),
+		addPageFocusListener: listener => combinedDisposable(
+			addDisposableListener(mainWindow, 'focus', listener),
+			addDisposableListener(mainWindow, 'blur', listener),
+			addDisposableListener(
+				mainWindow.document,
+				'visibilitychange',
+				listener
+			)
+		),
 		createMessageChannel: () => new MessageChannel(),
 		postPortMessage: (iframe, message, port) => {
 			iframe.contentWindow?.postMessage(
@@ -617,6 +632,8 @@ export class WebHucodeShellController extends Disposable
 	private readonly _onDidChangeWindowState =
 		this._register(new Emitter<IHucodeShellWindowStateChange>());
 	readonly onDidChangeWindowState = this._onDidChangeWindowState.event;
+	private readonly _onDidChangePageFocus =
+		this._register(new Emitter<void>());
 
 	constructor(
 		options: IWebHucodeShellOptions,
@@ -681,6 +698,9 @@ export class WebHucodeShellController extends Disposable
 			}
 		}));
 		this._register(this.browser.addMessageListener(this.onMessage));
+		this._register(this.browser.addPageFocusListener(
+			() => this._onDidChangePageFocus.fire()
+		));
 		this._register(toDisposable(() => {
 			for (const instance of this.instancesById.values()) {
 				this.disposeConnection(instance);
@@ -2161,7 +2181,12 @@ export class WebHucodeShellController extends Disposable
 		};
 		const delegate: IHucodeHostedShellDelegate = {
 			onDidChangeState: Event.map(
-				this.onDidChangeWindowState,
+				// A focused iframe reports page focus changes through its own
+				// focus messages, which arrive here as window state changes.
+				Event.any<unknown>(
+					this.onDidChangeWindowState,
+					this._onDidChangePageFocus.event
+				),
 				() => this.getHostedAuthorityState(instance)
 			),
 			getState: async () => {
@@ -2301,6 +2326,7 @@ export class WebHucodeShellController extends Disposable
 			projectSwitcherCanGoBack: state.projectSwitcherCanGoBack,
 			projectSwitcherCanGoForward: state.projectSwitcherCanGoForward,
 			activeInstanceId: state.activeInstanceId,
+			ownerWindowFocused: this.browser.hasPageFocus(),
 			instances: state.instances.map(candidate => ({
 				instanceId: candidate.instanceId,
 				state: candidate.state,

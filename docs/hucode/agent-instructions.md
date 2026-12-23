@@ -711,6 +711,14 @@ human-facing guides rather than replacing them.
   `getWindowState()` is called by multiple shell parts during startup, and a
   partial restore snapshot makes Projects miss loaded worktrees and unload
   actions.
+- Hosted window chrome (title bar, status bar, and activity bar) paints active
+  or inactive from `IHostService.hucodeHostedWindowActivity`, not from
+  `hasFocus` or `document.hasFocus()`. Those are `false` for a workbench that is
+  hidden or whose shell holds the keyboard, so chrome that follows them sticks
+  on or flashes the inactive colors. The shell reports the owner window's focus
+  in the hosted state as `ownerWindowFocused`. Do not derive it from
+  `nativeHostService.getActiveWindowId()`, which falls back to the last active
+  window while the application is in the background.
 - Shell-state consumers that subscribe before fetching their initial snapshot
   must not apply that snapshot after an `onDidChangeState` event arrives. The
   late snapshot can be older and overwrite live host or Projects state.

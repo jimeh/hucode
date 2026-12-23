@@ -24,6 +24,7 @@ import { IProjectManagerService } from '../../../../platform/projectManager/comm
 import { IHucodeHostedShellService } from '../../../../platform/window/common/hucodeHostedShellService.js';
 import { IHucodeShellControllerService } from
 	'../../../../platform/window/common/hucodeShellControllerService.js';
+import { HucodeHostedWindowActivity } from '../browser/hucodeHostedWindowActivity.js';
 import { tryOpenHucodeOmniWindow } from './hucodeOmniOpen.js';
 import { createHucodeWorkbenchNativeHostService, focusHucodeHostedOmniWorkbench, getHucodeHostedOmniScreenshot, HucodeHostedOmniFocusTracker } from './hucodeHostedOmniHost.js';
 
@@ -48,6 +49,7 @@ class WorkbenchHostService extends Disposable implements IHostService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly hucodeHostedOmniFocusTracker: HucodeHostedOmniFocusTracker;
+	readonly hucodeHostedWindowActivity: HucodeHostedWindowActivity | undefined;
 
 	constructor(
 		@INativeHostService private readonly nativeHostService: INativeHostService,
@@ -66,6 +68,10 @@ class WorkbenchHostService extends Disposable implements IHostService {
 				hucodeHostedShellService
 			)
 		);
+
+		this.hucodeHostedWindowActivity = environmentService.isHostedOmniWorkspace
+			? this._register(new HucodeHostedWindowActivity(hucodeHostedShellService))
+			: undefined;
 
 		this.onDidChangeFocus = Event.latch(
 			Event.any(

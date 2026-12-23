@@ -38,6 +38,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { IView } from '../../../../base/browser/ui/grid/grid.js';
 import { isManagedHoverTooltipHTMLElement, isManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/hover/hover.js';
 import { IHostService } from '../../../services/host/browser/host.js';
+import { isHucodeHostedWindowInactive, onDidChangeHucodeHostedWindowActivity } from '../../../services/host/browser/hucodeHostedWindowActivity.js';
 import { CodeWindow, mainWindow } from '../../../../base/browser/window.js';
 
 export interface IStatusbarEntryContainer extends IDisposable {
@@ -233,6 +234,7 @@ class StatusbarPart extends Part implements IStatusbarEntryContainer {
 			}
 		};
 		this._register(this.hostService.onDidChangeFocus(updateStyles));
+		this._register(onDidChangeHucodeHostedWindowActivity(this.hostService)(updateStyles));
 		this._register(this.hostService.onDidChangeActiveWindow(windowId => {
 			this.activeWindowId = windowId;
 			updateStyles();
@@ -736,7 +738,7 @@ class StatusbarPart extends Part implements IStatusbarEntryContainer {
 		// The inactive background is a resting state only: a style override (e.g. while debugging)
 		// and the no folder background both communicate state and must stay visible when inactive.
 		const isWindowActive = this.activeWindowId === undefined ? this.hasWindowFocus() : this.activeWindowId === this.targetWindow.vscodeWindowId;
-		const isInactive = !this.hostService.hasFocus || !isWindowActive;
+		const isInactive = isHucodeHostedWindowInactive(this.hostService, this.targetWindow) ?? (!this.hostService.hasFocus || !isWindowActive);
 		const inactiveBackground = isInactive && !styleOverride?.background && hasFolder ? this.getColor(STATUS_BAR_INACTIVE_BACKGROUND) : undefined;
 		const backgroundColor = inactiveBackground || this.getColor(background) || '';
 		container.style.backgroundColor = backgroundColor;

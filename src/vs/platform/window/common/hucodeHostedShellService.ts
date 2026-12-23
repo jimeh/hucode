@@ -289,6 +289,11 @@ export interface IHucodeHostedShellState {
 	readonly lifecycleState?: HucodeHostedSelfLifecycleState;
 	readonly active: boolean;
 	readonly visible: boolean;
+	/**
+	 * Whether the window that shows the shell and its workbenches has focus,
+	 * whichever of them holds the keyboard. Absent while disconnected.
+	 */
+	readonly ownerWindowFocused?: boolean;
 }
 
 /** Canonical state for an unavailable or disconnected hosted capability. */
@@ -380,6 +385,7 @@ export interface IHucodeHostedShellAuthorityState {
 	readonly projectSwitcherCanGoBack: boolean;
 	readonly projectSwitcherCanGoForward: boolean;
 	readonly activeInstanceId?: string;
+	readonly ownerWindowFocused: boolean;
 	readonly instances: readonly IHucodeHostedShellAuthorityInstanceState[];
 	readonly navigationSnapshot?: IHucodeHostedNavigationSnapshot;
 }
@@ -844,6 +850,7 @@ function projectHostedShellState(
 		lifecycleState: self.state,
 		active: state.activeInstanceId === binding.instanceId,
 		visible: self.visible,
+		ownerWindowFocused: state.ownerWindowFocused,
 	};
 }
 
@@ -858,7 +865,8 @@ export function areHucodeHostedShellStatesEqual(
 		a.projectSwitcherCanGoForward === b.projectSwitcherCanGoForward &&
 		a.lifecycleState === b.lifecycleState &&
 		a.active === b.active &&
-		a.visible === b.visible;
+		a.visible === b.visible &&
+		a.ownerWindowFocused === b.ownerWindowFocused;
 }
 
 function getBoundSelf(

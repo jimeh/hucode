@@ -1957,6 +1957,45 @@ suite('WebHucodeShellService', () => {
 		assert.strictEqual(change?.projectSwitcherCanGoBack, true);
 	});
 
+	test('reports page focus to visible and hidden workbenches', async () => {
+		const { service, surface, browser } = createService();
+		const first = await service.openWorkspace(
+			browser.windowId,
+			'/tmp/hucode-worktree-one',
+			'project'
+		);
+		const hidden = connectChild(browser, surface, first.activeInstanceId!);
+		const second = await service.openWorkspace(
+			browser.windowId,
+			'/tmp/hucode-worktree-two',
+			'project'
+		);
+		const visible = connectChild(browser, surface, second.activeInstanceId!);
+		const readFocus = async () => (await Promise.all(
+			[hidden, visible].map(child => child.shell.getState())
+		)).map(state => state.ownerWindowFocused);
+		const nextFocus = () => Promise.all([hidden, visible].map(child =>
+			raceTimeout(Event.toPromise(Event.map(
+				Event.filter(
+					child.shell.onDidChangeState,
+					state => state.ownerWindowFocused === false
+				),
+				state => state.ownerWindowFocused
+			)), 2000)
+		));
+
+		const initially = await readFocus();
+		const blurred = nextFocus();
+		// Round trips over both ports, so the listeners above are installed.
+		await readFocus();
+		browser.setPageFocused(false);
+
+		assert.deepStrictEqual(
+			{ initially, blurred: await blurred },
+			{ initially: [true, true], blurred: [false, false] }
+		);
+	});
+
 	test('caches appearance per instance across web connection replacement',
 		async () => {
 			const { service, surface, browser } = createService();
@@ -2351,6 +2390,7 @@ suite('WebHucodeShellService', () => {
 				lifecycleState: 'active',
 				active: true,
 				visible: true,
+				ownerWindowFocused: true,
 			});
 			assert.strictEqual(JSON.stringify(state).includes('/tmp/'), false);
 			const navigationSnapshot =
@@ -8373,6 +8413,8 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 	activeIframe: HTMLIFrameElement | undefined;
 	contentFocusCalls = 0;
 	versionMismatchCount = 0;
+	private pageFocused = true;
+	private readonly onDidChangePageFocus = new Emitter<void>();
 
 	private readonly listeners = new Set<(event: MessageEvent) => void>();
 
@@ -8412,6 +8454,19 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 
 	isIframeFocused(iframe: HTMLIFrameElement): boolean {
 		return this.activeIframe === iframe && iframe.isConnected;
+	}
+
+	hasPageFocus(): boolean {
+		return this.pageFocused;
+	}
+
+	addPageFocusListener(listener: () => void): IDisposable {
+		return this.onDidChangePageFocus.event(listener);
+	}
+
+	setPageFocused(focused: boolean): void {
+		this.pageFocused = focused;
+		this.onDidChangePageFocus.fire();
 	}
 
 	focusIframeContent(iframe: HTMLIFrameElement): void {

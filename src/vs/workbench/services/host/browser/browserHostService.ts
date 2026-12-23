@@ -45,6 +45,8 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { showBrowserToast } from './toasts.js';
+import { IHucodeHostedShellService } from '../../../../platform/window/common/hucodeHostedShellService.js';
+import { HucodeHostedWindowActivity } from './hucodeHostedWindowActivity.js';
 import { dispatchHucodeOmniBrowserOpen } from './hucodeOmniBrowserOpen.js';
 
 enum HostShutdownReason {
@@ -68,6 +70,8 @@ enum HostShutdownReason {
 export class BrowserHostService extends Disposable implements IHostService {
 
 	declare readonly _serviceBrand: undefined;
+
+	readonly hucodeHostedWindowActivity: HucodeHostedWindowActivity | undefined;
 
 	private workspaceProvider: IWorkspaceProvider;
 
@@ -97,6 +101,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 				async open() { return true; }
 			};
 		}
+
+		this.hucodeHostedWindowActivity = environmentService.isHostedOmniWorkspace
+			? this._register(new HucodeHostedWindowActivity(instantiationService.invokeFunction(accessor => accessor.get(IHucodeHostedShellService))))
+			: undefined;
 
 		this.registerListeners();
 	}

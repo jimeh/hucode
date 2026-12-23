@@ -9,6 +9,7 @@ import { Event } from '../../../../base/common/event.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IWindowOpenable, IOpenWindowOptions, IOpenEmptyWindowOptions, IPoint, IRectangle, IOpenedMainWindow, IOpenedAuxiliaryWindow } from '../../../../platform/window/common/window.js';
+import type { IHucodeHostedWindowActivity } from './hucodeHostedWindowActivity.js';
 
 export const IHostService = createDecorator<IHostService>('hostService');
 
@@ -65,6 +66,11 @@ export interface IHostService {
 	 * Find out if the window or any of its auxiliary windows have focus.
 	 */
 	readonly hasFocus: boolean;
+
+	/**
+	 * Hucode: activity of the owning window, only in hosted Omni workbenches.
+	 */
+	readonly hucodeHostedWindowActivity?: IHucodeHostedWindowActivity;
 
 	/**
 	 * Find out if the window had the last focus.
