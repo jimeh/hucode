@@ -65,7 +65,10 @@ import {
 } from '../../../platform/window/common/hucodeHostedShellService.js';
 import { INativeOpenFileRequest } from
 	'../../../platform/window/common/window.js';
-import { IHucodeHostedWorkspaceState } from '../../common/omniWindow.js';
+import {
+	IHucodeHostedWorkspaceState,
+	isHucodeWorkspaceUnavailableError,
+} from '../../common/omniWindow.js';
 import {
 	createWebHucodeShellFolderAccess,
 	getWebHucodeShellFolderResource,
@@ -5804,6 +5807,47 @@ suite('WebHucodeShellService', () => {
 			});
 		}
 	);
+
+	test('reports the missing folder an open found even if it reappears',
+		async () => {
+			const browser = new FakeBrowserAdapter();
+			let checks = 0;
+			const { service } = createService(
+				browser,
+				undefined,
+				'active',
+				{ exists: async () => checks++ > 0 }
+			);
+
+			await assert.rejects(
+				service.openWorkspace(browser.windowId, '/tmp/reappeared'),
+				isHucodeWorkspaceUnavailableError
+			);
+		}
+	);
+
+	test('does not report a missing folder for a dismissed open', async () => {
+		const folderStatStarted = new DeferredPromise<void>();
+		const folderStat = new DeferredPromise<boolean>();
+		const browser = new FakeBrowserAdapter();
+		const { service } = createService(browser, undefined, 'active', {
+			exists: () => {
+				folderStatStarted.complete();
+				return folderStat.p;
+			},
+		});
+
+		const opening = service.openWorkspace(browser.windowId, '/tmp/dismissed');
+		await folderStatStarted.p;
+		const pending = await service.getWindowState(browser.windowId);
+		await service.dismissRetainedWorkbench(
+			browser.windowId,
+			pending.retainedWorkbenches![0].id
+		);
+		folderStat.complete(false);
+
+		assert.deepStrictEqual((await opening).instances, []);
+	});
 
 	test('declined focused open restores focus to the active workbench',
 		async () => {

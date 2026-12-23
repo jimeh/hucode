@@ -18,10 +18,8 @@ import {
 	isHostedWorkspaceOwnershipRetained,
 	type IHostedWorkspaceStateEntry,
 } from '../common/hostedWorkspaceState.js';
-import {
-	createHucodeWorkspaceUnavailableError,
-	IHucodeDesktopWorkbenchOwnershipState,
-} from '../common/omniWindow.js';
+import { IHucodeDesktopWorkbenchOwnershipState } from
+	'../common/omniWindow.js';
 
 declare const hucodeCanonicalWorkbenchPathBrand: unique symbol;
 
@@ -1498,16 +1496,14 @@ export async function routeHucodeDesktopWorkspaceOpen(
 }
 
 /**
- * Throws when a routed open failed. Another request superseding this one is not
- * a failure.
+ * Throws the error of a routed open that failed. A request that was superseded,
+ * or whose workbench was removed before the route finished, has none.
  */
 export function assertHucodeDesktopWorkspaceOpened(
-	outcome: HucodeDesktopWorkbenchRouteOutcome,
-	worktreePath: string
+	outcome: HucodeDesktopWorkbenchRouteOutcome
 ): void {
-	if (outcome.kind === 'failed') {
-		throw outcome.error ??
-		createHucodeWorkspaceUnavailableError(worktreePath);
+	if (outcome.kind === 'failed' && outcome.error) {
+		throw outcome.error;
 	}
 }
 

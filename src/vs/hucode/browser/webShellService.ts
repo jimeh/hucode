@@ -771,14 +771,12 @@ export class WebHucodeShellController extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		const state = await this.doOpenWorkspace(
+		return this.openWorkspaceOrThrow(
 			windowId,
 			worktreePath,
 			projectId,
 			false
 		);
-		await this.assertWorkspaceFolderExists(windowId, worktreePath);
-		return state;
 	}
 
 	async openAndFocusWorkspace(
@@ -786,30 +784,29 @@ export class WebHucodeShellController extends Disposable
 		worktreePath: string,
 		projectId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
-		const state = await this.doOpenWorkspace(
+		return this.openWorkspaceOrThrow(
 			windowId,
 			worktreePath,
 			projectId,
 			true
 		);
-		await this.assertWorkspaceFolderExists(windowId, worktreePath);
-		return state;
 	}
 
-	/**
-	 * Throws when an open left no workbench because its folder is missing. An
-	 * open that was superseded, or whose workbench was removed since, is not a
-	 * failure.
-	 */
-	private async assertWorkspaceFolderExists(
+	private async openWorkspaceOrThrow(
 		windowId: number,
-		worktreePath: string
-	): Promise<void> {
-		if (windowId === this.windowId &&
-			!this.getAvailableInstanceByPath(worktreePath) &&
-			!await this.folderAccess.exists(worktreePath)) {
+		worktreePath: string,
+		projectId: string | undefined,
+		focus: boolean
+	): Promise<IHucodeHostedWorkspaceState> {
+		if (!await this.doOpenWorkspace(
+			windowId,
+			worktreePath,
+			projectId,
+			focus
+		)) {
 			throw createHucodeWorkspaceUnavailableError(worktreePath);
 		}
+		return this.getState();
 	}
 
 	private async navigateToFolderFromHosted(
@@ -943,7 +940,9 @@ export class WebHucodeShellController extends Disposable
 
 	/**
 	 * Opens a workspace and optionally transfers browser focus while this
-	 * request remains the latest activation intent.
+	 * request remains the latest activation intent. Returns false when it cannot
+	 * open because the folder is missing, and true otherwise, including for a
+	 * request that no longer applies.
 	 */
 	private async doOpenWorkspace(
 		windowId: number,
@@ -954,13 +953,13 @@ export class WebHucodeShellController extends Disposable
 		canActivate: () => boolean = () => true,
 		knownFolderExists: boolean | undefined = undefined,
 		canApply: () => boolean = () => true
-	): Promise<IHucodeHostedWorkspaceState> {
+	): Promise<boolean> {
 		await this.initialization;
 		if (windowId !== this.windowId) {
-			return this.getState();
+			return true;
 		}
 		if (!canApply()) {
-			return this.getState();
+			return true;
 		}
 		if (!this.getInstanceByPath(worktreePath) &&
 			!this.retainedWorkbenches.getByUri(URI.file(worktreePath)) &&
@@ -972,7 +971,7 @@ export class WebHucodeShellController extends Disposable
 				URI.file(worktreePath)
 			);
 			if (!canApply()) {
-				return this.getState();
+				return true;
 			}
 			if (ensured.kind === 'projectWorktree') {
 				worktreePath = ensured.worktree.path;
@@ -984,7 +983,7 @@ export class WebHucodeShellController extends Disposable
 				await this.navigationProjectManager.getCatalog()
 			);
 			if (!canApply()) {
-				return this.getState();
+				return true;
 			}
 		}
 		const existing = this.getInstanceByPath(worktreePath);
@@ -1027,13 +1026,13 @@ export class WebHucodeShellController extends Disposable
 					this.focusIframe(existing);
 				}
 			}
-			return this.getState();
+			return true;
 		}
 
 		const folderExists = knownFolderExists ??
 			await this.folderAccess.exists(worktreePath);
 		if (!canApply()) {
-			return this.getState();
+			return true;
 		}
 		retained = this.retainedWorkbenches.getByUri(URI.file(worktreePath));
 		const currentInstance = this.getInstanceByPath(worktreePath);
@@ -1069,7 +1068,7 @@ export class WebHucodeShellController extends Disposable
 					this.focusIframe(currentInstance);
 				}
 			}
-			return this.getState();
+			return true;
 		}
 		if (!effectiveProjectId && (
 			!retained ||
@@ -1081,7 +1080,7 @@ export class WebHucodeShellController extends Disposable
 				focus,
 				canActivate
 			);
-			return this.getState();
+			return true;
 		}
 
 		if (!folderExists) {
@@ -1101,7 +1100,7 @@ export class WebHucodeShellController extends Disposable
 				focus,
 				canActivate
 			);
-			return this.getState();
+			return false;
 		}
 		if (retained?.folderStatus === 'missing') {
 			this.retainedWorkbenches.update(retained.id, {
@@ -1133,7 +1132,7 @@ export class WebHucodeShellController extends Disposable
 		} else {
 			this.emitState();
 		}
-		return this.getState();
+		return true;
 	}
 
 	/**
@@ -1169,23 +1168,25 @@ export class WebHucodeShellController extends Disposable
 			this.navigationProjectManager.getCatalog) {
 			const ensured = await this.navigationProjectManager.ensureWorkbench(folder);
 			if (ensured.kind === 'projectWorktree') {
-				return this.doOpenWorkspace(
+				await this.doOpenWorkspace(
 					windowId,
 					ensured.worktree.path,
 					ensured.projectId,
 					false
 				);
+				return this.getState();
 			}
 			this.applyGlobalCatalog(
 				await this.navigationProjectManager.getCatalog()
 			);
 		}
-		return this.doOpenWorkspace(
+		await this.doOpenWorkspace(
 			windowId,
 			folder.fsPath,
 			undefined,
 			false
 		);
+		return this.getState();
 	}
 
 	private assertWorkbenchMigrationComplete(): void {

@@ -27,18 +27,29 @@ import { IHucodeHostedAppearanceSnapshot } from
 export { UNLOAD_CURRENT_WORKTREE_COMMAND_ID } from
 	'../../platform/window/common/hucodeOmniCommandRouting.js';
 
-/**
- * Creates the error an Omni shell reports when a folder has no hosted workbench
- * after an open that raised no error of its own.
- */
+const HUCODE_WORKSPACE_UNAVAILABLE_ERROR_NAME =
+	'HucodeWorkspaceUnavailableError';
+
+/** Creates the error an Omni shell reports when the folder to open is missing. */
 export function createHucodeWorkspaceUnavailableError(
 	worktreePath: string
 ): Error {
-	return new Error(localize(
+	const error = new Error(localize(
 		'omniWorkspaceFolderUnavailable',
 		"The folder is missing or unavailable: '{0}'",
 		worktreePath
 	));
+	error.name = HUCODE_WORKSPACE_UNAVAILABLE_ERROR_NAME;
+	return error;
+}
+
+/**
+ * Returns whether an open failed because its folder is missing. Compares the
+ * name, which unlike the error's class survives IPC.
+ */
+export function isHucodeWorkspaceUnavailableError(error: unknown): boolean {
+	return error instanceof Error &&
+		error.name === HUCODE_WORKSPACE_UNAVAILABLE_ERROR_NAME;
 }
 
 /**

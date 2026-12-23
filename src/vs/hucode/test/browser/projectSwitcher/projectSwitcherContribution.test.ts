@@ -57,10 +57,13 @@ import { IWorkbenchEnvironmentService } from
 import { LayoutSettings } from
 	'../../../../workbench/services/layout/browser/layoutService.js';
 import {
+	createHucodeWorkspaceUnavailableError,
 	IHucodeHostedWorkspaceState,
 } from '../../../common/omniWindow.js';
-import { IHucodeShellControllerService } from
-	'../../../../platform/window/common/hucodeShellControllerService.js';
+import {
+	HucodeShellControllerTimeoutError,
+	IHucodeShellControllerService,
+} from '../../../../platform/window/common/hucodeShellControllerService.js';
 import {
 	HucodeHostedShellOperationOutcome,
 	IHucodeHostedShellService,
@@ -2218,6 +2221,7 @@ suite('ProjectSwitcherContribution', () => {
 		readonly openError?: Error;
 		readonly onOpened?: () => void;
 		readonly onError?: INotificationService['error'];
+		readonly onWarning?: INotificationService['warn'];
 	}): Emitter<{ readonly element: ProjectSwitcherItem }> {
 		const didOpen = disposables.add(new Emitter<{
 			readonly element: ProjectSwitcherItem;
@@ -2267,6 +2271,7 @@ suite('ProjectSwitcherContribution', () => {
 			} as unknown as IWorkspaceContextService,
 			{
 				error: options.onError ?? (error => assert.fail(String(error))),
+				warn: options.onWarning,
 			} as Partial<INotificationService> as INotificationService,
 			{
 				executeCommand: async (id: string) => {
@@ -2362,6 +2367,55 @@ suite('ProjectSwitcherContribution', () => {
 			`Could not open 'Bravo': The folder is missing.`
 		);
 		assert.deepStrictEqual(calls, ['openWorkspace:/repo/bravo:project-1']);
+	});
+
+	test('does not report an open whose reply timed out as failed', async () => {
+		const bravo = worktreeItem({
+			label: 'Bravo',
+			worktreePath: '/repo/bravo',
+		});
+		const notified = new DeferredPromise<unknown>();
+		const didOpen = renderOmniRowOpenWidget({
+			focused: bravo,
+			calls: [],
+			openError: new HucodeShellControllerTimeoutError(),
+			onWarning: message => { notified.complete(message); },
+		});
+
+		didOpen.fire({ element: bravo });
+
+		assert.strictEqual(
+			await notified.p,
+			`Opening 'Bravo' is taking longer than expected.`
+		);
+	});
+
+	test('keeps Enter and Space on an inline action away from the tree', () => {
+		const renderer = new ProjectSwitcherRenderer(
+			() => 'compact',
+			() => true,
+			async () => undefined,
+			{ executeCommand: async () => undefined } as unknown as ICommandService
+		);
+		const container = mainWindow.document.createElement('div');
+		const template = renderer.renderTemplate(container);
+		const events: string[] = [];
+		container.addEventListener('keydown', event =>
+			events.push(`tree:${event.key}`));
+		const prevented = ['Enter', ' ', 'ArrowDown'].map(key => {
+			const event = new KeyboardEvent('keydown', {
+				key, bubbles: true, cancelable: true,
+			});
+			template.trailingAction.button.dispatchEvent(event);
+			return event.defaultPrevented;
+		});
+
+		// The browser activates the button from an unprevented Enter or Space.
+		assert.deepStrictEqual({ events, prevented }, {
+			events: ['tree:ArrowDown'],
+			prevented: [false, false, false],
+		});
+		renderer.disposeTemplate(template);
 	});
 
 	test('routes both context-menu unload actions through the sidebar handler',
@@ -2722,6 +2776,55 @@ suite('ProjectSwitcherContribution', () => {
 		});
 	});
 
+	test('steps past a history entry whose folder is missing', async () => {
+		const errors: unknown[] = [];
+		const opened: string[] = [];
+		const host = prototypeHost(ProjectSwitcherWidget.prototype, {
+			worktreeNavigationHistory: ['/repo/a', '/repo/missing', '/repo/c']
+				.map(worktreePath => ({ projectId: 'project-1', worktreePath })),
+			worktreeNavigationIndex: 2,
+			projects: [projectRecord()],
+			isNavigatingWorktreeHistory: false,
+			projectManagerService: {
+				getProjects: async () => [projectRecord()],
+				setLastActiveWorktree: async () => undefined,
+			},
+			environmentService: { isOmniWindow: true },
+			shellService: {
+				focusHostedWorkspaceByPath: async () => false,
+				focusNormalWindowByPath: async () => false,
+				setProjectSwitcherNavigationState: async () => undefined,
+				focusWorkspace: async () => undefined,
+				openWorkspace: async (path: string) => {
+					opened.push(path);
+					if (path === '/repo/missing') {
+						// As it arrives over IPC, without its class.
+						const { name, message } =
+							createHucodeWorkspaceUnavailableError(path);
+						throw Object.assign(new Error(message), { name });
+					}
+				},
+			},
+			hostService: {},
+			notificationService: { error: (value: unknown) => errors.push(value) },
+			canGoBackContext: { set: () => undefined },
+			canGoForwardContext: { set: () => undefined },
+		}) as unknown as { goBack(): Promise<void> };
+
+		await host.goBack();
+		await host.goBack();
+
+		assert.deepStrictEqual({
+			opened,
+			errors,
+			index: Reflect.get(host, 'worktreeNavigationIndex'),
+		}, {
+			opened: ['/repo/missing', '/repo/a'],
+			errors: [`The folder is missing or unavailable: '/repo/missing'`],
+			index: 0,
+		});
+	});
+
 	test('keeps history position and reports a failed navigation', async () => {
 		const errors: string[] = [];
 		const contexts: Array<{
@@ -2779,7 +2882,7 @@ suite('ProjectSwitcherContribution', () => {
 		}, {
 			index: 1,
 			navigating: false,
-			errors: ['Error: open failed'],
+			errors: ['open failed'],
 			contexts: [
 				{ key: 'back', value: true },
 				{ key: 'forward', value: false },

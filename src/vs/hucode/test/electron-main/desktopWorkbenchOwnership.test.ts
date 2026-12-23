@@ -2152,34 +2152,40 @@ suite('HucodeDesktopWorkbenchOwnershipCoordinator', () => {
 			return { resolver, effects, state, route };
 		}
 
-		test('reports a folder that could not be opened as an error', async () => {
-			const open = async (openInRequestingWindow: () => Promise<void>) =>
-				assertHucodeDesktopWorkspaceOpened(
-					await routeHucodeDesktopWorkspaceOpen({
-						coordinator: createCoordinator(),
+		test('reports only an open that failed itself as an error', async () => {
+			const coordinator = createCoordinator();
+			const outcome = await routeHucodeDesktopWorkspaceOpen({
+				coordinator,
+				windowId: 1,
+				worktreePath: '/folder',
+				projectId: 'project',
+				canApply: () => true,
+				resolvePath: async path => target(path),
+				addFolderToCatalog: async () => assert.fail('already cataloged'),
+				// The workbench opens and is unloaded before the route finishes.
+				openInRequestingWindow: async path => {
+					const opened = coordinator.reserve(target(path), {
+						kind: 'hosted',
 						windowId: 1,
-						worktreePath: '/missing',
-						projectId: 'project',
-						canApply: () => true,
-						resolvePath: async path => target(path),
-						addFolderToCatalog: async () =>
-							assert.fail('already cataloged'),
-						openInRequestingWindow,
-						focusRegularOwner: () => assert.fail('no owner'),
-						openHostedOwner: async () => assert.fail('no owner'),
-						focusHostedOwner: () => assert.fail('no owner'),
-					}),
-					'/missing'
-				);
+						instanceId: 'opened',
+					});
+					assert.strictEqual(opened.kind, 'reserved');
+					if (opened.kind === 'reserved') {
+						coordinator.release(opened.reservation);
+					}
+				},
+				focusRegularOwner: () => assert.fail('no owner'),
+				openHostedOwner: async () => assert.fail('no owner'),
+				focusHostedOwner: () => assert.fail('no owner'),
+			});
 
-			// The controller creates no instance for a missing folder.
-			await assert.rejects(open(async () => undefined), /'\/missing'/);
-			const cause = new Error('attach failed');
+			assert.deepStrictEqual(outcome, { kind: 'failed' });
+			assertHucodeDesktopWorkspaceOpened(outcome);
+			assertHucodeDesktopWorkspaceOpened({ kind: 'superseded' });
+			const cause = new Error('open failed');
 			assert.throws(() => assertHucodeDesktopWorkspaceOpened(
-				{ kind: 'failed', error: cause },
-				'/missing'
+				{ kind: 'failed', error: cause }
 			), cause);
-			assertHucodeDesktopWorkspaceOpened({ kind: 'superseded' }, '/missing');
 		});
 
 		test('a route invalidated during its initial resolution focuses nothing',
