@@ -24,6 +24,17 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/base/parts/ipc/electron-main/ipc.electron.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode disposes the reconnect emitter only after it fires, so a renderer reload without vscode:disconnect, such as a hosted workbench reload, does not leave the previous IPC connection answering every request again",
+			"upstream": {
+				"path": "src/vs/base/parts/ipc/electron-main/ipc.electron.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "11037accc234dbdf76a3aba1b345ef480c9b1f03"
+			},
+			"testSuites": []
+		},
+		{
 			"path": "src/vs/base/parts/storage/node/storage.ts",
 			"kind": "upstream-patch",
 			"reason": "Hucode structurally detects SQLite fallback to memory so server-authoritative user data fails closed instead of losing writes",

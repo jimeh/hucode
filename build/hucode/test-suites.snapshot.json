@@ -1,5 +1,6 @@
 {
 	"electron": [
+		"src/vs/base/parts/ipc/test/electron-main/hucodeIpcElectron.test.ts",
 		"src/vs/base/test/browser/ui/dialog/hucodeDialogButtonOrder.test.ts",
 		"src/vs/code/test/browser/hucodeWebWorkbenchEntrypoint.test.ts",
 		"src/vs/hucode/test/browser/editorMigrationApplyService.test.ts",
