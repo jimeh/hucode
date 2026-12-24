@@ -2,6 +2,16 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.108 - 2026-12-24
+
+### Bug Fixes
+
+- **omni:** keep hosted workbench title bars in the active color (#252)
+- **omni:** keep unsaved edits in hosted workbenches (#254)
+- **omni:** make the Projects sidebar usable from the keyboard (#251)
+- **omni:** open Projects rows clicked during startup (#250)
+- **omni:** stop repeating file contents after a hosted reload (#253)
+
 ## 0.0.107 - 2026-12-21
 
 ### Features
