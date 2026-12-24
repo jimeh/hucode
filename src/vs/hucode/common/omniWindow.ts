@@ -14,7 +14,6 @@ import {
 import { VSBuffer } from '../../base/common/buffer.js';
 import { localize } from '../../nls.js';
 import { UriComponents } from '../../base/common/uri.js';
-import { ShutdownReason } from '../../workbench/services/lifecycle/common/lifecycle.js';
 import {
 	HucodeHostedWorkbenchRestorePolicy,
 	IHucodeRetainedWorkbench,
@@ -331,9 +330,5 @@ export interface IHucodeShellService {
 	setWorkspaceOverlayOcclusion(
 		windowId: number,
 		occluded: boolean
-	): Promise<void>;
-	shutdownWindowWorkspaces(
-		windowId: number,
-		reason: ShutdownReason
 	): Promise<void>;
 }

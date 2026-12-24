@@ -23,8 +23,14 @@ import { Client as MessagePortClient } from
 import { validatedIpcMain } from
 	'../../base/parts/ipc/electron-main/ipcMain.js';
 import { MessageChannelMain } from 'electron';
+import { basename } from '../../base/common/path.js';
 import { isLinux } from '../../base/common/platform.js';
 import { URI, UriComponents } from '../../base/common/uri.js';
+import { localize } from '../../nls.js';
+import { IBackupMainService } from
+	'../../platform/backup/electron-main/backup.js';
+import { IDialogMainService } from
+	'../../platform/dialogs/electron-main/dialogMainService.js';
 import { IEnvironmentMainService } from
 	'../../platform/environment/electron-main/environmentMainService.js';
 import { IConfigurationService } from
@@ -32,6 +38,8 @@ import { IConfigurationService } from
 import { ILogService } from '../../platform/log/common/log.js';
 import { ILifecycleMainService } from
 	'../../platform/lifecycle/electron-main/lifecycleMainService.js';
+import { IHucodeWindowUnloadRequest } from
+	'../../platform/lifecycle/electron-main/hucodeWindowUnloadParticipant.js';
 import { IProtocolMainService } from
 	'../../platform/protocol/electron-main/protocol.js';
 import { IProjectManagerMainService } from
@@ -71,10 +79,11 @@ import { ProjectSwitcherOmniSection } from
 import { IHucodeShellMainService } from './omniWindow.js';
 import { findWindowOnWorkspaceOrFolder } from
 	'../../platform/windows/electron-main/windowsFinder.js';
-import { ShutdownReason } from '../../workbench/services/lifecycle/common/lifecycle.js';
 import { IBrowserViewMainService } from
 	'../../platform/browserView/electron-main/browserViewMainService.js';
+import { getHostedUnloadReason } from './hostedWorkbenchUnload.js';
 import {
+	IHostedUnresponsiveWorkbenchRequest,
 	IHucodeHostedRestoreCandidate,
 	ResidentHostedWorkspacesController,
 } from './hostedWorkspacesController.js';
@@ -94,6 +103,7 @@ import {
 	HUCODE_HOSTED_SHELL_CHANNEL,
 	HUCODE_HOSTED_SHELL_PORT_REQUEST_CHANNEL,
 	HucodeHostedShellOperationOutcome,
+	HucodeHostedShellOperationResult,
 	IHucodeHostedShellBinding,
 	IHucodeHostedShellDelegate,
 	IHucodeHostedShellService,
@@ -129,6 +139,7 @@ import {
 	HucodeRegularWindowOwnershipLifetimes,
 	HucodeRegularWindowOwnershipReconciler,
 	type HucodeDesktopWorkbenchRouteOutcome,
+	type HucodeDesktopWorkbenchTransferOutcome,
 	type HucodeDesktopWorkbenchTransferRecoveryOutcome,
 	type IHucodeDesktopRestoreArbitrationSource,
 	type IHucodeDesktopWorkbenchOwnership,
@@ -226,8 +237,15 @@ export class HucodeShellMainService extends Disposable
 		private readonly projectManagerMainService: IProjectManagerMainService,
 		@ILifecycleMainService
 		private readonly lifecycleMainService: ILifecycleMainService,
+		@IBackupMainService
+		private readonly backupMainService: IBackupMainService,
+		@IDialogMainService
+		private readonly dialogMainService: IDialogMainService,
 	) {
 		super();
+		this.lifecycleMainService.setHucodeWindowUnloadParticipant({
+			unloadWindow: request => this.unloadHostedWorkbenches(request),
+		});
 		this.onboarding = new OnboardingMain(storageMainService.applicationStorage, () => this.logService.warn('Automatic onboarding skipped a malformed navigation record. Use Hucode: Open Onboarding to recover.'));
 		this._register(this.windowsMainService.onDidDestroyWindow(window => this.onboarding.release(window.id)));
 		this.ownershipCoordinator =
@@ -391,6 +409,7 @@ export class HucodeShellMainService extends Disposable
 				ownership,
 				request
 			),
+			showPendingOwner: ownership => this.showPendingHostedOwner(ownership),
 		});
 	}
 
@@ -577,7 +596,9 @@ export class HucodeShellMainService extends Disposable
 			},
 			publishAppearance: async (current, appearance) =>
 				controller.publishHostedShellAppearance(current, appearance),
-			closeSelf: current => controller.closeHostedShellSelf(current),
+			closeSelf: async current =>
+				await controller.closeHostedShellSelf(current) ||
+				this.getKeptHostedShellOutcome(controller, current),
 			reopenSelfInNormalWindow: current =>
 				this.reopenHostedShellSelf(controller, current),
 			reloadSelf: async current =>
@@ -610,15 +631,32 @@ export class HucodeShellMainService extends Disposable
 	private async reopenHostedShellSelf(
 		controller: ResidentHostedWorkspacesController,
 		binding: IHucodeHostedShellBinding
-	): Promise<boolean> {
+	): Promise<HucodeHostedShellOperationResult> {
 		if (controller.getHostedShellAuthorityState(binding).disposed) {
 			return false;
 		}
-		return this.transferHostedWorkspaceToRegular(
+		const outcome = await this.transferHostedWorkspaceToRegular(
 			controller,
 			binding.instanceId,
 			() => controller.closeHostedShellSelf(binding)
 		);
+		return outcome === 'vetoed'
+			? this.getKeptHostedShellOutcome(controller, binding)
+			: outcome === 'transferred';
+	}
+
+	/**
+	 * Outcome of a request that left its workbench running, for example because
+	 * the user cancelled. Nothing is wrong with the connection, so the request
+	 * must not read as unavailable.
+	 */
+	private getKeptHostedShellOutcome(
+		controller: ResidentHostedWorkspacesController,
+		binding: IHucodeHostedShellBinding
+	): HucodeHostedShellOperationResult {
+		return controller.getHostedShellAuthorityState(binding).disposed
+			? false
+			: HucodeHostedShellOperationOutcome.Superseded;
 	}
 
 	/** Accepts a privileged port only from an Omni shell's owner renderer. */
@@ -800,8 +838,6 @@ export class HucodeShellMainService extends Disposable
 			acquireEditorMigrationWriterLease: editorMigrationWriterLease.acquire,
 			validateEditorMigrationWriterLease: editorMigrationWriterLease.validate,
 			releaseEditorMigrationWriterLease: editorMigrationWriterLease.release,
-			shutdownWindowWorkspaces: reason =>
-				this.shutdownWindowWorkspaces(windowId, reason),
 		};
 	}
 
@@ -824,7 +860,7 @@ export class HucodeShellMainService extends Disposable
 				controller,
 				owner.instanceId,
 				() => controller.closeWorkspace(owner.instanceId)
-			) ? 'opened' : 'failed';
+			) === 'transferred' ? 'opened' : 'failed';
 		}
 		if (await this.focusNormalWindowByPath(folderUri.fsPath)) {
 			return 'opened';
@@ -1030,6 +1066,8 @@ export class HucodeShellMainService extends Disposable
 				},
 				focusHostedOwner: ownership =>
 					this.focusHostedOwnership(ownership),
+				showPendingOwner: ownership =>
+					this.showPendingHostedOwner(ownership),
 			});
 		} catch (error) {
 			return { kind: 'failed', error };
@@ -1071,6 +1109,18 @@ export class HucodeShellMainService extends Disposable
 		}
 		window.focus();
 		controller.focusWorkspace();
+	}
+
+	/** Shows the prompt of a workbench that asks before it moves elsewhere. */
+	private showPendingHostedOwner(
+		ownership: IHucodeDesktopWorkbenchOwnership
+	): void {
+		const { owner } = ownership;
+		if (owner.kind === 'hosted' && this.controllers.get(owner.windowId)
+			?.showWorkspaceWaitingOnUser(owner.instanceId)) {
+			this.windowsMainService.getWindowById(owner.windowId)?.focus();
+			this.controllers.get(owner.windowId)?.focusWorkspace();
+		}
 	}
 
 	private async focusHostedWorkspaceByPathWithContinuation(
@@ -1420,18 +1470,18 @@ export class HucodeShellMainService extends Disposable
 	): Promise<boolean> {
 		const controller = this.getOrCreateController(windowId);
 		await controller.ensureRestored();
-		return this.transferHostedWorkspaceToRegular(
+		return await this.transferHostedWorkspaceToRegular(
 			controller,
 			instanceId,
 			() => controller.closeWorkspace(instanceId)
-		);
+		) === 'transferred';
 	}
 
 	private async transferHostedWorkspaceToRegular(
 		controller: ResidentHostedWorkspacesController,
 		instanceId: string,
 		closeHostedOwner: () => Promise<boolean>
-	): Promise<boolean> {
+	): Promise<HucodeDesktopWorkbenchTransferOutcome['kind']> {
 		const findInstance = () => controller.getState().instances.find(
 			candidate =>
 				candidate.instanceId === instanceId &&
@@ -1440,20 +1490,20 @@ export class HucodeShellMainService extends Disposable
 		);
 		const instance = findInstance();
 		if (!instance) {
-			return false;
+			return 'failed';
 		}
 		const path = await resolveHucodeDesktopWorkbenchPath(
 			instance.worktreePath
 		);
 		// The instance can crash or unload while the path resolves.
 		if (!findInstance()) {
-			return false;
+			return 'failed';
 		}
 		const lookup = this.ownershipCoordinator.lookup(path);
 		if (lookup.kind !== 'current-owner' ||
 			lookup.ownership.owner.kind !== 'hosted' ||
 			lookup.ownership.owner.instanceId !== instanceId) {
-			return false;
+			return 'failed';
 		}
 		const outcome = await transferHucodeDesktopWorkbenchToRegularWindow({
 			coordinator: this.ownershipCoordinator,
@@ -1483,7 +1533,7 @@ export class HucodeShellMainService extends Disposable
 				instance.projectId
 			),
 		});
-		return outcome.kind === 'transferred';
+		return outcome.kind;
 	}
 
 	private async transferHostedAdmissionToRegular(
@@ -1680,32 +1730,54 @@ export class HucodeShellMainService extends Disposable
 			.setWorkspaceOverlayOcclusion(occluded);
 	}
 
-	async shutdownWindowWorkspaces(
-		windowId: number,
-		reason: ShutdownReason
-	): Promise<void> {
-		const controller = this.controllers.get(windowId);
+	/**
+	 * Unloads the workbenches hosted in a window that closes, quits or reloads,
+	 * once its shell has agreed. Resolves to `true` when one of them vetoed.
+	 */
+	private async unloadHostedWorkbenches(
+		{ window, reason, preparationId }: IHucodeWindowUnloadRequest
+	): Promise<boolean> {
+		const controller = this.controllers.get(window.id);
 		if (!controller) {
-			return;
+			return false;
 		}
 
-		await controller.shutdownAllWorkspaces(
-			this.toUnloadReason(reason)
-		);
+		let veto = true;
+		try {
+			veto = await controller.unloadAllWorkspaces(
+				getHostedUnloadReason(
+					reason,
+					this.windowsMainService.getWindowCount()
+				)
+			);
+			return veto;
+		} finally {
+			if (veto) {
+				// The shell already prepared to close and resets only on this.
+				window.send('vscode:onShutdownPreparationAbandoned', {
+					preparationId,
+				});
+			}
+		}
 	}
 
-	private toUnloadReason(reason: ShutdownReason): UnloadReason {
-		switch (reason) {
-			case ShutdownReason.QUIT:
-				return UnloadReason.QUIT;
-			case ShutdownReason.RELOAD:
-				return UnloadReason.RELOAD;
-			case ShutdownReason.LOAD:
-				return UnloadReason.LOAD;
-			case ShutdownReason.CLOSE:
-			default:
-				return UnloadReason.CLOSE;
-		}
+	/** Asks whether to go on without a workbench that stopped responding. */
+	private async confirmUnresponsiveWorkbench(
+		window: ICodeWindow,
+		{ worktreePath, reason }: IHostedUnresponsiveWorkbenchRequest
+	): Promise<boolean> {
+		const { response } = await this.dialogMainService.showMessageBox({
+			type: 'warning',
+			buttons: [
+				getUnresponsiveWorkbenchActionLabel(reason),
+				localize({ key: 'hostedWorkbenchStalled.cancel', comment: ['&& denotes a mnemonic'] }, "&&Cancel"),
+			],
+			defaultId: 1,
+			cancelId: 1,
+			message: localize('hostedWorkbenchStalled', "The workbench '{0}' is not responding", basename(worktreePath)),
+			detail: localize('hostedWorkbenchStalled.detail', "Its most recent unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
+		}, window.win ?? undefined);
+		return response === 0;
 	}
 
 	private getOrCreateController(
@@ -1799,6 +1871,10 @@ export class HucodeShellMainService extends Disposable
 						this.selectRestoreCandidateWinners(windowId, candidates),
 					beforeRestore: () => this.desktopWorkbenchMigrationSettled.p,
 					willRestart: () => this.lifecycleMainService.willRestart,
+					registerFolderBackup: folderUri =>
+						this.backupMainService.registerFolderBackup({ folderUri }),
+					confirmUnresponsive: request =>
+						this.confirmUnresponsiveWorkbench(window, request),
 				}
 			);
 		if (this.globalCatalog) {
@@ -2145,5 +2221,17 @@ export class HucodeShellMainService extends Disposable
 		}
 
 		store.set(id, nextValue);
+	}
+}
+
+function getUnresponsiveWorkbenchActionLabel(reason: UnloadReason): string {
+	switch (reason) {
+		case UnloadReason.RELOAD:
+			return localize({ key: 'hostedWorkbenchStalled.reload', comment: ['&& denotes a mnemonic'] }, "&&Reload Anyway");
+		case UnloadReason.QUIT:
+			return localize({ key: 'hostedWorkbenchStalled.quit', comment: ['&& denotes a mnemonic'] }, "&&Quit Anyway");
+		case UnloadReason.CLOSE:
+		case UnloadReason.LOAD:
+			return localize({ key: 'hostedWorkbenchStalled.close', comment: ['&& denotes a mnemonic'] }, "&&Close Anyway");
 	}
 }

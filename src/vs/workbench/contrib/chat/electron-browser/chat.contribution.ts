@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { timeout } from '../../../../base/common/async.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { resolve } from '../../../../base/common/path.js';
@@ -31,7 +31,7 @@ import { IChatEntitlementService } from '../../../services/chat/common/chatEntit
 import { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-browser/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
-import { ILifecycleService, ShutdownReason } from '../../../services/lifecycle/common/lifecycle.js';
+import { ILifecycleService, InternalBeforeShutdownEvent, ShutdownReason } from '../../../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
 import { ACTION_ID_NEW_CHAT, CHAT_OPEN_ACTION_ID, IChatViewOpenOptions } from '../browser/actions/chatActions.js';
 import '../browser/aiCustomization/copilotCanvases.contribution.js';
@@ -207,7 +207,7 @@ class ChatLifecycleHandler extends Disposable {
 		super();
 
 		this._register(lifecycleService.onBeforeShutdown(e => {
-			e.veto(this.shouldVetoShutdown(e.reason, e.willRestart === true), 'veto.chat');
+			e.veto(this.shouldVetoShutdown(e.reason, e.willRestart === true, (e as InternalBeforeShutdownEvent).token), 'veto.chat');
 		}));
 
 		this._register(unattendedRestartService.registerParticipant({
@@ -226,7 +226,7 @@ class ChatLifecycleHandler extends Disposable {
 		};
 	}
 
-	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean): Promise<boolean> {
+	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean, token: CancellationToken | undefined): Promise<boolean> {
 		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
@@ -236,6 +236,10 @@ class ChatLifecycleHandler extends Disposable {
 		const work = this.getShutdownWork();
 		if (!await shouldWarnForChatShutdown(work, effectiveReason, () => willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, work.inFlightRequests, willRestart))) {
 			return false;
+		}
+
+		if (token?.isCancellationRequested) {
+			return true; // Hucode: main withdrew the request from this hosted workbench
 		}
 
 		this.widgetService.revealWidget();

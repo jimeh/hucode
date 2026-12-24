@@ -9,6 +9,7 @@ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js'
 import { raceTimeout } from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { Emitter } from '../../base/common/event.js';
+import { Iterable } from '../../base/common/iterator.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
 import { FileAccess } from '../../base/common/network.js';
 import { isLinux, isMacintosh } from '../../base/common/platform.js';
@@ -98,6 +99,13 @@ import {
 	resolveHucodeDesktopWorkbenchPath,
 	resolveHucodeDesktopWorkbenchPaths,
 } from './desktopWorkbenchOwnership.js';
+import {
+	HostedLifecycleQueue,
+	HostedWorkbenchUnloadHandshake,
+	IHostedLifecycleOperationContext,
+	IHostedUnloadRenderer,
+	IHostedWorkspaceIpcMain,
+} from './hostedWorkbenchUnload.js';
 
 export interface IHostedWorkbenchView extends Electron.View {
 	readonly webContents: Electron.WebContents;
@@ -113,19 +121,12 @@ export interface IHostedWorkbenchViewFactory {
 	): IHostedWorkbenchView;
 }
 
-export interface IHostedWorkspaceIpcMain {
-	once(
-		channel: string,
-		listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void
-	): this;
-	removeListener(
-		channel: string,
-		listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void
-	): this;
-}
-
 export interface IResidentHostedWorkspacesControllerOptions {
 	readonly restorePolicy?: HucodeHostedWorkbenchRestorePolicy;
+	/**
+	 * How long a renderer may give no sign of life after a before-unload
+	 * request before it counts as unresponsive.
+	 */
 	readonly beforeUnloadTimeoutMs?: number;
 	readonly willUnloadTimeoutMs?: number;
 	readonly readyTimeoutMs?: number;
@@ -161,6 +162,25 @@ export interface IResidentHostedWorkspacesControllerOptions {
 	 * for an update or a relaunch. Defaults to `false`.
 	 */
 	readonly willRestart?: () => boolean;
+	/**
+	 * Registers a hosted folder for backups and returns its backup path. A
+	 * hosted workbench without one asks before it discards unsaved edits.
+	 */
+	readonly registerFolderBackup?: (folderUri: URI) => string;
+	/**
+	 * Asks the user whether to go on without an unresponsive workbench.
+	 * Defaults to keeping it.
+	 */
+	readonly confirmUnresponsive?: (
+		request: IHostedUnresponsiveWorkbenchRequest
+	) => Promise<boolean>;
+}
+
+/** A hosted workbench that stopped responding while it had to unload. */
+export interface IHostedUnresponsiveWorkbenchRequest {
+	readonly worktreePath: string;
+	/** What the user asked for, seen from the workbench. */
+	readonly reason: UnloadReason;
 }
 
 /** Full-view capture served as the shell placeholder while occluded. */
@@ -179,6 +199,29 @@ export interface IHucodeHostedRestoreCandidate {
 	readonly persistedActive: boolean;
 	readonly lastActiveAt?: number;
 }
+
+/**
+ * How a hosted workbench may be unloaded:
+ *
+ * - `prepared`: it agreed, and waits for will-unload or a rollback.
+ * - `terminate`: it did not respond, and the user goes on without it. It can
+ *   still recover, so its request has to be rolled back as well.
+ * - `gone`: it has no running renderer that could hold unsaved edits.
+ */
+type HostedUnloadDecision =
+	| {
+		readonly kind: 'prepared' | 'terminate';
+		readonly renderer: IHostedUnloadRenderer;
+		readonly preparationId: string;
+		/** The document that the decision is about. */
+		readonly documentGeneration: number;
+		/** Whether that document could have been edited at the time. */
+		readonly canHoldUnsavedEdits: boolean;
+	}
+	| { readonly kind: 'gone' };
+
+type HostedUnloadDecisions =
+	Map<IHostedWorkbenchInstance, HostedUnloadDecision>;
 
 /** Returns whether a file-system error makes a hosted folder unavailable. */
 export function isHostedWorkspaceFolderUnavailableError(
@@ -219,6 +262,12 @@ interface IHostedWorkbenchInstance {
 	 * same document only acquires or releases its hosted-shell connection.
 	 */
 	documentGeneration: number;
+	/**
+	 * The {@link documentGeneration} whose code last acquired a hosted-shell
+	 * connection. A document requests it before it renders any workbench part,
+	 * so one that never did cannot hold unsaved edits.
+	 */
+	connectedDocumentGeneration?: number;
 	appliedBounds?: IRectangle;
 	/**
 	 * Workspace identifier from the stat behind the latest hosted
@@ -226,6 +275,14 @@ interface IHostedWorkbenchInstance {
 	 */
 	workspace?: ISingleFolderWorkspaceIdentifier;
 	interruptedUnloadReloadGeneration?: number;
+	/**
+	 * Whether an unload of this workbench waits on the user, because it shows a
+	 * dialog or takes long to decide. Once set, it stays set until the
+	 * workbench answers.
+	 */
+	waitingOnUser?: boolean;
+	/** Whether the next end of the renderer process is deliberate. */
+	terminatingRenderer?: boolean;
 	ownership?: IHucodeDesktopWorkbenchOwnershipToken;
 	disposed: boolean;
 }
@@ -247,19 +304,6 @@ interface ICrashRecoveryOperation {
 type OmniFocusedSurface = 'shell' | 'workspace';
 
 const TRANSPARENT_HOSTED_BACKGROUND = '#00000000';
-
-function unloadReasonRank(reason: UnloadReason): number {
-	switch (reason) {
-		case UnloadReason.RELOAD:
-			return 0;
-		case UnloadReason.LOAD:
-			return 1;
-		case UnloadReason.CLOSE:
-			return 2;
-		case UnloadReason.QUIT:
-			return 3;
-	}
-}
 
 const defaultHostedWorkbenchViewFactory: IHostedWorkbenchViewFactory = {
 	createView(configObjectUrl, useCodeCache) {
@@ -324,9 +368,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private projectsSidebarOffset: Pick<IRectangle, 'x' | 'y'> | undefined;
 	private restored = false;
 	private shuttingDown = false;
-	private terminalShutdownRequested = false;
-	private shutdownReason: UnloadReason | undefined;
-	private shutdownPromise: Promise<void> | undefined;
+	private windowUnload: Promise<boolean> | undefined;
+	private readonly lifecycleQueue = new HostedLifecycleQueue();
 	private stateEmissionDeferrals = 0;
 	private stateEmissionPending = false;
 	private activationIntentGeneration = 0;
@@ -335,7 +378,6 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private catalogReconciledAfterRestore = false;
 	private lifecycleGeneration = 0;
 	private restorePromise: Promise<void> | undefined;
-	private oneTimeListenerTokenGenerator = 0;
 	/** Whether the active view is currently hidden for a shell overlay. */
 	private overlayOccluded = false;
 	/**
@@ -354,8 +396,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private windowFocusRestoreSurface: OmniFocusedSurface | undefined;
 	private readonly traceRestoreToStdout: boolean;
 	private readonly traceRestoreStartedAt: number;
-	private readonly beforeUnloadTimeoutMs: number;
-	private readonly willUnloadTimeoutMs: number;
+	private readonly unloadHandshake: HostedWorkbenchUnloadHandshake;
 	private readonly readyTimeoutMs: number;
 	private readonly createInstanceId: () => string;
 	private readonly now: () => number;
@@ -369,10 +410,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	) => Promise<IHucodeDesktopWorkbenchPath>;
 	private readonly beforeRestore: () => Promise<void>;
 	private readonly viewFactory: IHostedWorkbenchViewFactory;
-	private readonly ipc: IHostedWorkspaceIpcMain;
 	private readonly activateApplication: () => void;
 	private readonly stat: (path: string) => Promise<Stats>;
-	private readonly willRestart: () => boolean;
+	private readonly registerFolderBackup:
+		((folderUri: URI) => string) | undefined;
+	private readonly confirmUnresponsive: (
+		request: IHostedUnresponsiveWorkbenchRequest
+	) => Promise<boolean>;
 	/**
 	 * Per-path counter advanced by every synchronous `folderStatus` write, so
 	 * an asynchronous crash probe can detect that its result went stale.
@@ -415,12 +459,16 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.traceRestoreToStdout =
 			process.env.HUCODE_OMNI_RESTORE_TRACE === '1';
 		this.restorePolicy = options.restorePolicy ?? 'active';
-		this.beforeUnloadTimeoutMs =
-			options.beforeUnloadTimeoutMs ??
-			ResidentHostedWorkspacesController.BEFORE_UNLOAD_TIMEOUT_MS;
-		this.willUnloadTimeoutMs =
-			options.willUnloadTimeoutMs ??
-			ResidentHostedWorkspacesController.WILL_UNLOAD_TIMEOUT_MS;
+		this.unloadHandshake = new HostedWorkbenchUnloadHandshake({
+			windowId: this.window.id,
+			ipc: options.ipc ?? validatedIpcMain,
+			logService: this.logService,
+			willRestart: options.willRestart ?? (() => false),
+			silenceTimeoutMs: options.beforeUnloadTimeoutMs ??
+				ResidentHostedWorkspacesController.BEFORE_UNLOAD_TIMEOUT_MS,
+			willUnloadTimeoutMs: options.willUnloadTimeoutMs ??
+				ResidentHostedWorkspacesController.WILL_UNLOAD_TIMEOUT_MS,
+		});
 		this.readyTimeoutMs =
 			options.readyTimeoutMs ??
 			ResidentHostedWorkspacesController.READY_TIMEOUT_MS;
@@ -463,11 +511,12 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.traceRestoreStartedAt = this.now();
 		this.viewFactory = options.viewFactory ??
 			defaultHostedWorkbenchViewFactory;
-		this.ipc = options.ipc ?? validatedIpcMain;
 		this.activateApplication = options.activateApplication ??
 			defaultActivateApplication;
 		this.stat = options.stat ?? (path => fsPromises.stat(path));
-		this.willRestart = options.willRestart ?? (() => false);
+		this.registerFolderBackup = options.registerFolderBackup;
+		this.confirmUnresponsive = options.confirmUnresponsive ??
+			(async () => false);
 
 		const shellWebContents = this.window.win?.webContents;
 		if (shellWebContents) {
@@ -528,6 +577,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 
 		this.invalidateHostedShellBinding(instance);
+		instance.connectedDocumentGeneration = instance.documentGeneration;
+		// Starting up can take most of the silence budget of a pending unload.
+		this.unloadHandshake.notifyAlive(instance.instanceId);
 		return {
 			windowId: this.window.id,
 			instanceId: instance.instanceId,
@@ -629,13 +681,26 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	private updateWindowRestoreState(): void {
-		if (this.shuttingDown || !this.restored || !this.window.config) {
+		if (!this.shuttingDown) {
+			this.writeWindowRestoreState(this.getActiveInstance());
+		}
+	}
+
+	private writeWindowRestoreState(
+		activeInstance: IHostedWorkbenchInstance | undefined
+	): void {
+		if (!this.restored || !this.window.config) {
 			return;
 		}
 
 		this.window.config.omniActiveWorktreePath =
-			this.getActiveInstance()?.worktreePath;
-		this.window.config.omniResidentWorkspaces = this.getRestoreEntries();
+			activeInstance?.worktreePath;
+		this.window.config.omniResidentWorkspaces = createHostedWorkspaceRestoreEntries(
+			Array.from(this.instancesById.values()).filter(instance =>
+				!!instance.projectId
+			),
+			activeInstance?.instanceId
+		);
 		if (this.globalCatalogHydrated) {
 			this.window.config.omniWorkbenchOverlays =
 				this.retainedWorkbenches.all
@@ -671,15 +736,6 @@ export class ResidentHostedWorkspacesController extends Disposable {
 						: { lastActiveAt: retained.lastActiveAt }),
 				};
 			}
-		);
-	}
-
-	private getRestoreEntries(): IOmniWorkspaceRestoreEntry[] {
-		return createHostedWorkspaceRestoreEntries(
-			Array.from(this.instancesById.values()).filter(instance =>
-				!!instance.projectId
-			),
-			this.activeInstanceId
 		);
 	}
 
@@ -743,6 +799,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return;
 		}
 
+		this.unloadHandshake.notifyAlive(instanceId);
 		const state = getReadyHostedWorkspaceState(
 			instance,
 			this.activeInstanceId
@@ -1192,7 +1249,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			...retainedRecords.map(({ worktreePath }) => worktreePath),
 			...projectEntries.map(entry => entry.worktreePath),
 		], path => this.resolvePath(path));
-		if (this.isRestoreAbandoned()) {
+		if (await this.isRestoreAbandoned()) {
 			return;
 		}
 		const legacyCandidateIds = new Map(adoptedLegacyPaths.map(path => [
@@ -1222,7 +1279,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			})),
 		];
 		const selected = await this.selectRestoreCandidates(restoreCandidates);
-		if (this.isRestoreAbandoned()) {
+		if (await this.isRestoreAbandoned()) {
 			return;
 		}
 		// A catalog synchronization during the awaits above can remap a
@@ -1290,9 +1347,15 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					`makeActive=${entry.worktreePath === activeWorktreePath} ` +
 					`path=${entry.worktreePath}`
 				);
+				const folderStat = await this.getHostedWorkspaceFolderStat(
+					entry.worktreePath
+				);
+				if (await this.isRestoreAbandoned()) {
+					return;
+				}
 				await this.createOrRestoreInstance(
 					entry.worktreePath,
-					await this.getHostedWorkspaceFolderStat(entry.worktreePath),
+					folderStat,
 					resolvePath(entry.worktreePath),
 					entry.projectId,
 					entry.worktreePath === activeWorktreePath
@@ -1309,11 +1372,15 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				(b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
 			)) {
 				try {
+					const folderStat = await this.getHostedWorkspaceFolderStat(
+						entry.worktreePath
+					);
+					if (await this.isRestoreAbandoned()) {
+						return;
+					}
 					const instance = await this.createOrRestoreInstance(
 						entry.worktreePath,
-						await this.getHostedWorkspaceFolderStat(
-							entry.worktreePath
-						),
+						folderStat,
 						resolvePath(entry.worktreePath),
 						entry.projectId,
 						true
@@ -1338,11 +1405,16 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	/**
 	 * Abandons a restore after one of its awaits when the controller was
-	 * disposed or began shutting down. Continuing would create reservations
-	 * that nothing settles, and other windows waiting on them would hang.
+	 * disposed or its window unloaded. Continuing would create reservations
+	 * that nothing settles, and other windows waiting on them would hang. A
+	 * window unload that is still undecided is awaited first, because the
+	 * restore has to go on when the user cancels it.
 	 */
-	private isRestoreAbandoned(): boolean {
-		if (!this._store.isDisposed && !this.shuttingDown) {
+	private async isRestoreAbandoned(): Promise<boolean> {
+		const unloading = this.windowUnload;
+		const unloaded = !!unloading &&
+			!await unloading.catch(() => true /* vetoed */);
+		if (!unloaded && !this._store.isDisposed && !this.shuttingDown) {
 			return false;
 		}
 		this.restored = true;
@@ -1686,7 +1758,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					existing.ownership = undefined;
 				}
 				try {
-					await this.destroyInstance(existing, true, false);
+					this.destroyInstance(existing, true);
+					// Catalog updates and newer opens that the teardown triggered
+					// go first; everything below re-reads what they changed.
+					await Promise.resolve();
 				} catch (error) {
 					if (recoveryOperation) {
 						this.hostedWorkspaces.removeInstance(
@@ -2019,70 +2094,53 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	/** Gracefully unloads a ready renderer and leaves it dormant. */
 	async suspendWorkspace(instanceId: string): Promise<void> {
+		if (this.shuttingDown) {
+			return;
+		}
 		await this.ensureRestored();
 		const instance = this.instancesById.get(instanceId);
-		if (!instance || (
-			instance.state !== 'active' && instance.state !== 'loaded'
-		)) {
+		if (!instance) {
 			return;
 		}
 
-		await this.deferStateEmission(async () => {
-			const lifecycleGeneration = instance.lifecycleGeneration;
-			const suspended = await this.destroyInstance(
-				instance,
-				true,
-				true,
-				UnloadReason.CLOSE,
-				false,
-				lifecycleGeneration,
-				undefined,
-				false
-			);
-			if (!suspended) {
+		await this.runLifecycleOperation('suspend', instanceId, undefined, async context => {
+			if (instance.state !== 'active' && instance.state !== 'loaded' ||
+				!await this.unloadInstance(instance, context)) {
 				return;
 			}
 
-			// The release and seed below form one synchronous handoff; reuse the
-			// released key so no await can let another owner in between.
-			const dormantInstance: IHostedWorkbenchInstance = {
-				instanceId: this.createInstanceId(),
-				projectId: instance.projectId,
-				worktreePath: instance.worktreePath,
-				ownershipPath: instance.ownershipPath,
-				trustedProcessIds: new Set<number>(),
-				attached: false,
-				state: 'dormant',
-				visible: false,
-				focused: false,
-				lastActiveAt: instance.lastActiveAt,
-				lifecycleGeneration: 0,
-				connectionGeneration: 0,
-				documentGeneration: 0,
-				disposed: false,
-			};
-			this.releaseInstanceOwnership(instance);
-			if (!this.seedInstanceOwnership(dormantInstance)) {
-				this.markRetainedWorkbenchOwnershipConflict(
-					dormantInstance.worktreePath
-				);
-				this.emitState();
-				return;
-			}
-			this.hostedWorkspaces.addInstance(dormantInstance);
-
-			if (!this.getActiveInstance()) {
-				const nextActive = getMostRecentHostedWorkspace(
-					this.instancesById.values(),
-					undefined,
-					candidate => candidate.disposed
-				);
-				if (nextActive) {
-					this.activateInstance(nextActive);
+			this.batchStateEmission(() => {
+				this.destroyInstance(instance, true, false);
+				// The release and seed below form one synchronous handoff; reuse
+				// the released key so no await can let another owner in between.
+				const dormantInstance: IHostedWorkbenchInstance = {
+					instanceId: this.createInstanceId(),
+					projectId: instance.projectId,
+					worktreePath: instance.worktreePath,
+					ownershipPath: instance.ownershipPath,
+					trustedProcessIds: new Set<number>(),
+					attached: false,
+					state: 'dormant',
+					visible: false,
+					focused: false,
+					lastActiveAt: instance.lastActiveAt,
+					lifecycleGeneration: 0,
+					connectionGeneration: 0,
+					documentGeneration: 0,
+					disposed: false,
+				};
+				this.releaseInstanceOwnership(instance);
+				if (!this.seedInstanceOwnership(dormantInstance)) {
+					this.markRetainedWorkbenchOwnershipConflict(
+						dormantInstance.worktreePath
+					);
+					this.emitState();
 					return;
 				}
-			}
-			this.emitState();
+				this.hostedWorkspaces.addInstance(dormantInstance);
+				this.activateNextInstance();
+				this.emitState();
+			});
 		});
 	}
 
@@ -2101,29 +2159,12 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	async unloadRetainedWorkbench(workbenchId: string): Promise<void> {
-		await this.ensureRestored();
-		const record = this.retainedWorkbenches.getById(workbenchId);
-		if (!record) {
-			return;
-		}
-
-		await this.deferStateEmission(async () => {
-			const instance = this.hostedWorkspaces.getInstanceByPath(
-				URI.revive(record.folderUri).fsPath
+		await this.removeRetainedInstance('unload', workbenchId, record => {
+			const pendingAdoption = this.pendingWorkbenchAdoptions.delete(
+				this.getPendingWorkbenchPathKey(
+					URI.revive(record.folderUri).fsPath
+				)
 			);
-			if (instance && instance.state !== 'dormant') {
-				if (!await this.closeInstance(instance)) {
-					return;
-				}
-			} else if (instance) {
-				this.hostedWorkspaces.removeInstance(instance);
-				this.releaseInstanceOwnership(instance);
-			}
-			const worktreePath = URI.revive(record.folderUri).fsPath;
-			const pendingAdoption =
-				this.pendingWorkbenchAdoptions.delete(
-					this.getPendingWorkbenchPathKey(worktreePath)
-				);
 			if (record.sessionOnly || pendingAdoption) {
 				this.retainedWorkbenches.dismiss(workbenchId);
 			} else {
@@ -2131,34 +2172,92 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					desiredState: 'unloaded',
 				});
 			}
-			this.emitState();
 		});
 	}
 
 	async dismissRetainedWorkbench(workbenchId: string): Promise<void> {
+		await this.removeRetainedInstance('dismiss', workbenchId, record => {
+			this.retainedWorkbenches.dismiss(workbenchId);
+			this.pendingWorkbenchAdoptions.delete(
+				this.getPendingWorkbenchPathKey(
+					URI.revive(record.folderUri).fsPath
+				)
+			);
+		});
+	}
+
+	/**
+	 * Unloads the workbench of a retained record, if it has one, and then
+	 * applies what happens to the record. Only a running workbench can prompt,
+	 * so only that takes its turn in the lifecycle queue.
+	 */
+	private async removeRetainedInstance(
+		operation: 'unload' | 'dismiss',
+		workbenchId: string,
+		updateRecord: (record: IHucodeRetainedWorkbench) => void
+	): Promise<void> {
+		if (this.shuttingDown) {
+			return;
+		}
 		await this.ensureRestored();
 		const record = this.retainedWorkbenches.getById(workbenchId);
-		if (!record) {
+		if (!record || this.shuttingDown) {
 			return;
 		}
 
-		await this.deferStateEmission(async () => {
-			const worktreePath = URI.revive(record.folderUri).fsPath;
-			const instance = this.hostedWorkspaces.getInstanceByPath(worktreePath);
-			if (instance && instance.state !== 'dormant') {
-				if (!await this.closeInstance(instance)) {
-					return;
-				}
-			} else if (instance) {
+		const getInstance = () => this.hostedWorkspaces.getInstanceByPath(
+			URI.revive(record.folderUri).fsPath
+		);
+		const removeWithoutRenderer = () => this.batchStateEmission(() => {
+			const instance = getInstance();
+			if (instance) {
 				this.hostedWorkspaces.removeInstance(instance);
 				this.releaseInstanceOwnership(instance);
 			}
-			this.retainedWorkbenches.dismiss(workbenchId);
-			this.pendingWorkbenchAdoptions.delete(
-				this.getPendingWorkbenchPathKey(worktreePath)
-			);
+			updateRecord(record);
 			this.emitState();
 		});
+		const hasRenderer = () => {
+			const instance = getInstance();
+			return !!instance && instance.state !== 'dormant';
+		};
+		if (!hasRenderer()) {
+			removeWithoutRenderer();
+			return;
+		}
+		await this.runLifecycleOperation(operation, workbenchId, undefined, async context => {
+			if (!hasRenderer()) {
+				removeWithoutRenderer();
+				return;
+			}
+			await this.closeInstance(
+				getInstance()!,
+				context,
+				() => updateRecord(record)
+			);
+		});
+	}
+
+	/** Runs one operation that can prompt, unless the window is unloading. */
+	private runLifecycleOperation<T>(
+		operation: 'close' | 'suspend' | 'unload' | 'dismiss' | 'reload',
+		id: string,
+		notPerformed: T,
+		perform: (context: IHostedLifecycleOperationContext) => Promise<T>
+	): Promise<T> {
+		return this.shuttingDown
+			? Promise.resolve(notPerformed)
+			: this.lifecycleQueue.run(`${operation}:${id}`, notPerformed, perform);
+	}
+
+	/** Emits one state change for everything a synchronous operation changes. */
+	private batchStateEmission(operation: () => void): void {
+		this.stateEmissionDeferrals++;
+		try {
+			operation();
+		} finally {
+			this.endStateEmissionDeferral();
+		}
 	}
 
 	private async deferStateEmission<T>(operation: () => Promise<T>): Promise<T> {
@@ -2166,11 +2265,15 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		try {
 			return await operation();
 		} finally {
-			this.stateEmissionDeferrals--;
-			if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
-				this.stateEmissionPending = false;
-				this.emitState();
-			}
+			this.endStateEmissionDeferral();
+		}
+	}
+
+	private endStateEmissionDeferral(): void {
+		this.stateEmissionDeferrals--;
+		if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
+			this.stateEmissionPending = false;
+			this.emitState();
 		}
 	}
 
@@ -2424,7 +2527,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		if (!workspaceFolderStat) {
 			if (pendingInstance) {
 				if (pendingInstance.view || pendingInstance.attached) {
-					await this.destroyInstance(pendingInstance, true, false);
+					this.destroyInstance(pendingInstance, true);
 				} else {
 					this.hostedWorkspaces.removeInstance(pendingInstance);
 					this.releaseInstanceOwnership(pendingInstance);
@@ -2527,8 +2630,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 		try {
 			await this.attachInstance(instance, makeActive, workspaceFolderStat);
+			// A window unload disposes the instance. While one is undecided, the
+			// attach completes normally, because the user can still cancel it.
 			if (
-				this.shuttingDown ||
 				instance.disposed ||
 				this.hostedWorkspaces.getInstanceByPath(worktreePath) !==
 				instance
@@ -2541,11 +2645,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					(pendingSnapshot?.lifecycleGeneration ?? 0) &&
 					this.activeInstanceId !== instance.instanceId;
 				if (requestStillOwnsInstance) {
-					await this.destroyInstance(
-						instance,
-						true,
-						false
-					);
+					this.destroyInstance(instance, true);
 					if (pendingSnapshot) {
 						const restoredInstance: IHostedWorkbenchInstance = {
 							instanceId: pendingSnapshot.instanceId,
@@ -2592,7 +2692,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				return undefined;
 			}
 			if (!this.publishInstanceOwnership(instance)) {
-				await this.destroyInstance(instance, true, false);
+				this.destroyInstance(instance, true);
 				return undefined;
 			}
 
@@ -2600,7 +2700,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				`instance:attached makeActive=${makeActive} state=${instance.state}`,
 				instance
 			);
-			if (makeActive && canActivate() && (
+			if (makeActive && !this.shuttingDown && canActivate() && (
 				activationIntent === undefined ||
 				activationIntent === this.activationIntentGeneration
 			)) {
@@ -2617,7 +2717,6 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return instance;
 		} catch (error) {
 			if (
-				this.shuttingDown ||
 				instance.disposed ||
 				this.hostedWorkspaces.getInstanceByPath(worktreePath) !==
 				instance
@@ -2629,7 +2728,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				const crashRecorded = this.markRetainedWorkbenchCrashed(
 					instance.worktreePath
 				);
-				await this.destroyInstance(instance, true, false);
+				this.destroyInstance(instance, true);
 				if (instance.instanceId === this.activeInstanceId) {
 					this.activeInstanceId =
 						previousActiveInstanceId !== instance.instanceId
@@ -2786,6 +2885,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			}
 			this.trustView(instance);
 		});
+		// As for a regular window, the lifecycle handshake decides whether a
+		// workbench unloads, not DOM events in it or in its iframes.
+		view.webContents.on('will-prevent-unload', event =>
+			event.preventDefault());
 		view.webContents.on('render-process-gone', () => {
 			if (!this.instancesById.has(instance.instanceId) ||
 				instance.disposed) {
@@ -2795,6 +2898,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			this.untrustView(instance);
 			this.browserViewMainService
 				.destroyBrowserViewsForHostedWebContents(webContentsId);
+			if (instance.terminatingRenderer) {
+				instance.terminatingRenderer = false;
+				return;
+			}
 			this.setViewVisible(instance, false);
 			this.markInstanceOwnershipRecovering(instance);
 			void this.markRetainedWorkbenchCrashed(instance.worktreePath);
@@ -2962,7 +3069,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					this.userDataProfilesMainService.defaultProfile,
 			},
 			workspace,
-			backupPath: undefined,
+			// The key a regular window uses for this folder, so unsaved edits
+			// follow the folder wherever it opens next.
+			backupPath: this.registerFolderBackup?.(workspace.uri),
 			filesToOpenOrCreate: undefined,
 			filesToDiff: undefined,
 			filesToMerge: undefined,
@@ -2982,12 +3091,42 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance: IHostedWorkbenchInstance,
 		activationIntent?: number
 	): boolean {
+		if (this.shuttingDown && !instance.waitingOnUser) {
+			return false;
+		}
 		if (activationIntent === undefined) {
 			activationIntent = ++this.activationIntentGeneration;
 		} else if (activationIntent !== this.activationIntentGeneration) {
 			return false;
 		}
-		instance.lifecycleGeneration = ++this.lifecycleGeneration;
+		this.showInstance(instance);
+		return true;
+	}
+
+	/** Activates the most recent workbench when none is active. */
+	private activateNextInstance(): void {
+		const nextActive = this.getActiveInstance()
+			? undefined
+			: getMostRecentHostedWorkspace(
+				this.instancesById.values(),
+				undefined,
+				instance => instance.disposed
+			);
+		if (nextActive) {
+			this.activationIntentGeneration++;
+			this.showInstance(nextActive);
+		}
+	}
+
+	/**
+	 * Makes an instance the visible workbench. This supersedes an unload of it,
+	 * except while that unload waits on the user: showing the prompt must not
+	 * cancel what it asks about.
+	 */
+	private showInstance(instance: IHostedWorkbenchInstance): void {
+		if (!instance.waitingOnUser) {
+			instance.lifecycleGeneration = ++this.lifecycleGeneration;
+		}
 		this.traceRestore(
 			`activate:start previousActive=${this.activeInstanceId ?? '<none>'}`,
 			instance
@@ -3018,6 +3157,24 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			lastActiveAt: instance.lastActiveAt,
 		});
 		this.traceRestore(`activate:complete state=${instance.state}`, instance);
+	}
+
+	/**
+	 * Shows and focuses a workbench whose unload waits on a dialog in it.
+	 * Returns whether it does.
+	 */
+	showWorkspaceWaitingOnUser(instanceId: string): boolean {
+		const instance = this.instancesById.get(instanceId);
+		if (!instance?.waitingOnUser) {
+			return false;
+		}
+		if (instance.instanceId !== this.activeInstanceId || !instance.visible) {
+			this.showInstance(instance);
+		}
+		if (!this.window.win?.isFocused()) {
+			this.windowFocusRestoreSurface = 'workspace';
+		}
+		this.focusWorkspace();
 		return true;
 	}
 
@@ -3038,149 +3195,360 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	async closeWorkspace(instanceId?: string): Promise<boolean> {
+		if (this.shuttingDown) {
+			return false;
+		}
 		await this.ensureRestored();
 
 		const target = instanceId
 			? this.instancesById.get(instanceId)
 			: this.getActiveInstance();
-		if (!target) {
-			return false;
-		}
-		const retained = this.retainedWorkbenches.getByUri(
-			URI.file(target.worktreePath)
-		);
-		if (!retained) {
-			return this.closeInstance(target);
-		}
-		return this.deferStateEmission(async () => {
-			const closed = await this.closeInstance(target);
-			if (closed) {
-				this.retainedWorkbenches.update(retained.id, {
-					desiredState: 'unloaded',
-				});
-				this.emitState();
-			}
-			return closed;
-		});
+		return !!target && this.closeInstanceByRequest(target);
 	}
 
 	async closeHostedShellSelf(
 		binding: IHucodeHostedShellBinding
 	): Promise<boolean> {
 		const instance = this.getBoundHostedShellInstance(binding);
-		if (!instance) {
-			return false;
-		}
-		const retained = this.retainedWorkbenches.getByUri(
-			URI.file(instance.worktreePath)
+		return !!instance && this.closeInstanceByRequest(
+			instance,
+			binding.connectionGeneration
 		);
-		return this.deferStateEmission(async () => {
-			const closed = await this.closeInstance(
-				instance,
-				binding.connectionGeneration
-			);
-			if (closed && retained) {
-				this.retainedWorkbenches.update(retained.id, {
-					desiredState: 'unloaded',
-				});
-				this.emitState();
-			}
-			return closed;
-		});
 	}
 
-	private async closeInstance(
+	private closeInstanceByRequest(
 		target: IHostedWorkbenchInstance,
 		expectedConnectionGeneration?: number
 	): Promise<boolean> {
-		const lifecycleGeneration = target.lifecycleGeneration;
-		const closed = await this.destroyInstance(
-			target,
-			true,
-			true,
-			UnloadReason.CLOSE,
+		return this.runLifecycleOperation(
+			'close',
+			target.instanceId,
 			false,
-			lifecycleGeneration,
-			expectedConnectionGeneration
+			context => this.closeInstance(target, context, () => {
+				const retained = this.retainedWorkbenches.getByUri(
+					URI.file(target.worktreePath)
+				);
+				if (retained) {
+					this.retainedWorkbenches.update(retained.id, {
+						desiredState: 'unloaded',
+					});
+				}
+			}, expectedConnectionGeneration)
 		);
-		if (!closed) {
+	}
+
+	/**
+	 * Unloads and removes a workbench. `onRemoved` runs together with the
+	 * removal, so observers never see one without the other.
+	 */
+	private async closeInstance(
+		target: IHostedWorkbenchInstance,
+		context: IHostedLifecycleOperationContext,
+		onRemoved: () => void,
+		expectedConnectionGeneration?: number
+	): Promise<boolean> {
+		if (!await this.unloadInstance(
+			target,
+			context,
+			expectedConnectionGeneration
+		)) {
 			return false;
 		}
 
-		if (!this.getActiveInstance()) {
-			const nextActive = getMostRecentHostedWorkspace(
-				this.instancesById.values(),
-				undefined,
-				instance => instance.disposed
-			);
-			if (nextActive) {
-				this.activateInstance(nextActive);
-			} else {
-				this.emitState();
-			}
-		} else {
+		this.batchStateEmission(() => {
+			this.destroyInstance(target, true);
+			onRemoved();
+			this.activateNextInstance();
 			this.emitState();
+		});
+		return true;
+	}
+
+	/**
+	 * Asks one workbench to unload and lets it shut down. Resolves to whether
+	 * the caller may now remove it. Activating the workbench meanwhile keeps
+	 * it, unless it was only shown to answer its own prompt.
+	 */
+	private async unloadInstance(
+		instance: IHostedWorkbenchInstance,
+		context: IHostedLifecycleOperationContext,
+		expectedConnectionGeneration?: number
+	): Promise<boolean> {
+		const isRemoved = () => !this.isCurrentInstance(instance);
+		if (isRemoved()) {
+			return false;
+		}
+		const lifecycleGeneration = instance.lifecycleGeneration;
+		const isSuperseded = () => isRemoved() ||
+			instance.lifecycleGeneration !== lifecycleGeneration ||
+			expectedConnectionGeneration !== undefined &&
+			instance.connectionGeneration !== expectedConnectionGeneration;
+		if (isSuperseded()) {
+			return false;
+		}
+
+		const decisions: HostedUnloadDecisions = new Map();
+		if (!await this.prepareInstances(
+			() => [instance],
+			UnloadReason.CLOSE,
+			decisions
+		)) {
+			context.vetoed = true;
+			return false;
+		}
+		const decision = decisions.get(instance);
+		if (!decision || decision.kind === 'gone') {
+			return !isRemoved();
+		}
+		const { renderer, preparationId } = decision;
+		if (decision.kind === 'terminate') {
+			if (!isRemoved()) {
+				await this.terminateRenderer(instance, renderer);
+			}
+			return !isRemoved();
+		}
+
+		if (isSuperseded()) {
+			if (!await this.unloadHandshake.abandon(
+				renderer,
+				preparationId
+			)) {
+				await this.reloadInstanceAfterInterruptedUnload(instance);
+			}
+			return false;
+		}
+		await this.unloadHandshake.willUnload(
+			renderer,
+			UnloadReason.CLOSE,
+			preparationId
+		);
+		if (isSuperseded()) {
+			await this.reloadInstanceAfterInterruptedUnload(instance);
+			return false;
 		}
 		return true;
 	}
 
-	private async destroyInstance(
-		instance: IHostedWorkbenchInstance,
-		removeFromMaps: boolean,
-		graceful: boolean = true,
-		reason: UnloadReason = UnloadReason.CLOSE,
-		ignoreUnloadVeto: boolean = false,
-		expectedLifecycleGeneration?: number,
-		expectedConnectionGeneration?: number,
-		releaseOwnership = true
+	private isCurrentInstance(instance: IHostedWorkbenchInstance): boolean {
+		return !instance.disposed && this.hostedWorkspaces.getInstanceByPath(
+			instance.worktreePath
+		) === instance;
+	}
+
+	private getUnloadRenderer(
+		instance: IHostedWorkbenchInstance
+	): IHostedUnloadRenderer | undefined {
+		const webContents = this.getLiveWebContents(instance);
+		return webContents && instance.state !== 'crashed'
+			? {
+				instanceId: instance.instanceId,
+				worktreePath: instance.worktreePath,
+				webContents,
+			}
+			: undefined;
+	}
+
+	/**
+	 * Asks workbenches one after the other until the decision about each of them
+	 * holds at the same time, so the caller can act on all of them right away.
+	 * A decision can become outdated while another workbench asks the user, or
+	 * while the caller waited for something else: the renderer can end or load
+	 * a new document, and one that was silent can recover.
+	 *
+	 * Resolves to `false` when a workbench vetoed. `decisions` then holds what
+	 * the caller has to roll back.
+	 */
+	private async prepareInstances(
+		getInstances: () => Iterable<IHostedWorkbenchInstance>,
+		reason: UnloadReason,
+		decisions: HostedUnloadDecisions
 	): Promise<boolean> {
-		if (graceful) {
-			const unloadResult = await this.unloadInRenderer(
-				instance,
-				reason,
-				ignoreUnloadVeto,
-				() => (
-					expectedLifecycleGeneration !== undefined && (
-						instance.lifecycleGeneration !==
-						expectedLifecycleGeneration ||
-						instance.disposed ||
-						this.hostedWorkspaces.getInstanceByPath(
-							instance.worktreePath
-						) !== instance
-					)
-				) || (
-						expectedConnectionGeneration !== undefined &&
-						instance.connectionGeneration !==
-						expectedConnectionGeneration
-					)
-			);
-			if (unloadResult === 'reload-required') {
-				await this.reloadInstanceAfterInterruptedUnload(instance);
-				return false;
-			}
-			if (unloadResult === 'superseded') {
-				return false;
-			}
-			if (unloadResult === 'before-unload-failed') {
-				this.logService.trace(
-					'[HucodeShellMainService] Hosted workspace unload ' +
-					`preparation failed for ${instance.worktreePath}.`
+		// Workbenches known to be silent since the last wait.
+		let silent = new Set<IHostedWorkbenchInstance>();
+		while (true) {
+			const next = Iterable.find(getInstances(), instance =>
+				!this.isCurrentDecision(instance, decisions.get(instance)));
+			if (next) {
+				this.withdrawDecision(next, decisions);
+				const renderer = this.getUnloadRenderer(next);
+				if (!renderer) {
+					decisions.set(next, { kind: 'gone' });
+					continue;
+				}
+				const decision = await this.prepareInstance(
+					next,
+					renderer,
+					reason
 				);
-				return false;
-			}
-			if (unloadResult === 'vetoed') {
-				if (!ignoreUnloadVeto) {
-					this.logService.trace(
-						'[HucodeShellMainService] Hosted workspace unload ' +
-						`vetoed for ${instance.worktreePath}.`
-					);
+				if (!decision) {
 					return false;
 				}
-
-				this.logIgnoredShutdownUnloadVeto(instance);
+				decisions.set(next, decision);
+				silent = new Set(decision.kind === 'terminate' ? [next] : []);
+				continue;
 			}
-		}
 
+			const terminating = Array.from(decisions).flatMap(
+				([instance, decision]) => decision.kind === 'terminate'
+					? [{ instance, renderer: decision.renderer }]
+					: []
+			);
+			if (terminating.every(({ instance }) => silent.has(instance))) {
+				return true;
+			}
+			silent = new Set();
+			await Promise.all(terminating.map(async ({ instance, renderer }) => {
+				if (await this.unloadHandshake.isResponsive(renderer)) {
+					this.withdrawDecision(instance, decisions);
+				} else {
+					silent.add(instance);
+				}
+			}));
+		}
+	}
+
+	/** Whether a decision still describes the workbench it was made about. */
+	private isCurrentDecision(
+		instance: IHostedWorkbenchInstance,
+		decision: HostedUnloadDecision | undefined
+	): boolean {
+		if (!decision) {
+			return false;
+		}
+		if (decision.kind === 'gone') {
+			return !this.getUnloadRenderer(instance);
+		}
+		return this.isDecisionReachable(instance, decision) && (
+			decision.kind === 'prepared' ||
+			decision.canHoldUnsavedEdits ||
+			!this.canHoldUnsavedEdits(instance)
+		);
+	}
+
+	/** Whether the document that received the request is still running. */
+	private isDecisionReachable(
+		instance: IHostedWorkbenchInstance,
+		decision: Exclude<HostedUnloadDecision, { kind: 'gone' }>
+	): boolean {
+		return this.getUnloadRenderer(instance)?.webContents ===
+			decision.renderer.webContents &&
+			instance.documentGeneration === decision.documentGeneration;
+	}
+
+	/** Forgets a decision and lets its workbench go on, if it still runs. */
+	private withdrawDecision(
+		instance: IHostedWorkbenchInstance,
+		decisions: HostedUnloadDecisions
+	): void {
+		const decision = decisions.get(instance);
+		decisions.delete(instance);
+		if (decision && decision.kind !== 'gone' &&
+			this.isDecisionReachable(instance, decision)) {
+			// The handshake logs a missing reply. Nothing waits for it, because
+			// a silent workbench may never answer.
+			void this.unloadHandshake.abandon(
+				decision.renderer,
+				decision.preparationId
+			);
+		}
+	}
+
+	/** Lets one workbench shut down, or ends it when it is still silent. */
+	private async commitDecision(
+		instance: IHostedWorkbenchInstance,
+		decision: HostedUnloadDecision,
+		reason: UnloadReason
+	): Promise<void> {
+		if (decision.kind === 'prepared') {
+			await this.unloadHandshake.willUnload(
+				decision.renderer,
+				reason,
+				decision.preparationId
+			);
+		} else if (decision.kind === 'terminate') {
+			await this.terminateRenderer(instance, decision.renderer);
+		}
+	}
+
+	/**
+	 * Runs the before-unload phase of one workbench, including what the user
+	 * decides about it. A workbench that asks is shown, and one that stopped
+	 * responding is asked about in a native dialog. Resolves to `undefined`
+	 * when the workbench stays.
+	 */
+	private async prepareInstance(
+		instance: IHostedWorkbenchInstance,
+		renderer: IHostedUnloadRenderer,
+		reason: UnloadReason
+	): Promise<HostedUnloadDecision | undefined> {
+		let answeredGeneration: number | undefined;
+		const { outcome, preparationId } = await this.unloadHandshake.beforeUnload(
+			renderer,
+			reason,
+			{
+				onWaitingOnUser: () => {
+					instance.waitingOnUser = true;
+					this.showWorkspaceWaitingOnUser(instance.instanceId);
+				},
+				onDidAnswer: () =>
+					answeredGeneration = instance.documentGeneration,
+				onUnresponsive: async answered =>
+					!answered && !this.canHoldUnsavedEdits(instance) ||
+					this.confirmUnresponsive({
+						worktreePath: instance.worktreePath,
+						reason,
+					}),
+			}
+		).finally(() => instance.waitingOnUser = false);
+		switch (outcome) {
+			case 'ready':
+			case 'unresponsive':
+				return {
+					kind: outcome === 'ready' ? 'prepared' : 'terminate',
+					renderer,
+					preparationId,
+					documentGeneration:
+						answeredGeneration ?? instance.documentGeneration,
+					canHoldUnsavedEdits: this.canHoldUnsavedEdits(instance),
+				};
+			case 'gone':
+				return { kind: 'gone' };
+			case 'vetoed':
+				this.logService.trace(
+					'[HucodeShellMainService] Hosted workspace unload ' +
+					`vetoed for ${instance.worktreePath}.`
+				);
+				return undefined;
+		}
+	}
+
+	/**
+	 * Whether the current document can have been edited. A workbench counts as
+	 * loading until some time after that, so its state alone cannot tell.
+	 */
+	private canHoldUnsavedEdits(instance: IHostedWorkbenchInstance): boolean {
+		return instance.state !== 'loading' ||
+			instance.connectedDocumentGeneration === instance.documentGeneration;
+	}
+
+	/** Ends a stuck renderer without recording it as a crash. */
+	private async terminateRenderer(
+		instance: IHostedWorkbenchInstance,
+		renderer: IHostedUnloadRenderer
+	): Promise<void> {
+		instance.terminatingRenderer = true;
+		try {
+			await this.unloadHandshake.terminate(renderer);
+		} finally {
+			instance.terminatingRenderer = false;
+		}
+	}
+
+	private destroyInstance(
+		instance: IHostedWorkbenchInstance,
+		removeFromMaps: boolean,
+		releaseOwnership = true
+	): void {
 		instance.disposed = true;
 		instance.state = 'unloaded';
 		instance.focused = false;
@@ -3211,8 +3579,6 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		if (releaseOwnership) {
 			this.releaseInstanceOwnership(instance);
 		}
-
-		return true;
 	}
 
 	private getPendingWorkbenchPathKey(worktreePath: string): string {
@@ -3243,9 +3609,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private async reloadInstanceAfterInterruptedUnload(
 		instance: IHostedWorkbenchInstance
 	): Promise<void> {
-		const ownsPath = () => !instance.disposed &&
-			this.hostedWorkspaces.getInstanceByPath(instance.worktreePath) ===
-			instance;
+		const ownsPath = () => this.isCurrentInstance(instance);
 		if (
 			!ownsPath() ||
 			instance.interruptedUnloadReloadGeneration ===
@@ -3282,89 +3646,112 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			'[HucodeShellMainService] Reloading hosted workspace after an ' +
 			`interrupted unload for ${instance.worktreePath}.`
 		);
+		this.startReload(instance, webContents);
+	}
+
+	/** Reloads a renderer whose configuration was just refreshed. */
+	private startReload(
+		instance: IHostedWorkbenchInstance,
+		webContents: Electron.WebContents
+	): void {
+		const wasCrashed = instance.state === 'crashed';
 		instance.state = 'loading';
 		webContents.reload();
+		if (wasCrashed) {
+			this.publishInstanceOwnership(instance);
+			const retained = this.retainedWorkbenches.getByUri(
+				URI.file(instance.worktreePath)
+			);
+			if (retained) {
+				this.updateRetainedWorkbenchFolderStatus(retained, {
+					desiredState: 'loaded',
+					folderStatus: undefined,
+				});
+			}
+			this.setViewVisible(
+				instance,
+				instance.instanceId === this.activeInstanceId
+			);
+		}
 		this.emitState();
 	}
 
-	shutdownAllWorkspaces(reason: UnloadReason): Promise<void> {
-		if (
-			this.shutdownReason === undefined ||
-			unloadReasonRank(reason) > unloadReasonRank(this.shutdownReason)
-		) {
-			this.shutdownReason = reason;
-		}
-		if (
-			reason === UnloadReason.CLOSE ||
-			reason === UnloadReason.QUIT
-		) {
-			this.terminalShutdownRequested = true;
-		}
-		if (this.shutdownPromise) {
-			return this.shutdownPromise;
-		}
-
-		this.updateWindowRestoreState();
-		this.shuttingDown = true;
-		const instances = Array.from(this.instancesById.values())
-			.filter(instance => !instance.disposed ||
-				!!instance.view ||
-				!!instance.configObjectUrl);
-		const shutdown = Promise.resolve().then(
-			() => this.runShutdown(
-				instances,
-				() => this.shutdownReason ?? reason
-			)
-		);
-		this.shutdownPromise = shutdown;
-		const releaseShutdown = (failed: boolean) => {
-			if (this.shutdownPromise === shutdown) {
-				if (failed || !this.terminalShutdownRequested) {
-					this.shutdownPromise = undefined;
-				}
-				if (!this.terminalShutdownRequested) {
-					this.shutdownReason = undefined;
-					this.shuttingDown = false;
-				}
-			}
-		};
-		void shutdown.then(
-			() => releaseShutdown(false),
-			() => releaseShutdown(true)
-		);
-		return shutdown;
+	/**
+	 * Unloads every hosted workbench because the window closes, quits or
+	 * reloads. Resolves to `true` when one of them vetoed; the window and all
+	 * its workbenches then stay usable. After `CLOSE` and `QUIT` the controller
+	 * accepts no further opens.
+	 */
+	unloadAllWorkspaces(reason: UnloadReason): Promise<boolean> {
+		return this.windowUnload ??= this.doUnloadAllWorkspaces(reason)
+			.finally(() => this.windowUnload = undefined);
 	}
 
-	private async runShutdown(
-		instances: readonly IHostedWorkbenchInstance[],
-		getReason: () => UnloadReason
-	): Promise<void> {
-		const unloadInstances = instances.filter(instance => !instance.disposed);
-		const unloadResults = await Promise.allSettled(
-			unloadInstances.map(instance =>
-				this.unloadInRenderer(
-					instance,
-					getReason(),
-					true,
-					undefined,
-					getReason
-				)
-			)
-		);
-		let firstFailure: { readonly error: unknown } | undefined;
-		for (let index = 0; index < unloadInstances.length; index++) {
-			const unloadResult = unloadResults[index];
-			if (unloadResult.status === 'rejected') {
-				firstFailure ??= { error: unloadResult.reason };
-			} else if (unloadResult.value === 'vetoed') {
-				this.logIgnoredShutdownUnloadVeto(unloadInstances[index]);
+	private async doUnloadAllWorkspaces(
+		reason: UnloadReason
+	): Promise<boolean> {
+		// Record what to restore before a prompt can change what is shown. A
+		// retry after everything was unloaded has nothing left to record.
+		const activeInstance = this.getActiveInstance();
+		const alreadyUnloaded = this.shuttingDown;
+		this.updateWindowRestoreState();
+		this.shuttingDown = true;
+
+		const decisions: HostedUnloadDecisions = new Map();
+		let committed = false;
+		try {
+			if (await this.lifecycleQueue.drain()) {
+				return true;
+			}
+			if (!alreadyUnloaded) {
+				// The operation that was still running can have removed a
+				// workbench.
+				this.writeWindowRestoreState(
+					activeInstance && this.isCurrentInstance(activeInstance)
+						? activeInstance
+						: this.getActiveInstance()
+				);
+			}
+
+			const isLive = (instance: IHostedWorkbenchInstance) =>
+				!instance.disposed && !!instance.view;
+			const activeInstances = activeInstance ? [activeInstance] : [];
+			if (!await this.prepareInstances(
+				() => Iterable.filter(Iterable.concat(
+					activeInstances,
+					this.instancesById.values()
+				), isLive),
+				reason,
+				decisions
+			)) {
+				return true;
+			}
+
+			committed = true;
+			await Promise.allSettled(Array.from(decisions,
+				([instance, decision]) =>
+					this.commitDecision(instance, decision, reason)));
+			this.destroyAllInstances();
+			return false;
+		} finally {
+			if (!committed) {
+				for (const instance of Array.from(decisions.keys())) {
+					this.withdrawDecision(instance, decisions);
+				}
+			}
+			if (!committed || reason === UnloadReason.RELOAD ||
+				reason === UnloadReason.LOAD) {
+				this.shuttingDown = false;
+			}
+			if (!committed) {
+				this.emitState();
 			}
 		}
+	}
 
-		// Native view ownership changes remain ordered even though the renderer
-		// handshakes above are independent and can consume their budgets
-		// concurrently.
-		for (const instance of instances) {
+	/** Removes every native view, in order, once all renderers are done. */
+	private destroyAllInstances(): void {
+		for (const instance of this.instancesById.values()) {
 			if (
 				instance.disposed &&
 				!instance.view &&
@@ -3374,328 +3761,16 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			}
 
 			try {
-				await this.destroyInstance(instance, false, false);
+				this.destroyInstance(instance, false);
 			} catch (error) {
-				firstFailure ??= { error };
-			}
-		}
-
-		if (firstFailure) {
-			throw firstFailure.error;
-		}
-	}
-
-	private logIgnoredShutdownUnloadVeto(
-		instance: IHostedWorkbenchInstance
-	): void {
-		this.logService.warn(
-			'[HucodeShellMainService] Ignoring hosted workspace ' +
-			`unload veto during Omni shutdown for ` +
-			`${instance.worktreePath}.`
-		);
-	}
-
-	private async unloadInRenderer(
-		instance: IHostedWorkbenchInstance,
-		reason: UnloadReason,
-		ignoreBeforeUnloadVeto: boolean = false,
-		isSuperseded: () => boolean = () => false,
-		getLatestReason: () => UnloadReason = () => reason
-	): Promise<
-		'ready' | 'vetoed' | 'before-unload-failed' |
-		'superseded' | 'reload-required'
-	> {
-		const webContents = instance.view?.webContents;
-		if (!webContents || webContents.isDestroyed()) {
-			return isSuperseded() ? 'superseded' : 'ready';
-		}
-
-		const preparation = await this.onBeforeUnloadInRenderer(
-			webContents,
-			instance,
-			reason
-		);
-		const latestReason = getLatestReason();
-		if (latestReason !== reason) {
-			if (preparation.outcome !== 'vetoed') {
-				await this.notifyShutdownPreparationAbandonedInRenderer(
-					webContents,
-					instance,
-					preparation.preparationId
+				// The workbenches already shut down, so the window goes on.
+				this.logService.error(
+					'[HucodeShellMainService] Failed to remove hosted ' +
+					`workspace ${instance.worktreePath}`,
+					error
 				);
 			}
-			return this.unloadInRenderer(
-				instance,
-				latestReason,
-				ignoreBeforeUnloadVeto,
-				isSuperseded,
-				getLatestReason
-			);
 		}
-		if (preparation.outcome === 'vetoed') {
-			if (ignoreBeforeUnloadVeto) {
-				await this.onWillUnloadInRenderer(
-					webContents,
-					instance,
-					reason,
-					preparation.preparationId
-				);
-			}
-			return 'vetoed';
-		}
-		if (preparation.outcome === 'failed') {
-			if (ignoreBeforeUnloadVeto) {
-				await this.onWillUnloadInRenderer(
-					webContents,
-					instance,
-					reason,
-					preparation.preparationId
-				);
-				return 'ready';
-			}
-
-			const rollbackDisposition =
-				await this.notifyShutdownPreparationAbandonedInRenderer(
-					webContents,
-					instance,
-					preparation.preparationId
-				);
-			if (!rollbackDisposition) {
-				return 'reload-required';
-			}
-			return isSuperseded()
-				? 'superseded'
-				: 'before-unload-failed';
-		}
-		if (isSuperseded()) {
-			const rollbackDisposition =
-				await this.notifyShutdownPreparationAbandonedInRenderer(
-					webContents,
-					instance,
-					preparation.preparationId
-				);
-			if (!rollbackDisposition) {
-				return 'reload-required';
-			}
-			return 'superseded';
-		}
-
-		await this.onWillUnloadInRenderer(
-			webContents,
-			instance,
-			reason,
-			preparation.preparationId
-		);
-		if (isSuperseded()) {
-			return 'reload-required';
-		}
-		return 'ready';
-	}
-
-	private notifyShutdownPreparationAbandonedInRenderer(
-		webContents: Electron.WebContents,
-		instance: IHostedWorkbenchInstance,
-		preparationId: string
-	): Promise<'applied' | 'stale' | undefined> {
-		if (webContents.isDestroyed()) {
-			return Promise.resolve(undefined);
-		}
-
-		return new Promise(resolve => {
-			const oneTimeEventToken = this.createOneTimeEventToken(instance);
-			const replyChannel = `vscode:reply${oneTimeEventToken}`;
-			let settled = false;
-
-			const complete = (
-				disposition: 'applied' | 'stale' | undefined
-			) => {
-				if (settled) {
-					return;
-				}
-
-				settled = true;
-				clearTimeout(timeoutHandle);
-				this.ipc.removeListener(replyChannel, handleReply);
-				webContents.removeListener('destroyed', handleDestroyed);
-				resolve(disposition);
-			};
-			const handleReply = (
-				_event: Electron.IpcMainEvent,
-				...args: unknown[]
-			) => {
-				const reply = args[0] as {
-					preparationId?: string;
-					disposition?: string;
-				} | undefined;
-				if (
-					reply?.preparationId !== preparationId ||
-					(reply.disposition !== 'applied' &&
-						reply.disposition !== 'stale')
-				) {
-					complete(undefined);
-					return;
-				}
-
-				complete(reply.disposition);
-			};
-			const handleDestroyed = () => complete(undefined);
-
-			this.ipc.once(replyChannel, handleReply);
-			webContents.once('destroyed', handleDestroyed);
-			const timeoutHandle = setTimeout(() => {
-				this.logService.warn(
-					'[HucodeShellMainService] Timed out waiting for hosted ' +
-					`workspace shutdown preparation rollback reply for ` +
-					`${instance.worktreePath}.`
-				);
-				complete(undefined);
-			}, this.beforeUnloadTimeoutMs);
-
-			try {
-				webContents.send('vscode:onShutdownPreparationAbandoned', {
-					preparationId,
-					replyChannel,
-				});
-			} catch (error) {
-				this.logService.warn(
-					'[HucodeShellMainService] Failed to send hosted workspace ' +
-					`shutdown preparation rollback for ` +
-					`${instance.worktreePath}: ${error}`
-				);
-				complete(undefined);
-			}
-		});
-	}
-
-	private onBeforeUnloadInRenderer(
-		webContents: Electron.WebContents,
-		instance: IHostedWorkbenchInstance,
-		reason: UnloadReason
-	): Promise<{
-		readonly preparationId: string;
-		readonly outcome: 'ready' | 'vetoed' | 'failed';
-	}> {
-		return new Promise(resolve => {
-			const oneTimeEventToken = this.createOneTimeEventToken(instance);
-			const okChannel = `vscode:ok${oneTimeEventToken}`;
-			const cancelChannel = `vscode:cancel${oneTimeEventToken}`;
-			const preparationId = oneTimeEventToken;
-
-			let settled = false;
-
-			const handleOk = () => complete('ready');
-			const handleCancel = () => complete('vetoed');
-			const handleDestroyed = () => complete('failed');
-
-			const complete = (
-				outcome: 'ready' | 'vetoed' | 'failed'
-			) => {
-				if (settled) {
-					return;
-				}
-
-				settled = true;
-				if (timeoutHandle) {
-					clearTimeout(timeoutHandle);
-				}
-
-				this.ipc.removeListener(okChannel, handleOk);
-				this.ipc.removeListener(cancelChannel, handleCancel);
-				webContents.removeListener('destroyed', handleDestroyed);
-
-				resolve({ preparationId, outcome });
-			};
-
-			this.ipc.once(okChannel, handleOk);
-			this.ipc.once(cancelChannel, handleCancel);
-			webContents.once('destroyed', handleDestroyed);
-			const timeoutHandle = setTimeout(() => {
-				this.logService.warn(
-					'[HucodeShellMainService] Timed out waiting for hosted ' +
-					`workspace before-unload reply for ${instance.worktreePath}.`
-				);
-				complete('failed');
-			}, this.beforeUnloadTimeoutMs);
-
-			try {
-				webContents.send('vscode:onBeforeUnload', {
-					okChannel,
-					cancelChannel,
-					preparationId,
-					reason,
-					willRestart: reason === UnloadReason.QUIT &&
-						this.willRestart()
-				});
-			} catch (error) {
-				this.logService.warn(
-					'[HucodeShellMainService] Failed to send hosted workspace ' +
-					`before-unload for ${instance.worktreePath}: ${error}`
-				);
-				complete('failed');
-			}
-		});
-	}
-
-	private onWillUnloadInRenderer(
-		webContents: Electron.WebContents,
-		instance: IHostedWorkbenchInstance,
-		reason: UnloadReason,
-		preparationId: string
-	): Promise<void> {
-		return new Promise<void>(resolve => {
-			const oneTimeEventToken = this.createOneTimeEventToken(instance);
-			const replyChannel = `vscode:reply${oneTimeEventToken}`;
-
-			let settled = false;
-
-			const handleReply = () => complete();
-			const handleDestroyed = () => complete();
-
-			const complete = () => {
-				if (settled) {
-					return;
-				}
-
-				settled = true;
-				if (timeoutHandle) {
-					clearTimeout(timeoutHandle);
-				}
-
-				this.ipc.removeListener(replyChannel, handleReply);
-				webContents.removeListener('destroyed', handleDestroyed);
-
-				resolve();
-			};
-
-			this.ipc.once(replyChannel, handleReply);
-			webContents.once('destroyed', handleDestroyed);
-			const timeoutHandle = setTimeout(() => {
-				this.logService.warn(
-					'[HucodeShellMainService] Timed out waiting for hosted ' +
-					`workspace will-unload reply for ${instance.worktreePath}.`
-				);
-				complete();
-			}, this.willUnloadTimeoutMs);
-
-			try {
-				webContents.send('vscode:onWillUnload', {
-					replyChannel,
-					preparationId,
-					reason
-				});
-			} catch (error) {
-				this.logService.warn(
-					'[HucodeShellMainService] Failed to send hosted workspace ' +
-					`will-unload for ${instance.worktreePath}: ${error}`
-				);
-				complete();
-			}
-		});
-	}
-
-	private createOneTimeEventToken(instance: IHostedWorkbenchInstance): string {
-		return `:${this.window.id}:${instance.instanceId}:` +
-			`${this.oneTimeListenerTokenGenerator++}`;
 	}
 
 	focusWorkspace(): void {
@@ -3878,24 +3953,97 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	async reloadWorkspace(): Promise<void> {
 		const instance = this.getActiveInstance();
-		const webContents = instance &&
-			await this.refreshHostedConfiguration(instance);
-		webContents?.reload();
+		if (instance) {
+			await this.reloadInstance(
+				instance,
+				() => this.isCurrentInstance(instance)
+			);
+		}
 	}
 
 	async reloadHostedShellSelf(
 		binding: IHucodeHostedShellBinding
-	): Promise<boolean> {
+	): Promise<HucodeHostedShellOperationOutcome> {
 		const instance = this.getBoundHostedShellInstance(binding);
-		const webContents = instance && await this.refreshHostedConfiguration(
-			instance,
-			() => this.getBoundHostedShellInstance(binding) === instance
-		);
-		if (!webContents) {
-			return false;
-		}
-		webContents.reload();
-		return true;
+		return instance
+			? this.reloadInstance(
+				instance,
+				() => this.getBoundHostedShellInstance(binding) === instance
+			)
+			: HucodeHostedShellOperationOutcome.Unavailable;
+	}
+
+	/**
+	 * Reloads a workbench after it backed up or asked about its unsaved edits.
+	 * `canApply` can withdraw the reload until the workbench starts to shut
+	 * down. The outcome is `Superseded` when the workbench deliberately keeps
+	 * running, for example because the user cancelled.
+	 */
+	private reloadInstance(
+		instance: IHostedWorkbenchInstance,
+		canApply: () => boolean
+	): Promise<HucodeHostedShellOperationOutcome> {
+		const { Accepted, Superseded, Unavailable } =
+			HucodeHostedShellOperationOutcome;
+		return this.runLifecycleOperation<HucodeHostedShellOperationOutcome>('reload', instance.instanceId, Superseded, async context => {
+			if (!canApply()) {
+				return Unavailable;
+			}
+			const decisions: HostedUnloadDecisions = new Map();
+			const prepare = () => this.prepareInstances(
+				() => [instance],
+				UnloadReason.RELOAD,
+				decisions
+			);
+			// Only a running workbench can still be left alone.
+			const canStillApply = () =>
+				decisions.get(instance)?.kind === 'prepared'
+					? canApply()
+					: this.isCurrentInstance(instance);
+			let webContents: Electron.WebContents | undefined;
+			let committed = false;
+			try {
+				if (!await prepare()) {
+					context.vetoed = true;
+					return Superseded;
+				}
+				// Refresh while the workbench can still go on. Once it shut
+				// down, nothing may delay or prevent the reload.
+				webContents = await this.refreshHostedConfiguration(
+					instance,
+					canStillApply
+				);
+				if (!webContents) {
+					return Unavailable;
+				}
+				if (!await prepare()) {
+					context.vetoed = true;
+					return Superseded;
+				}
+				if (!canStillApply()) {
+					return Unavailable;
+				}
+				committed = true;
+			} finally {
+				if (!committed) {
+					this.withdrawDecision(instance, decisions);
+				}
+			}
+			const decision = decisions.get(instance);
+			if (decision) {
+				await this.commitDecision(
+					instance,
+					decision,
+					UnloadReason.RELOAD
+				);
+			}
+			if (!this.isCurrentInstance(instance) ||
+				this.getLiveWebContents(instance) !== webContents) {
+				return Unavailable;
+			}
+			this.startReload(instance, webContents);
+			return Accepted;
+		});
 	}
 
 	/**
@@ -4402,7 +4550,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			owner.kind === 'hosted' && owner.windowId === this.window.id
 		);
 		for (const instance of Array.from(this.instancesById.values())) {
-			void this.destroyInstance(instance, true, false);
+			this.destroyInstance(instance, true);
 		}
 
 		super.dispose();

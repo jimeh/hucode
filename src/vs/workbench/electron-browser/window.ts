@@ -489,7 +489,7 @@ export class NativeWindow extends BaseWindow {
 	//#region Window Lifecycle
 
 	private onBeforeShutdown({ veto, reason }: BeforeShutdownEvent): void {
-		if (reason === ShutdownReason.CLOSE) {
+		if (reason === ShutdownReason.CLOSE && !this.nativeEnvironmentService.isHostedOmniWorkspace /* the Omni shell asks once for the window */) {
 			const confirmBeforeCloseSetting = this.configurationService.getValue<'always' | 'never' | 'keyboardOnly'>('window.confirmBeforeClose');
 
 			const confirmBeforeClose = confirmBeforeCloseSetting === 'always' || (confirmBeforeCloseSetting === 'keyboardOnly' && ModifierKeyEmitter.getInstance().isModifierPressed);

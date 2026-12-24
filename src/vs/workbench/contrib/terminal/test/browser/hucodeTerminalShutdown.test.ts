@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from
+	'../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { runWithFakedTimers } from
 	'../../../../../base/test/common/timeTravelScheduler.js';
@@ -292,6 +294,23 @@ suite('Terminal hosted shutdown', () => {
 		})
 	);
 
+	test('does not ask for a hosted shutdown that was withdrawn while preparing',
+		() => runWithFakedTimers({}, async () => {
+			const withdrawal = disposables.add(new CancellationTokenSource());
+			const preparation = invokeBeforeShutdown(
+				terminalService,
+				ShutdownReason.QUIT,
+				withdrawal.token
+			);
+			withdrawal.cancel();
+
+			assert.deepStrictEqual({
+				veto: await preparation,
+				confirmations: dialogService.confirmCount,
+			}, { veto: true, confirmations: 0 });
+		})
+	);
+
 	test('resumes persistence when shutdown preparation errors', () => runWithFakedTimers({}, async () => {
 		assert.strictEqual(
 			await invokeBeforeShutdown(terminalService, ShutdownReason.QUIT),
@@ -558,12 +577,14 @@ function flushSaveStateDebounce(): Promise<void> {
 
 function invokeBeforeShutdown(
 	terminalService: TerminalService,
-	reason: ShutdownReason
+	reason: ShutdownReason,
+	token?: CancellationToken
 ): boolean | Promise<boolean> {
 	const fn = Reflect.get(terminalService, '_onBeforeShutdown') as (
-		reason: ShutdownReason
+		reason: ShutdownReason,
+		token?: CancellationToken
 	) => boolean | Promise<boolean>;
-	return fn.call(terminalService, reason);
+	return fn.call(terminalService, reason, token);
 }
 
 async function prepareShutdown(lifecycleService: TestLifecycleService): Promise<boolean> {

@@ -427,10 +427,13 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   the main-side port-close listener bound to that connection generation so the
   pending operation loses authority before reacquisition; a late close from an
   old port must not invalidate its replacement.
-- Desktop terminal shell shutdown is retryable because the main service caches
-  one shared shutdown operation. If another call invalidates the renderer port,
-  reacquire and repeat only the shutdown call to rejoin that operation, within
-  one overall terminal budget; ordinary operations remain at-most-once.
+- Desktop shell and hosted-shell calls that can wait on a prompt, such as
+  close, suspend, reload, and reopen in a regular window, have no response
+  timeout; they settle when their connection is lost. The same holds for calls
+  that open or focus a folder through `routeHucodeDesktopWorkspaceOpen()`,
+  because they can wait until another window gives that folder up. Give a new
+  call that does either the same treatment, or an unanswered prompt invalidates
+  the port after 15 seconds.
 - Racing `Event.toPromise()` against a timeout does not dispose the event
   subscription when the timeout wins. Bounded connection waiters must dispose
   both the listener and timer explicitly.

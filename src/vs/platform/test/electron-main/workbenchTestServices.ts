@@ -47,6 +47,7 @@ export class TestLifecycleMainService implements ILifecycleMainService {
 	async reload(window: ICodeWindow, cli?: NativeParsedArgs): Promise<void> { }
 	async unload(window: ICodeWindow, reason: UnloadReason): Promise<boolean> { return true; }
 	setRelaunchHandler(handler: IRelaunchHandler): void { }
+	setHucodeWindowUnloadParticipant(): void { }
 	async relaunch(options?: { addArgs?: string[] | undefined; removeArgs?: string[] | undefined }): Promise<void> { }
 	async quit(willRestart?: boolean): Promise<boolean> { return true; }
 	async kill(code?: number): Promise<void> { }

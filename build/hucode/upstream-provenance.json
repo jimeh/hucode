@@ -481,6 +481,143 @@
 			"kind": "hucode-owned-upstream-path",
 			"reason": "Hucode owns native upstream-startup suppression policy",
 			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode lets one participant unload the workbenches hosted in a window between its before-unload and will-unload phases, with a veto that keeps the window and cancels a pending quit",
+			"upstream": {
+				"path": "src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "257fecec99800d91be4c17935caadecf4c8e00d4"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode does not warn about chat sessions once main withdrew the shutdown request from a hosted workbench",
+			"upstream": {
+				"path": "src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "5e58cd9efd9351f9b283ebd484b0bd02e8a415ea"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode lets a before-shutdown participant in a hosted workbench defer work until the shutdown is certain, and tells it when the request is withdrawn",
+			"upstream": {
+				"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "46bd4d5c0015dc8d753e49f83187aff223628f6b"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode identifies each shutdown preparation, so a hosted workbench can roll one back, starts one only after main confirms that it still waits, ignores a repeated request, defers work until main commits, and stops one that main withdrew before it asks about unsaved edits",
+			"upstream": {
+				"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "f17184bd3dbc0cc3fd0c66df5c5617395959d322"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode hands the native backup tracker the whole before-shutdown event, so it can defer work until a hosted shutdown is certain and notice a withdrawn request",
+			"upstream": {
+				"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "eb7608d9fe17dd4a9af0a288ca07089f2141a3a8"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode asks about unsaved edits when no durable backup path exists, never treats closing a hosted workbench as closing the last window, and in a hosted workbench asks nothing for a withdrawn request, discards edits only once the shutdown is certain, and then backs up what changed after the answer",
+			"upstream": {
+				"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "752012cfb7220db6b6b110d4b987bbb36020a0f2"
+			},
+			"testSuites": [
+				{
+					"file": "src/vs/workbench/services/workingCopy/test/electron-browser/workingCopyBackupTracker.test.ts",
+					"reason": "Hucode patches the subject so hosted workbenches never lose unsaved edits without asking"
+				}
+			]
+		},
+		{
+			"path": "src/vs/workbench/electron-browser/window.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode skips window.confirmBeforeClose in hosted workbenches, because the Omni shell already asks for the window",
+			"upstream": {
+				"path": "src/vs/workbench/electron-browser/window.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "fd8079017b8f8d34a482209df598e4d05c86ea84"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/electron-browser/desktop.main.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode keeps hosted workbenches out of the in-place Agents mode, which having a backup folder would otherwise enable",
+			"upstream": {
+				"path": "src/vs/workbench/electron-browser/desktop.main.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "1cff49ea17def8c7456af7813ab761d35f86bb5d"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/workspaces/electron-browser/workspaceEditingService.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode keeps the backup folder of a hosted workbench when it enters a workspace",
+			"upstream": {
+				"path": "src/vs/workbench/services/workspaces/electron-browser/workspaceEditingService.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "c299d545a9fc0b1e398ee8119ac96050918c11cc"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/test/electron-main/workbenchTestServices.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode extends the lifecycle test double with the window unload participant",
+			"upstream": {
+				"path": "src/vs/platform/test/electron-main/workbenchTestServices.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "3bc74c42a5281f0cbebec4465ccab16182c5c72c"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/lifecycle/electron-main/hucodeWindowUnloadParticipant.ts",
+			"kind": "hucode-owned-upstream-path",
+			"reason": "Hucode owns the window unload participant that the lifecycle main service runs",
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/dialogs/electron-main/dialogMainUtils.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode honours an explicit default button, so a warning about losing edits can default to Cancel",
+			"upstream": {
+				"path": "src/vs/platform/dialogs/electron-main/dialogMainUtils.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "f6a73f31f33ded324a2d65d8ecc52c05cd9f13f0"
+			},
+			"testSuites": [
+				{
+					"file": "src/vs/platform/dialogs/test/electron-main/dialogMainUtils.test.ts",
+					"reason": "Hucode patches the subject so that an explicit default button survives the platform button order"
+				}
+			]
 		}
 	]
 }

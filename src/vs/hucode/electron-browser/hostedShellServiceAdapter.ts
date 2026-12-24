@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { DeferredPromise } from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { isCancellationError } from '../../base/common/errors.js';
 import { Emitter, Event } from '../../base/common/event.js';
@@ -11,11 +12,14 @@ import {
 	DisposableStore,
 	IDisposable,
 	MutableDisposable,
+	toDisposable,
 } from '../../base/common/lifecycle.js';
 import { Client as MessagePortClient } from
 	'../../base/parts/ipc/common/ipc.mp.js';
-import { acquirePortOrUndefinedCancellable } from
-	'./messagePortAcquisition.js';
+import {
+	acquirePortOrUndefinedCancellable,
+	observeMessagePortClose,
+} from './messagePortAcquisition.js';
 import { registerSingleton } from
 	'../../platform/instantiation/common/extensions.js';
 import { SyncDescriptor } from
@@ -192,11 +196,16 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 			Promise.resolve(HucodeHostedShellOperationOutcome.Unsupported));
 	}
 
-	closeSelf() { return this.runOperation(shell => shell.closeSelf()); }
-	reopenSelfInNormalWindow() {
-		return this.runOperation(shell => shell.reopenSelfInNormalWindow());
+	closeSelf() {
+		return this.runOperationWaitingOnUser(shell => shell.closeSelf());
 	}
-	reloadSelf() { return this.runOperation(shell => shell.reloadSelf()); }
+	reopenSelfInNormalWindow() {
+		return this.runOperationWaitingOnUser(shell =>
+			shell.reopenSelfInNormalWindow());
+	}
+	reloadSelf() {
+		return this.runOperationWaitingOnUser(shell => shell.reloadSelf());
+	}
 	focusSelf(options?: Parameters<IHucodeHostedShellService['focusSelf']>[0]) {
 		return this.runOperation(shell => shell.focusSelf(options));
 	}
@@ -207,7 +216,8 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 		return this.runOperation(shell => shell.requestShellAction(action));
 	}
 	navigateToFolder(request: IHucodeHostedNavigationRequest) {
-		return this.runOperation(shell => shell.navigateToFolder(request));
+		return this.runOperationWaitingOnUser(shell =>
+			shell.navigateToFolder(request));
 	}
 	triggerPasteInSelf() {
 		return this.runOperation(shell => shell.triggerPasteInSelf());
@@ -222,16 +232,39 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 		);
 	}
 
-	private async runOperation(
+	private runOperation(
 		run: (
 			shell: IHucodeHostedShellService
 		) => Promise<HucodeHostedShellOperationOutcome>
+	): Promise<HucodeHostedShellOperationOutcome> {
+		return this.runOperationWith(shell =>
+			this.invokeBounded(shell, () => run(shell)));
+	}
+
+	/**
+	 * Runs an operation that can wait for the user to answer a prompt. This
+	 * includes one that opens a folder: it can wait until another window gives
+	 * that folder up.
+	 */
+	private runOperationWaitingOnUser(
+		run: (
+			shell: IHucodeHostedShellService
+		) => Promise<HucodeHostedShellOperationOutcome>
+	): Promise<HucodeHostedShellOperationOutcome> {
+		return this.runOperationWith(shell =>
+			this.invokeUntilConnectionLost(shell, () => run(shell)));
+	}
+
+	private async runOperationWith(
+		invoke: (shell: IHucodeHostedShellService) => Promise<
+			DesktopHostedShellInvocationResult<HucodeHostedShellOperationOutcome>
+		>
 	): Promise<HucodeHostedShellOperationOutcome> {
 		const shell = this.shell;
 		if (!shell) {
 			return HucodeHostedShellOperationOutcome.Unavailable;
 		}
-		const result = await this.invokeBounded(shell, () => run(shell));
+		const result = await invoke(shell);
 		if (result.kind === 'rejected') {
 			return HucodeHostedShellOperationOutcome.Rejected;
 		}
@@ -357,34 +390,65 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 	): Promise<DesktopHostedShellInvocationResult<T>> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			const operationResult = Promise.resolve().then(operation).then(
-				value => ({ kind: 'value' as const, value }),
-				error => ({ kind: 'failure' as const, error })
-			);
 			const timeoutResult = new Promise<{ readonly kind: 'timeout' }>(resolve => {
 				timer = this.options.setTimeout(
 					() => resolve({ kind: 'timeout' }),
 					this.options.operationTimeoutMs
 				);
 			});
-			const result = await Promise.race([operationResult, timeoutResult]);
-			if (result.kind === 'value') {
-				return result;
+			const result = await Promise.race([
+				this.invokeOperation(shell, operation),
+				timeoutResult,
+			]);
+			if (result.kind === 'timeout') {
+				this.invalidateConnection(shell);
+				return { kind: 'unavailable' };
 			}
-			if (result.kind === 'failure') {
-				// A non-cancellation rejection from the current port proves the
-				// response path remains live.
-				return this.shell === shell &&
-					!isCancellationError(result.error)
-					? { kind: 'rejected' }
-					: { kind: 'unavailable' };
-			}
-			this.invalidateConnection(shell);
-			return { kind: 'unavailable' };
+			return result;
 		} finally {
 			if (timer !== undefined) {
 				this.options.clearTimeout(timer);
 			}
+		}
+	}
+
+	/**
+	 * Waits without a response timeout. The operation settles at the latest
+	 * when its connection is invalidated or disposed.
+	 */
+	private async invokeUntilConnectionLost<T>(
+		shell: IHucodeHostedShellService,
+		operation: () => Promise<T>
+	): Promise<DesktopHostedShellInvocationResult<T>> {
+		const disposables = this.shellDisposables.value;
+		const connectionLost = new DeferredPromise<{
+			readonly kind: 'unavailable';
+		}>();
+		const onConnectionLost = toDisposable(() =>
+			void connectionLost.complete({ kind: 'unavailable' }));
+		disposables?.add(onConnectionLost);
+		try {
+			return await Promise.race([
+				this.invokeOperation(shell, operation),
+				connectionLost.p,
+			]);
+		} finally {
+			disposables?.delete(onConnectionLost);
+		}
+	}
+
+	private async invokeOperation<T>(
+		shell: IHucodeHostedShellService,
+		operation: () => Promise<T>
+	): Promise<DesktopHostedShellInvocationResult<T>> {
+		try {
+			return { kind: 'value', value: await operation() };
+		} catch (error) {
+			// A non-cancellation rejection from the current port proves the
+			// response path remains live.
+			return this.shell === shell && !isCancellationError(error)
+				? { kind: 'rejected' }
+				: { kind: 'unavailable' };
 		}
 	}
 
@@ -458,13 +522,7 @@ function connectDesktopHostedShell(): IDesktopHostedShellConnectionAttempt {
 				return undefined;
 			}
 			const disposables = new DisposableStore();
-			const closeEmitter = new Emitter<void>();
-			let closed = false;
-			const onClose = (): void => {
-				closed = true;
-				closeEmitter.fire();
-			};
-			port.addEventListener('close', onClose);
+			const lifetime = disposables.add(observeMessagePortClose(port));
 			const client = disposables.add(new MessagePortClient(
 				port,
 				'hucodeHostedDesktopWorkbench'
@@ -477,13 +535,9 @@ function connectDesktopHostedShell(): IDesktopHostedShellConnectionAttempt {
 			);
 			return {
 				shell,
-				onDidClose: closeEmitter.event,
-				get closed() { return closed; },
-				dispose: () => {
-					port.removeEventListener('close', onClose);
-					closeEmitter.dispose();
-					disposables.dispose();
-				},
+				onDidClose: lifetime.onDidClose,
+				get closed() { return lifetime.closed; },
+				dispose: () => disposables.dispose(),
 			};
 		}),
 		dispose: () => acquisition.dispose(),

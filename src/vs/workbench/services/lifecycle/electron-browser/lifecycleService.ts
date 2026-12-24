@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { handleVetos } from '../../../../platform/lifecycle/common/lifecycle.js';
-import { ShutdownReason, ILifecycleService, IWillShutdownEventJoiner, WillShutdownJoinerOrder } from '../common/lifecycle.js';
+import { ShutdownReason, ILifecycleService, IWillShutdownEventJoiner, InternalBeforeShutdownEvent, WillShutdownJoinerOrder } from '../common/lifecycle.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -15,11 +15,39 @@ import { Promises, disposableTimeout, raceCancellation } from '../../../../base/
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 
+/** Hucode: an answered before-shutdown phase that main can still roll back. */
+interface IShutdownPreparation {
+	readonly id: string;
+
+	/** Work to run once main commits. Rolling back drops it with the preparation. */
+	readonly commitWork: (() => Promise<void>)[];
+
+	/** Cancelled when main rolls back. */
+	readonly withdrawal: CancellationTokenSource;
+}
+
+/** Hucode: what main adds to a before-unload request for a hosted workbench. */
+interface IHostedBeforeUnloadRequest {
+	readonly preparationId?: string;
+
+	/** Channel that main answers for as long as it waits for this request. */
+	readonly startChannel?: string;
+
+	/** Set in the answer: when this workbench asked whether it may start. */
+	readonly askedAt?: number;
+}
+
 export class NativeLifecycleService extends AbstractLifecycleService {
 
 	private static readonly BEFORE_SHUTDOWN_WARNING_DELAY = 5000;
 	private static readonly WILL_SHUTDOWN_WARNING_DELAY = 800;
-	private shutdownPreparationId: string | undefined;
+
+	// Hucode: main never gives up on a request within this time after answering
+	// that it still waits, so an answer that arrives later has to be renewed
+	private static readonly HOSTED_START_ANSWER_LIFETIME = 2000;
+
+	private shutdownPreparation: IShutdownPreparation | undefined;
+	private startedHostedPreparationId: string | undefined;
 
 	constructor(
 		@INativeHostService private readonly nativeHostService: INativeHostService,
@@ -39,23 +67,27 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 			const reply = args[0] as {
 				okChannel: string;
 				cancelChannel: string;
-				preparationId?: string;
 				reason: ShutdownReason;
 				willRestart?: boolean;
-			};
-			const preparationId = reply.preparationId ?? reply.okChannel;
-			this.beginShutdownPreparation(preparationId);
+			} & IHostedBeforeUnloadRequest;
+			if (!this.mayStartShutdownPreparation(reply)) {
+				return;
+			}
+			const preparation = this.beginShutdownPreparation(reply.preparationId ?? reply.okChannel);
 			this.logService.trace(`[lifecycle] onBeforeUnload (reason: ${reply.reason}, willRestart: ${!!reply.willRestart})`);
 
 			// trigger onBeforeShutdown events and veto collecting
-			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart);
+			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart, reply.preparationId ? {
+				runOnCommit: work => preparation.commitWork.push(work),
+				token: preparation.withdrawal.token
+			} : undefined);
 
 			// veto: cancel unload
 			if (veto) {
 				this.logService.trace('[lifecycle] onBeforeUnload prevented via veto');
 
-				if (this.shutdownPreparationId === preparationId) {
-					this.shutdownPreparationId = undefined;
+				if (this.shutdownPreparation === preparation) {
+					this.shutdownPreparation = undefined;
 					this._onShutdownVeto.fire();
 				}
 
@@ -66,7 +98,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 			else {
 				this.logService.trace('[lifecycle] onBeforeUnload continues without veto');
 
-				if (this.shutdownPreparationId === preparationId) {
+				if (this.shutdownPreparation === preparation) {
 					this.shutdownReason = reply.reason;
 				}
 				ipcRenderer.send(reply.okChannel, windowId);
@@ -96,7 +128,13 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 				reason: ShutdownReason;
 			};
 			this.logService.trace(`[lifecycle] onWillUnload (reason: ${reply.reason})`);
-			this.commitShutdownPreparation();
+			for (const work of this.commitShutdownPreparation(reply.preparationId)) {
+				try {
+					await work();
+				} catch (error) {
+					this.logService.error(`[lifecycle]: Error in work deferred until the shutdown is certain (error: ${toErrorMessage(error)})`);
+				}
+			}
 
 			// trigger onWillShutdown events and joining
 			await this.handleWillShutdown(reply.reason);
@@ -109,29 +147,52 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		});
 	}
 
-	protected beginShutdownPreparation(preparationId: string): void {
-		this.shutdownPreparationId = preparationId;
+	/**
+	 * Hucode: a hosted workbench that was stuck can receive a request that main has
+	 * given up on. It therefore asks main first, and starts when main sends the
+	 * request again in return. A request that is no longer pending gets no answer.
+	 */
+	private mayStartShutdownPreparation({ preparationId, startChannel, askedAt }: IHostedBeforeUnloadRequest): boolean {
+		if (!startChannel) {
+			return true; // regular window
+		}
+		if (this.startedHostedPreparationId === preparationId) {
+			return false; // main repeats the request to a workbench that was still loading
+		}
+		if (askedAt === undefined || Date.now() - askedAt > NativeLifecycleService.HOSTED_START_ANSWER_LIFETIME) {
+			ipcRenderer.send(startChannel, Date.now());
+			return false;
+		}
+		this.startedHostedPreparationId = preparationId;
+		return true;
 	}
 
-	protected commitShutdownPreparation(): void {
-		this.shutdownPreparationId = undefined;
+	protected beginShutdownPreparation(id: string): IShutdownPreparation {
+		return this.shutdownPreparation = { id, commitWork: [], withdrawal: new CancellationTokenSource() };
+	}
+
+	private commitShutdownPreparation(id: string | undefined): IShutdownPreparation['commitWork'] {
+		const preparation = this.shutdownPreparation;
+		this.shutdownPreparation = undefined;
+		return preparation && preparation.id === id ? preparation.commitWork : [];
 	}
 
 	protected handleShutdownPreparationAbandoned(
 		preparationId: string
 	): boolean {
-		if (this.shutdownPreparationId !== preparationId) {
+		if (this.shutdownPreparation?.id !== preparationId) {
 			return false;
 		}
 
 		this.logService.trace('[lifecycle] shutdown preparation abandoned');
-		this.shutdownPreparationId = undefined;
+		this.shutdownPreparation.withdrawal.dispose(true);
+		this.shutdownPreparation = undefined;
 		this.shutdownReason = undefined;
 		this._onShutdownVeto.fire();
 		return true;
 	}
 
-	protected async handleBeforeShutdown(reason: ShutdownReason, willRestart = false): Promise<boolean> {
+	protected async handleBeforeShutdown(reason: ShutdownReason, willRestart = false, hosted?: Pick<InternalBeforeShutdownEvent, 'runOnCommit' | 'token'>): Promise<boolean> {
 		const logService = this.logService;
 
 		const vetos: (boolean | Promise<boolean>)[] = [];
@@ -144,6 +205,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		this._onBeforeShutdown.fire({
 			reason,
 			willRestart,
+			...hosted,
 			veto(value, id) {
 				vetos.push(value);
 
@@ -182,6 +244,10 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 			let veto = await handleVetos(vetos, error => this.handleBeforeShutdownError(error, reason));
 			if (veto) {
 				return veto;
+			}
+
+			if (hosted?.token?.isCancellationRequested) {
+				return true; // Hucode: main gave up, so nothing may ask or discard any more
 			}
 
 			// Second: run the final veto if defined

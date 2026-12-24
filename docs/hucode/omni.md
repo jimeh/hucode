@@ -97,6 +97,34 @@ The related actions have deliberately different meanings:
 Hidden loaded workbenches still use memory and processes. Suspend or unload
 them when fast switching is less important than resource use.
 
+### Unsaved Edits
+
+On desktop, a hosted workbench treats unsaved edits as a regular VS Code window
+does. Each operation backs the edits up or asks, depending on `files.hotExit`:
+
+| Operation | `off` | `onExit` (default) | `onExitAndWindowClose` |
+| --- | --- | --- | --- |
+| Quit, or close the last window on Linux and Windows | ask | back up | back up |
+| Reload a workbench or the Omni window | ask | back up | back up |
+| Close an Omni window while Hucode keeps running | ask | ask | back up |
+| Suspend, unload, or dismiss a workbench, or reopen it in a normal window | ask | ask | back up |
+
+Hucode shows the workbench that asks, or one that needs more than a few seconds
+to decide. **Cancel** keeps the window and all of its
+workbenches open. **Don't Save** discards edits only when the workbench really
+shuts down, so nothing is lost if you then cancel in another workbench. Changes
+made after that answer are backed up, whatever the setting says. Running
+terminals, debug sessions, and chat sessions in a hosted workbench can ask in
+the same way when you quit.
+
+Backed-up edits return the next time the folder opens, in Omni or in a regular
+window. After a crash, Hucode restores the last backup, which it writes about a
+second after each edit. If a workbench stops responding, Hucode asks whether to
+close or reload it anyway, which loses edits that were not backed up yet. If the
+workbench has recovered by the time you answer, it backs up or asks as usual,
+and a save prompt that was already open is the one that counts. **Cancel** keeps
+the workbench open even if you have answered that prompt.
+
 ## Profiles and Appearance
 
 Each hosted workbench uses normal VS Code profile behavior. On startup it uses

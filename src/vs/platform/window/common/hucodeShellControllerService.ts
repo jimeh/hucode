@@ -80,9 +80,6 @@ interface IHucodeProjectFolderPromotion {
 
 type HucodeHostedWorkbenchRestorePolicy = 'active' | 'all' | 'none';
 
-/** Numeric lifecycle reasons accepted by the shell shutdown boundary. */
-type HucodeShellShutdownReason = 1 | 2 | 3 | 4;
-
 /** MessagePort channel exposing the privileged, owner-bound shell capability. */
 export const HUCODE_SHELL_CONTROLLER_CHANNEL = 'hucodeShellController';
 
@@ -233,7 +230,6 @@ export interface IHucodeShellControllerService {
 	validateEditorMigrationWriterLease(operationId: string): Promise<boolean>;
 	/** Releases a writer lease held by this bound shell connection. */
 	releaseEditorMigrationWriterLease(operationId: string): Promise<void>;
-	shutdownWindowWorkspaces(reason: HucodeShellShutdownReason): Promise<void>;
 }
 
 /** Exact remotely exposed surface of the privileged shell capability. */
@@ -280,7 +276,6 @@ export const HUCODE_SHELL_CONTROLLER_REMOTE_MEMBERS = Object.freeze([
 	'acquireEditorMigrationWriterLease',
 	'validateEditorMigrationWriterLease',
 	'releaseEditorMigrationWriterLease',
-	'shutdownWindowWorkspaces',
 ] as const satisfies readonly (keyof IHucodeShellControllerService)[]);
 
 type MissingShellControllerRemoteMember = Exclude<
@@ -401,7 +396,5 @@ export function createHucodeShellControllerClient(
 			remote.validateEditorMigrationWriterLease(operationId),
 		releaseEditorMigrationWriterLease: operationId =>
 			remote.releaseEditorMigrationWriterLease(operationId),
-		shutdownWindowWorkspaces: reason =>
-			remote.shutdownWindowWorkspaces(reason),
 	};
 }

@@ -54,13 +54,13 @@ export interface IHostedWorkspaceShutdownResult {
 /**
  * Platform policy for a hosted workbench that cannot complete shutdown.
  *
- * Desktop owns the native window and forces renderer teardown after logging
- * the failure. Web must keep the iframe because preparation has not established
- * that it is safe to remove.
+ * Desktop asks one workbench at a time and a veto keeps the whole window, with
+ * every workbench in it. Web asks all of them at once and keeps the iframes
+ * whose preparation has not established that they are safe to remove.
  */
-export type HostedWorkspaceShutdownFailurePolicy = 'force' | 'retain';
+export type HostedWorkspaceShutdownFailurePolicy = 'veto' | 'retain';
 
-/** Observable outcomes of a concurrent multi-workbench shell shutdown. */
+/** Observable outcomes of a multi-workbench shell shutdown. */
 export interface IHostedWorkspaceConcurrentShutdownResult {
 	readonly failurePolicy: HostedWorkspaceShutdownFailurePolicy;
 	readonly preparationsStartedBeforeRelease: readonly string[];
@@ -68,8 +68,6 @@ export interface IHostedWorkspaceConcurrentShutdownResult {
 	readonly secondCallResolvedBeforeRelease: boolean;
 	readonly phasesByPath: Readonly<Record<string, readonly string[]>>;
 	readonly shutdownState: IHostedWorkspaceContractState;
-	readonly ignoredVetoWarnings?: readonly string[];
-	readonly nativeDestructionBeforeFinalHandshake?: readonly number[];
 	readonly nativeDestructionOrder?: readonly string[];
 	readonly persistenceSavesDuringIncompleteShutdown?: number;
 	readonly persistedPaths?: readonly string[];
@@ -189,13 +187,15 @@ export function registerHostedWorkspaceLifecycleContract(
 			);
 		});
 
-		test('multi-workbench shutdown is concurrent and policy-preserving',
+		test('multi-workbench shutdown follows the platform policy',
 			async () => {
 				const result = await createAdapter().concurrentShutdown();
 
 				assert.deepStrictEqual(
 					[...result.preparationsStartedBeforeRelease].sort(),
-					['alpha', 'bravo', 'charlie']
+					expectedFailurePolicy === 'veto'
+						? ['alpha', 'charlie']
+						: ['alpha', 'bravo', 'charlie']
 				);
 				assert.strictEqual(
 					result.secondCallResolvedBeforeRelease,
@@ -210,31 +210,35 @@ export function registerHostedWorkspaceLifecycleContract(
 					expectedFailurePolicy
 				);
 
-				if (expectedFailurePolicy === 'force') {
+				if (expectedFailurePolicy === 'veto') {
 					assertPhases(result.phasesByPath, {
+						alpha: ['prepare'],
+						bravo: ['prepare'],
+						charlie: ['prepare'],
+					});
+					assertState(result.shutdownState, {
+						activePath: 'charlie',
+						instances: [
+							{ path: 'alpha', state: 'loaded' },
+							{ path: 'bravo', state: 'loaded' },
+							{ path: 'charlie', state: 'active' },
+						],
+					});
+					assertPhases(result.retryPhasesByPath, {
 						alpha: ['prepare', 'commit'],
 						bravo: ['prepare', 'commit'],
 						charlie: ['prepare', 'commit'],
 					});
 					assert.strictEqual(
-						result.shutdownState.instances.some(instance =>
-							instance.state !== 'unloaded'
+						result.retryState?.instances.every(instance =>
+							instance.state === 'unloaded'
 						),
-						false
+						true
 					);
-					assert.deepStrictEqual(
-						result.nativeDestructionBeforeFinalHandshake,
-						[]
-					);
-					assert.deepStrictEqual(result.ignoredVetoWarnings, [
-						'[HucodeShellMainService] Ignoring hosted workspace ' +
-						'unload veto during Omni shutdown for bravo.'
-					]);
 					assert.deepStrictEqual(
 						result.nativeDestructionOrder,
 						['alpha', 'bravo', 'charlie']
 					);
-					assert.strictEqual(result.retryState, undefined);
 					return;
 				}
 

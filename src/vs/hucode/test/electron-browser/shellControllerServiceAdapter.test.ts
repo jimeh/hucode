@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
+import * as sinon from 'sinon';
+import { DeferredPromise } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { DisposableStore } from '../../../base/common/lifecycle.js';
+import { DisposableStore, isDisposable } from '../../../base/common/lifecycle.js';
+import { URI } from '../../../base/common/uri.js';
 import { IChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
@@ -148,19 +150,19 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		} as unknown as IHucodeShellControllerService, {
 			dispose: () => lateConnectionDisposed = true,
 		}));
-		await Promise.resolve();
+		await waitFor(() => lateConnectionDisposed);
 		assert.strictEqual(lateConnectionDisposed, true);
 	});
 
 	test('reacquires after an ambiguous timeout without replaying it', async () => {
 		const expected = state('replacement');
-		const hungOperation = new DeferredPromise<IHucodeHostedWorkspaceState>();
+		const hungOperation = new DeferredPromise<boolean>();
 		let connectCalls = 0;
 		let firstOperationCalls = 0;
 		const first = {
 			onDidChangeState: Event.None,
 			getState: async () => state('first'),
-			openWorkspace: async () => {
+			focusNormalWindowByPath: async () => {
 				firstOperationCalls++;
 				return hungOperation.p;
 			},
@@ -184,7 +186,7 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		await adapter.getState();
 		const recoveredState = Event.toPromise(adapter.onDidChangeState);
 		await assert.rejects(
-			adapter.openWorkspace('/ambiguous'),
+			adapter.focusNormalWindowByPath('/ambiguous'),
 			/timed out after dispatch/
 		);
 		assert.deepStrictEqual(await recoveredState, expected);
@@ -239,15 +241,14 @@ suite('DesktopShellControllerServiceAdapter', () => {
 
 	test('returns a success completed after concurrent invalidation', async () => {
 		const replacementState = state('replacement');
-		const staleSuccessState = state('stale-success');
-		const hungOperation = new DeferredPromise<IHucodeHostedWorkspaceState>();
-		const staleSuccess = new DeferredPromise<IHucodeHostedWorkspaceState>();
+		const hungOperation = new DeferredPromise<boolean>();
+		const staleSuccess = new DeferredPromise<boolean>();
 		let connectCalls = 0;
 		let staleSuccessCalls = 0;
 		const first = {
 			onDidChangeState: Event.None,
 			getState: async () => state('first'),
-			openWorkspace: async (path: string) => {
+			focusNormalWindowByPath: async (path: string) => {
 				if (path === '/hung') {
 					return hungOperation.p;
 				}
@@ -272,15 +273,13 @@ suite('DesktopShellControllerServiceAdapter', () => {
 
 		await adapter.getState();
 		const recoveredState = Event.toPromise(adapter.onDidChangeState);
-		const timedOut = adapter.openWorkspace('/hung');
+		const timedOut = adapter.focusNormalWindowByPath('/hung');
 		await new Promise<void>(resolve => setTimeout(resolve, 20));
-		const completedAfterInvalidation = adapter.openWorkspace('/slow-success');
+		const completedAfterInvalidation =
+			adapter.focusNormalWindowByPath('/slow-success');
 		await assert.rejects(timedOut, /timed out after dispatch/);
-		void staleSuccess.complete(staleSuccessState);
-		assert.deepStrictEqual(
-			await completedAfterInvalidation,
-			staleSuccessState
-		);
+		void staleSuccess.complete(true);
+		assert.strictEqual(await completedAfterInvalidation, true);
 		assert.deepStrictEqual(await recoveredState, replacementState);
 		assert.deepStrictEqual(await adapter.getState(), replacementState);
 		assert.strictEqual(staleSuccessCalls, 1);
@@ -405,181 +404,157 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		}
 	);
 
-	test('shutdown does not wait for a pending connection', async () => {
-		const connection =
-			new DeferredPromise<IHucodeShellControllerService | undefined>();
-		let attemptDisposed = false;
-		const adapter = disposables.add(new DesktopShellControllerServiceAdapter(
-			() => connectionAttempt(
-				connection.p,
-				() => attemptDisposed = true
-			),
-			{
-				connectionTimeoutMs: 1000,
-				shutdownConnectionTimeoutMs: 5,
-			},
-			shellEnvironment(true)
-		));
+	test('calls that can prompt outlive the response timeout', async () => {
+		const calls: Record<
+			string,
+			(adapter: DesktopShellControllerServiceAdapter) => Promise<unknown>
+		> = {
+			closeWorkspace: adapter => adapter.closeWorkspace('id'),
+			suspendWorkspace: adapter => adapter.suspendWorkspace('id'),
+			unloadRetainedWorkbench: adapter =>
+				adapter.unloadRetainedWorkbench('id'),
+			dismissRetainedWorkbench: adapter =>
+				adapter.dismissRetainedWorkbench('id'),
+			reloadWorkspace: adapter => adapter.reloadWorkspace(),
+			reopenWorkspaceInNormalWindow: adapter =>
+				adapter.reopenWorkspaceInNormalWindow('id'),
+			prepareWorkspaceForStandaloneOpen: adapter =>
+				adapter.prepareWorkspaceForStandaloneOpen({
+					folderUri: { scheme: 'file', path: '/repo' },
+				}),
+			// These wait until another window gives the folder up.
+			openWorkspace: adapter => adapter.openWorkspace('/repo'),
+			openAndFocusWorkspace: adapter =>
+				adapter.openAndFocusWorkspace('/repo'),
+			focusHostedWorkspaceByPath: adapter =>
+				adapter.focusHostedWorkspaceByPath('/repo'),
+			retainAndOpenWorkbench: adapter =>
+				adapter.retainAndOpenWorkbench(URI.file('/repo')),
+			openFilesInWorkspace: adapter =>
+				adapter.openFilesInWorkspace('/repo', { filesToOpenOrCreate: [] }),
+			openOnboardingWorkbench: adapter =>
+				adapter.openOnboardingWorkbench({ worktreePath: '/repo' }),
+		};
+		const clock = sinon.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout'],
+		});
+		try {
+			for (const [name, call] of Object.entries(calls)) {
+				for (const lost of [false, true]) {
+					const answer = new DeferredPromise<string>();
+					const shell = {
+						onDidChangeState: Event.None,
+						getState: async () => state('connected'),
+						[name]: () => answer.p,
+						focusNormalWindowByPath: () => new Promise(() => { }),
+					} as unknown as IHucodeShellControllerService;
+					const adapter = disposables.add(
+						new DesktopShellControllerServiceAdapter(
+							() => connectionAttempt(Promise.resolve(shell)),
+							{ operationTimeoutMs: 15_000, retryDelaysMs: [0] },
+							shellEnvironment(true)
+						)
+					);
+					await adapter.getState();
 
-		await adapter.shutdownWindowWorkspaces(4);
-		assert.strictEqual(connection.isSettled, false);
-		adapter.dispose();
-		assert.strictEqual(attemptDisposed, true);
+					let outcome: string | undefined;
+					const pending = call(adapter).then(
+						value => outcome = String(value),
+						error => outcome = error.message
+					);
+					await clock.tickAsync(60_000);
+					const afterTimeout = outcome;
+					if (lost) {
+						// Another call that cannot prompt times out and gives
+						// up the connection.
+						await Promise.all([
+							assert.rejects(
+								adapter.focusNormalWindowByPath('/hung'),
+								/timed out after dispatch/
+							),
+							clock.tickAsync(15_000),
+						]);
+					} else {
+						void answer.complete('answered');
+					}
+					await pending;
+					adapter.dispose();
+
+					assert.deepStrictEqual(
+						{ afterTimeout, answered: outcome === 'answered' },
+						{ afterTimeout: undefined, answered: !lost },
+						`${name}, lost: ${lost}`
+					);
+				}
+			}
+		} finally {
+			clock.restore();
+		}
 	});
 
-	test('joins a dispatched shutdown beyond the connection acquisition budget',
-		async () => {
-			const remoteShutdown = new DeferredPromise<void>();
-			let shutdownCalls = 0;
-			const shell = {
-				onDidChangeState: Event.None,
-				getState: async () => state('connected'),
-				shutdownWindowWorkspaces: async () => {
-					shutdownCalls++;
-					return remoteShutdown.p;
-				},
-			} as unknown as IHucodeShellControllerService;
-			const adapter = disposables.add(new DesktopShellControllerServiceAdapter(
-				() => connectionAttempt(Promise.resolve(shell)),
-				{
-					shutdownConnectionTimeoutMs: 5,
-					shutdownOperationTimeoutMs: 5_000,
-				},
-				shellEnvironment(true)
-			));
-			await adapter.getState();
-
-			const shutdown = adapter.shutdownWindowWorkspaces(4);
-			await waitFor(() => shutdownCalls === 1);
-			assert.strictEqual(
-				await raceTimeout(shutdown.then(() => 'settled'), 20),
-				undefined
+	test('a closed port settles calls and is replaced', async () => {
+		const clock = sinon.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout'],
+		});
+		try {
+			const closed = [0, 1, 2].map(() => disposables.add(new Emitter<void>()));
+			const log: string[] = [];
+			let connections = 0;
+			const adapter = disposables.add(
+				new DesktopShellControllerServiceAdapter(
+					() => {
+						const index = connections++;
+						const shell = {
+							onDidChangeState: Event.None,
+							getState: async () => state(`connection-${index}`),
+							openWorkspace: () => new Promise(() => { }),
+						} as unknown as IHucodeShellControllerService;
+						return {
+							promise: Promise.resolve({
+								shell,
+								onDidClose: closed[index].event,
+								// The first port closes before it is installed.
+								closed: index === 0,
+								dispose: () => log.push(`dispose ${index}`),
+							}),
+							dispose: () => undefined,
+						};
+					},
+					{ retryDelaysMs: [10] },
+					shellEnvironment(true)
+				)
 			);
-			void remoteShutdown.complete();
-			await shutdown;
-		}
-	);
+			const activeId = async () =>
+				(await adapter.getState()).activeInstanceId;
 
-	test('rejoins shutdown after concurrent operation invalidates the port',
-		async () => {
-			const firstClientShutdown = new DeferredPromise<void>();
-			const mainShutdown = new DeferredPromise<void>();
-			const hungOperation = new DeferredPromise<IHucodeHostedWorkspaceState>();
-			let connectCalls = 0;
-			let firstShutdownCalls = 0;
-			let replacementShutdownCalls = 0;
-			const first = Object.assign({
-				onDidChangeState: Event.None,
-				getState: async () => state('first'),
-				openWorkspace: async () => hungOperation.p,
-				shutdownWindowWorkspaces: async () => {
-					firstShutdownCalls++;
-					return firstClientShutdown.p;
-				},
-			} as unknown as IHucodeShellControllerService, {
-				dispose: () => void firstClientShutdown.error(
-					new Error('controller port closed')
-				),
+			const first = activeId();
+			await clock.tickAsync(10);
+			const opening = assert.rejects(
+				adapter.openWorkspace('/repo'),
+				/capability is unavailable/
+			);
+			await clock.tickAsync(0);
+			closed[1].fire();
+			await opening;
+			await clock.tickAsync(10);
+			// Nobody may listen to the port that was replaced any more.
+			closed[1].fire();
+
+			assert.deepStrictEqual({
+				first: await first,
+				last: await activeId(),
+				connections,
+				log,
+			}, {
+				first: 'connection-1',
+				last: 'connection-2',
+				connections: 3,
+				log: ['dispose 0', 'dispose 1'],
 			});
-			const replacement = {
-				onDidChangeState: Event.None,
-				getState: async () => state('replacement'),
-				shutdownWindowWorkspaces: async () => {
-					replacementShutdownCalls++;
-					return mainShutdown.p;
-				},
-			} as unknown as IHucodeShellControllerService;
-			const adapter = disposables.add(new DesktopShellControllerServiceAdapter(
-				() => connectionAttempt(Promise.resolve(
-					++connectCalls === 1 ? first : replacement
-				)),
-				{
-					operationTimeoutMs: 5,
-					retryDelaysMs: [0],
-					shutdownConnectionTimeoutMs: 50,
-					shutdownOperationTimeoutMs: 5_000,
-				},
-				shellEnvironment(true)
-			));
-			await adapter.getState();
-
-			const shutdown = adapter.shutdownWindowWorkspaces(4);
-			await waitFor(() => firstShutdownCalls === 1);
-			await assert.rejects(
-				adapter.openWorkspace('/ambiguous'),
-				/timed out after dispatch/
-			);
-			await waitFor(() => replacementShutdownCalls === 1);
-			assert.strictEqual(
-				await raceTimeout(shutdown.then(() => 'settled'), 20),
-				undefined
-			);
-			void mainShutdown.complete();
-			await shutdown;
-			assert.strictEqual(firstShutdownCalls, 1);
-			assert.strictEqual(replacementShutdownCalls, 1);
-			assert.strictEqual(connectCalls, 2);
+		} finally {
+			clock.restore();
 		}
-	);
-
-	test('bounds a silently hung dispatched shutdown', async () => {
-		const hungShutdown = new DeferredPromise<void>();
-		let shutdownCalls = 0;
-		const shell = {
-			onDidChangeState: Event.None,
-			getState: async () => state('connected'),
-			shutdownWindowWorkspaces: async () => {
-				shutdownCalls++;
-				return hungShutdown.p;
-			},
-		} as unknown as IHucodeShellControllerService;
-		const adapter = disposables.add(new DesktopShellControllerServiceAdapter(
-			() => connectionAttempt(Promise.resolve(shell)),
-			{
-				shutdownConnectionTimeoutMs: 5,
-				shutdownOperationTimeoutMs: 10,
-			},
-			shellEnvironment(true)
-		));
-		await adapter.getState();
-
-		const shutdown = adapter.shutdownWindowWorkspaces(4);
-		await waitFor(() => shutdownCalls === 1);
-		assert.strictEqual(
-			await raceTimeout(shutdown.then(() => 'settled'), 100),
-			'settled'
-		);
 	});
-
-	test('shutdown acquires a recovered connection after initial readiness expires',
-		async () => {
-			let connectCalls = 0;
-			let shutdownCalls = 0;
-			const shell = {
-				onDidChangeState: Event.None,
-				getState: async () => state('recovered'),
-				shutdownWindowWorkspaces: async () => {
-					shutdownCalls++;
-				},
-			} as unknown as IHucodeShellControllerService;
-			const adapter = disposables.add(new DesktopShellControllerServiceAdapter(
-				() => connectionAttempt(Promise.resolve(
-					++connectCalls === 1 ? undefined : shell
-				)),
-				{
-					connectionTimeoutMs: 5,
-					retryDelaysMs: [20],
-					shutdownConnectionTimeoutMs: 100,
-				},
-				shellEnvironment(true)
-			));
-
-			await assert.rejects(adapter.getState(), /capability is unavailable/);
-			await adapter.shutdownWindowWorkspaces(4);
-			assert.strictEqual(connectCalls, 2);
-			assert.strictEqual(shutdownCalls, 1);
-		}
-	);
 
 	test('times out acquisition and disposes a late connection', async () => {
 		const connection =
@@ -615,7 +590,15 @@ function connectionAttempt(
 	promise: Promise<IHucodeShellControllerService | undefined>,
 	onDispose: () => void = () => undefined
 ) {
-	return { promise, dispose: onDispose };
+	return {
+		promise: promise.then(shell => shell && {
+			shell,
+			onDidClose: Event.None,
+			closed: false,
+			dispose: () => isDisposable(shell) && shell.dispose(),
+		}),
+		dispose: onDispose,
+	};
 }
 
 function shellEnvironment(
