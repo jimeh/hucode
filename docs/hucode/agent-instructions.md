@@ -621,9 +621,10 @@ human-facing guides rather than replacing them.
   Otherwise the backup tracker vetoes every shutdown in the one or two seconds
   before its delayed backup runs. Settling schedules immediate backups through
   the tracker, so that a save, revert or close cancels them like delayed ones.
-  Each phase has one budget of four seconds for that and its storage flushes. It
-  must stay below the shell's phase timeouts, or a stalled backup looks like a
-  silent workbench instead of a veto.
+  That and the storage flushes of a phase have to finish by the deadline that the
+  shell sends with the request, one second before its own timeout. Do not start
+  the clock in the workbench: a request that arrives late would then be answered
+  after the shell gave up, and a commit timeout replaces the iframe.
 - Concurrent unload requests for one hosted workbench share a single handshake
   and a single outcome. Each caller declares a disposition — `suspend`,
   `unload`, `dismiss`, or `shutdown` for page teardown — and the strongest one

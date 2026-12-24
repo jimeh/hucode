@@ -649,14 +649,15 @@ export class WebHucodeShellController extends Disposable
 	// Neither phase can block on the user: the web lifecycle service treats a
 	// pending veto answer as a veto and never awaits one. What both phases do
 	// await is a storage flush against IndexedDB and the backup of pending
-	// edits. The workbench refuses after four seconds of that, so that it
-	// answers within these timeouts. `onWillShutdown` joiners are invoked
+	// edits. The workbench refuses when that is not done by the deadline it is
+	// sent, which leaves a margin for its answer to arrive in. `onWillShutdown` joiners are invoked
 	// without being awaited, so no budget here has ever protected them.
 	// Neither budget can be tight: a timeout does not cancel the phase it gave
 	// up on, and a preparation that lands late has already run shutdown
 	// listeners that do not all reset themselves.
 	private static readonly PREPARE_UNLOAD_TIMEOUT_MS = 5000;
 	private static readonly COMMIT_UNLOAD_TIMEOUT_MS = 5000;
+	private static readonly UNLOAD_ANSWER_MARGIN_MS = 1000;
 
 	private readonly windowId: number;
 	private readonly workbenchRoute: string;
@@ -3695,7 +3696,12 @@ export class WebHucodeShellController extends Disposable
 		const answer = (
 			singlePhase
 				? workbench.prepareUnload()
-				: workbench.prepareUnloadForCommit(reason)
+				: workbench.prepareUnloadForCommit(
+					reason,
+					Date.now() +
+					WebHucodeShellController.PREPARE_UNLOAD_TIMEOUT_MS -
+					WebHucodeShellController.UNLOAD_ANSWER_MARGIN_MS
+				)
 		).then(
 			ready => ready ? 'ready' as const : 'vetoed' as const,
 			() => 'prepare-failed' as const
@@ -3783,7 +3789,11 @@ export class WebHucodeShellController extends Disposable
 		workbench: IHucodeOmniWebWorkbenchClient
 	): Promise<HostedUnloadResult> {
 		const result = await this.raceTimeout(
-			workbench.commitUnload().then(
+			workbench.commitUnload(
+				Date.now() +
+				WebHucodeShellController.COMMIT_UNLOAD_TIMEOUT_MS -
+				WebHucodeShellController.UNLOAD_ANSWER_MARGIN_MS
+			).then(
 				committed => committed ? 'ready' as const : 'refused' as const,
 				() => 'commit-failed' as const
 			),

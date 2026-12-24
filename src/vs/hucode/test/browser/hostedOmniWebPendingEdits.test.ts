@@ -425,6 +425,42 @@ suite('Hucode hosted web pending edits', () => {
 			}));
 	}
 
+	test('counts a late delivery against the deadline of the shell', () =>
+		runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { coordinator, events, storageService } = createHarness();
+			await coordinator.prepareUnloadForCommit();
+			storageService.flush = () => new Promise<void>(() => { });
+			const sentAt = Date.now();
+			await timeout(2000);
+
+			const committed = await coordinator.commitUnload(sentAt + 4000);
+
+			assert.deepStrictEqual({
+				committed,
+				elapsed: Date.now() - sentAt,
+				willShutdown: events.willShutdown,
+			}, { committed: false, elapsed: 4000, willShutdown: 0 });
+		}));
+
+	test('backs up an edit made while the storage flush runs', () =>
+		runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { coordinator, openFile, storageService, tracker, writes } =
+				createHarness();
+			const { workingCopy } = openFile();
+			await coordinator.prepareUnloadForCommit();
+			storageService.flush = () => timeout(2000);
+
+			const committing = coordinator.commitUnload();
+			await timeout(1000);
+			workingCopy.type();
+
+			assert.deepStrictEqual({
+				committed: await committing,
+				unprotected: tracker.hasUnprotectedChanges(),
+				writes: writes.count,
+			}, { committed: true, unprotected: false, writes: 1 });
+		}));
+
 	test('refuses the commit when the flush fails and an edit is at risk', async () => {
 		const { coordinator, disableHotExit, events, openFile, storageService } =
 			createHarness();

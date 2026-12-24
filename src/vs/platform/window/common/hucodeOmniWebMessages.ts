@@ -177,20 +177,28 @@ export interface IHucodeOmniWebWorkbenchClient {
 	 * that the next load of the folder starts as a reloaded window. It is
 	 * additive: a version 2 workbench that does not know it ignores it, and
 	 * only that startup kind is lost.
+	 *
+	 * `deadline` is the time, as from `Date.now()`, by which the workbench has
+	 * to answer, because the shell stops waiting soon after. The shell sets it
+	 * when it sends the request, so that a slow delivery counts too. It is
+	 * additive as well.
 	 */
-	prepareUnloadForCommit(reason?: 'reload'): Promise<boolean>;
+	prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline?: number
+	): Promise<boolean>;
 
 	/**
 	 * Shuts the hosted workbench down after a successful
 	 * {@link prepareUnloadForCommit} and the shell's decision that the
 	 * workbench is really going away. This is the irreversible half of the
 	 * handshake. Resolves false when no prepared unload was outstanding, or
-	 * when an edit made since then cannot be backed up, leaving the workbench
-	 * alive.
+	 * when an edit made since then cannot be backed up by `deadline`, leaving
+	 * the workbench alive.
 	 *
 	 * Only workbenches announcing {@link HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION}
 	 * 2 or later have this. A shell must read the version a workbench sent
 	 * with its ready message before it decides how to unload it.
 	 */
-	commitUnload(): Promise<boolean>;
+	commitUnload(deadline?: number): Promise<boolean>;
 }

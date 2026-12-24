@@ -5182,6 +5182,25 @@ suite('WebHucodeShellService', () => {
 				});
 			});
 
+		test('sends each phase a deadline before its own timeout', async () => {
+			const harness = await openConnected();
+			const sentAfter = Date.now();
+
+			await harness.reload();
+			await waitForSwap(harness);
+
+			// Both phases time out after five seconds.
+			const sentBefore = Date.now();
+			assert.deepStrictEqual(
+				harness.workbench.unloadDeadlines.map(deadline =>
+					deadline !== undefined &&
+					deadline >= sentAfter + 4000 &&
+					deadline <= sentBefore + 4000
+				),
+				[true, true]
+			);
+		});
+
 		test('replaces the iframe without a question once the commit was sent',
 			async () => {
 				const results = [];
@@ -8919,6 +8938,7 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 	prepareUnloadResult: boolean | Promise<boolean> = true;
 	prepareUnloadCalls = 0;
 	readonly prepareUnloadReasons: ('reload' | undefined)[] = [];
+	readonly unloadDeadlines: (number | undefined)[] = [];
 	legacyPrepareUnloadCalls = 0;
 	prepareUnloadRejects = false;
 	onPrepareUnload: (() => void) | undefined;
@@ -8955,9 +8975,13 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 		return this.prepareUnloadResult;
 	}
 
-	async prepareUnloadForCommit(reason?: 'reload'): Promise<boolean> {
+	async prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline?: number
+	): Promise<boolean> {
 		this.prepareUnloadCalls++;
 		this.prepareUnloadReasons.push(reason);
+		this.unloadDeadlines.push(deadline);
 		this.unloadPhases.push('prepare');
 		this.onPrepareUnload?.();
 		if (this.prepareUnloadRejects) {
@@ -8966,9 +8990,10 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 		return this.prepareUnloadResult;
 	}
 
-	async commitUnload(): Promise<boolean> {
+	async commitUnload(deadline?: number): Promise<boolean> {
 		this.commitUnloadCalls++;
 		this.unloadPhases.push('commit');
+		this.unloadDeadlines.push(deadline);
 		if (this.commitUnloadRejects) {
 			throw new Error('hosted workbench connection lost');
 		}

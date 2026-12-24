@@ -51,8 +51,9 @@ export type HucodeSettlePendingEdits = (deadline: number) => Promise<boolean>;
 
 /**
  * Time that each half of the handshake gets to protect pending edits, storage
- * flushes included. It has to stay below the shell's timeout for one phase, so
- * that a slow backup is an answered veto and not a silent workbench.
+ * flushes included, when the shell sent no deadline. It has to stay below the
+ * shell's timeout for one phase, so that a slow backup is an answered veto and
+ * not a silent workbench.
  */
 const SETTLE_BUDGET_MS = 4000;
 
@@ -120,7 +121,10 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 	 * then resolves false, without running the shutdown listeners if it has not
 	 * reached them yet.
 	 */
-	async prepareUnloadForCommit(reason?: 'reload'): Promise<boolean> {
+	async prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline = Date.now() + SETTLE_BUDGET_MS
+	): Promise<boolean> {
 		if (this.committed) {
 			return true; // already shut down, nothing left to veto
 		}
@@ -137,7 +141,7 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 
 		try {
 			if (await this.lifecycleService.prepareShutdown(
-				this.createSettle(attempt)
+				this.createSettle(attempt, deadline)
 			)) {
 				return false; // vetoed
 			}
@@ -157,14 +161,15 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 	}
 
 	/**
-	 * Creates the check that one half of the handshake runs, and starts its
-	 * budget. Edits that cannot be protected within it are a refusal: rejecting
-	 * a commit, or answering after the shell gave up, would make the shell remove
+	 * Creates the check that one half of the handshake runs. Edits that cannot
+	 * be protected by `deadline` are a refusal: rejecting a commit, or answering after the shell gave up, would make the shell remove
 	 * the workbench. A failed storage flush rejects, but only if no edit is at
 	 * risk.
 	 */
-	private createSettle(attempt: number): HucodeShutdownSettle {
-		const deadline = Date.now() + SETTLE_BUDGET_MS;
+	private createSettle(
+		attempt: number,
+		deadline: number
+	): HucodeShutdownSettle {
 		return async flushed => {
 			if (flushed && !await raceTimeout(
 				flushed.then(() => true, () => true),
@@ -201,7 +206,9 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 	 * after a prepared commit reject so the shell takes its fail-open removal
 	 * path.
 	 */
-	async commitUnload(): Promise<boolean> {
+	async commitUnload(
+		deadline = Date.now() + SETTLE_BUDGET_MS
+	): Promise<boolean> {
 		if (this.committed) {
 			return true;
 		}
@@ -225,7 +232,7 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 
 		try {
 			if (!await this.lifecycleService.commitShutdown(
-				this.createSettle(this.attempt),
+				this.createSettle(this.attempt, deadline),
 				prepared.reason
 			)) {
 				// A newer preparation may already have replaced this one.

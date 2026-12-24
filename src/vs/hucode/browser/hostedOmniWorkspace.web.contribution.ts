@@ -5,6 +5,7 @@
 
 import { addDisposableListener } from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
+import { Sequencer } from '../../base/common/async.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import { isObject } from '../../base/common/types.js';
 import { Action2 } from '../../platform/actions/common/actions.js';
@@ -107,6 +108,7 @@ class HostedOmniWebBridgeContribution extends Disposable
 	static readonly ID = 'hucode.hostedOmniWebBridge';
 
 	private readonly unloadCoordinator: HucodeHostedOmniWebUnloadCoordinator;
+	private readonly expectedShutdowns = new Sequencer();
 
 	constructor(
 		@IWorkbenchEnvironmentService
@@ -203,18 +205,31 @@ class HostedOmniWebBridgeContribution extends Disposable
 		return this.unloadCoordinator.prepareUnload();
 	}
 
-	prepareUnloadForCommit(reason?: 'reload'): Promise<boolean> {
+	prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline?: number
+	): Promise<boolean> {
+		if (reason !== 'reload') {
+			return this.unloadCoordinator.prepareUnloadForCommit(
+				reason,
+				deadline
+			);
+		}
 		// The user asked for the reload, so `window.confirmBeforeClose` must not
-		// take a modifier key that is still held for an attempt to close.
-		return reason === 'reload'
-			? this.hostService.withExpectedShutdown(
-				() => this.unloadCoordinator.prepareUnloadForCommit(reason)
+		// take a modifier key that is still held for an attempt to close. The
+		// host service restores what it found, so these calls must not overlap.
+		return this.expectedShutdowns.queue(
+			() => this.hostService.withExpectedShutdown(
+				() => this.unloadCoordinator.prepareUnloadForCommit(
+					reason,
+					deadline
+				)
 			)
-			: this.unloadCoordinator.prepareUnloadForCommit();
+		);
 	}
 
-	commitUnload(): Promise<boolean> {
-		return this.unloadCoordinator.commitUnload();
+	commitUnload(deadline?: number): Promise<boolean> {
+		return this.unloadCoordinator.commitUnload(deadline);
 	}
 
 	private registerHostedShellCommands(): void {
