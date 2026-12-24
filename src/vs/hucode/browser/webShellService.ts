@@ -36,6 +36,10 @@ import { IConfigurationService } from
 	'../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../platform/dialogs/common/dialogs.js';
 import {
+	IProgressService,
+	ProgressLocation,
+} from '../../platform/progress/common/progress.js';
+import {
 	FileOperationResult,
 	IFileService,
 	toFileOperationResult,
@@ -477,6 +481,15 @@ export type ConfirmHostedReload = (
 	token: CancellationToken
 ) => Promise<boolean>;
 
+/** Most reloads need less, so only a slow answer shows progress. */
+const RELOAD_PROGRESS_DELAY_MS = 1000;
+
+/** Shows that a reload waits for its workbench, until `answered` resolves. */
+export type ShowHostedReloadProgress = (
+	worktreePath: string,
+	answered: Promise<void>
+) => void;
+
 type IWebHucodeShellCommandService = Pick<ICommandService, 'executeCommand'>;
 type IWebHucodeShellLogService = Pick<ILogService, 'info' | 'warn'>;
 type IWebHucodeShellHostSurfaceService = Pick<
@@ -712,6 +725,8 @@ export class WebHucodeShellController extends Disposable
 			IWebHucodeHostedNavigationProjectManager,
 		private readonly confirmReload: ConfirmHostedReload =
 			async () => false,
+		private readonly showReloadProgress: ShowHostedReloadProgress =
+			() => { },
 	) {
 		super();
 
@@ -1877,6 +1892,12 @@ export class WebHucodeShellController extends Disposable
 			instance,
 			isCurrent => this.runReloadHandshake(instance, isCurrent)
 		);
+		if (instance.pendingReload) {
+			this.showReloadProgress(
+				instance.worktreePath,
+				instance.pendingReload
+			);
+		}
 	}
 
 	/**
@@ -1975,17 +1996,19 @@ export class WebHucodeShellController extends Disposable
 
 	/**
 	 * Asks the user whether to reload a workbench that did not agree. Cancel
-	 * leaves everything as it is.
+	 * leaves everything as it is. The user may be typing in another workbench by
+	 * then, so focus goes back to the one that had it.
 	 */
 	private async askToReload(
 		instance: IHostedIframeInstance,
 		objection: HostedReloadObjection,
 		isCurrent: () => boolean
 	): Promise<void> {
-		const restoreFocus = instance.iframe &&
-			this.browser.isIframeFocused(instance.iframe)
-			? this.browser.captureIframeFocus(instance.iframe)
-			: undefined;
+		const focused = Array.from(this.instancesById.values()).find(
+			({ iframe }) => !!iframe && this.browser.isIframeFocused(iframe)
+		);
+		const restoreFocus = focused?.iframe &&
+			this.browser.captureIframeFocus(focused.iframe);
 		const question = new CancellationTokenSource();
 		instance.reloadQuestion = question;
 		let confirmed = false;
@@ -2003,15 +2026,18 @@ export class WebHucodeShellController extends Disposable
 		}
 		instance.reloadQuestion = undefined;
 		question.dispose();
-		if (!isCurrent()) {
+		if (this._store.isDisposed) {
 			return;
 		}
 
-		if (restoreFocus && instance.visible) {
-			this.focusIframe(instance);
+		if (
+			focused?.visible && restoreFocus &&
+			this.instancesById.get(focused.instanceId) === focused
+		) {
+			this.focusIframe(focused);
 			restoreFocus();
 		}
-		if (confirmed) {
+		if (confirmed && isCurrent()) {
 			this.runReloadStep(instance, async () => {
 				this.swapReloadingIframe(instance);
 				return undefined;
@@ -4111,6 +4137,7 @@ export class WebHucodeShellService extends WebHucodeShellController {
 		@ILogService logService: ILogService,
 		@IProjectManagerService projectManagerService: IProjectManagerService,
 		@IDialogService dialogService: IDialogService,
+		@IProgressService progressService: IProgressService,
 	) {
 		super({
 			workbenchRoute: getHucodeOmniWorkbenchRoute(
@@ -4136,7 +4163,12 @@ export class WebHucodeShellService extends WebHucodeShellController {
 				worktreePath,
 				objection,
 				token
-			));
+			),
+			(worktreePath, answered) => void progressService.withProgress({
+				location: ProgressLocation.Notification,
+				title: localize('hostedWebReloadWaiting', "Waiting for the workbench '{0}' to reload...", basename(worktreePath)),
+				delay: RELOAD_PROGRESS_DELAY_MS,
+			}, () => answered));
 	}
 }
 
@@ -4152,11 +4184,11 @@ async function confirmHostedReload(
 		...(objection === 'unresponsive'
 			? {
 				message: localize('hostedWebWorkbenchStalled', "The workbench '{0}' is not responding", name),
-				detail: localize('hostedWebWorkbenchStalled.detail', "Its most recent unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
+				detail: localize('hostedWebWorkbenchStalled.detail', "Your most recent unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
 			}
 			: {
 				message: localize('confirmHostedWebReload', "Do you want to reload the workbench '{0}'?", name),
-				detail: localize('confirmHostedWebReload.detail', "Changes that are not saved or backed up will be lost.\n\n{0}", worktreePath),
+				detail: localize('confirmHostedWebReload.detail', "Unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
 			}),
 		primaryButton: localize({ key: 'confirmHostedWebReload.reload', comment: ['&& denotes a mnemonic'] }, "&&Reload Anyway"),
 		custom: { buttonFocus: 1 }, // Cancel

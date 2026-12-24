@@ -5331,13 +5331,27 @@ suite('WebHucodeShellService', () => {
 		test('returns focus to the workbench that had it after Cancel',
 			async () => {
 				const results = [];
-				for (const hadFocus of [true, false]) {
+				for (const focusOn of ['reloaded', 'other', 'none'] as const) {
 					const harness = await openConnected();
-					const { browser, workbench, original } = harness;
-					workbench.prepareUnloadResult = false;
-					browser.activeIframe = hadFocus ? original : undefined;
-
+					const { browser, service, surface, workbench } = harness;
+					const preparation = new DeferredPromise<boolean>();
+					workbench.prepareUnloadResult = preparation.p;
 					await harness.reload();
+
+					let focused: HTMLIFrameElement | undefined;
+					if (focusOn === 'reloaded') {
+						focused = harness.original;
+					} else if (focusOn === 'other') {
+						const { activeInstanceId } = await service.openWorkspace(
+							browser.windowId,
+							`${worktreePath}-other`,
+							'project'
+						);
+						assert.ok(activeInstanceId);
+						focused = getIframe(surface, activeInstanceId);
+					}
+					browser.activeIframe = focused;
+					await preparation.complete(false);
 					const question = await waitForQuestion(harness);
 					browser.activeIframe = undefined; // the dialog takes focus
 					browser.focusedIframes.length = 0;
@@ -5346,15 +5360,20 @@ suite('WebHucodeShellService', () => {
 					await harness.getStates();
 
 					results.push({
-						hadFocus,
-						focused: browser.focusedIframes.includes(original),
-						restored: browser.restoredIframeFocus.includes(original),
+						focusOn,
+						focused: browser.focusedIframes.map(
+							iframe => iframe === focused
+						),
+						restored: browser.restoredIframeFocus.map(
+							iframe => iframe === focused
+						),
 					});
 				}
 
 				assert.deepStrictEqual(results, [
-					{ hadFocus: true, focused: true, restored: true },
-					{ hadFocus: false, focused: false, restored: false },
+					{ focusOn: 'reloaded', focused: [true], restored: [true] },
+					{ focusOn: 'other', focused: [true], restored: [true] },
+					{ focusOn: 'none', focused: [], restored: [] },
 				]);
 			});
 
