@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
+import { bufferToReadable, streamToBuffer, VSBuffer } from
+	'../../../base/common/buffer.js';
 import { URI } from '../../../base/common/uri.js';
 import { runWithFakedTimers } from
 	'../../../base/test/common/timeTravelScheduler.js';
@@ -21,6 +23,8 @@ import { TextFileEditorModelState } from
 	'../../../workbench/services/textfile/common/textfiles.js';
 import { BrowserWorkingCopyBackupTracker } from
 	'../../../workbench/services/workingCopy/browser/workingCopyBackupTracker.js';
+import { IWorkingCopyBackup } from
+	'../../../workbench/services/workingCopy/common/workingCopy.js';
 import { IWorkingCopyBackupService } from
 	'../../../workbench/services/workingCopy/common/workingCopyBackup.js';
 import {
@@ -43,10 +47,16 @@ suite('Hucode hosted web pending edits', () => {
 	/** A working copy whose own backup delay never elapses in a test. */
 	class SlowBackupWorkingCopy extends TestWorkingCopy {
 		readonly backupDelay = 1_000_000;
+		private text = '';
 
-		type(): void {
+		type(text = 'edit'): void {
+			this.text = text;
 			this.setDirty(true);
-			this.setContent('');
+			this.setContent(text);
+		}
+
+		override async backup(): Promise<IWorkingCopyBackup> {
+			return { content: bufferToReadable(VSBuffer.fromString(this.text)) };
 		}
 	}
 
@@ -127,6 +137,10 @@ suite('Hucode hosted web pending edits', () => {
 			writes,
 			disableHotExit: () => accessor.filesConfigurationService
 				.testOnFilesConfigurationChange({ files: { hotExit: 'off' } }),
+			readBackup: async (workingCopy: SlowBackupWorkingCopy) => {
+				const backup = await backupService.resolve(workingCopy);
+				return backup && (await streamToBuffer(backup.value)).toString();
+			},
 			settle: (budgetMs = 4000) => settleBefore(Date.now() + budgetMs),
 			coordinator: new HucodeHostedOmniWebUnloadCoordinator(
 				lifecycleService,
@@ -158,13 +172,13 @@ suite('Hucode hosted web pending edits', () => {
 	}
 
 	test('backs up pending edits at once', async () => {
-		const { openFile, tracker, settle, writes, backupService } =
+		const { openFile, tracker, settle, writes, readBackup } =
 			createHarness();
 		const first = openFile('first.txt').workingCopy;
 		const second = openFile('second.txt').workingCopy;
 		openFile('clean.txt');
-		first.type();
-		second.type();
+		first.type('first edit');
+		second.type('second edit');
 		const unprotectedBefore = tracker.hasUnprotectedChanges();
 
 		assert.deepStrictEqual({
@@ -172,34 +186,39 @@ suite('Hucode hosted web pending edits', () => {
 			settled: await settle(),
 			unprotectedAfter: tracker.hasUnprotectedChanges(),
 			writes: writes.count,
-			backups: [first, second].map(
-				workingCopy => backupService.hasBackupSync(workingCopy)
-			),
+			backups: await Promise.all([first, second].map(readBackup)),
 		}, {
 			unprotectedBefore: true,
 			settled: true,
 			unprotectedAfter: false,
 			writes: 2,
-			backups: [true, true],
+			backups: ['first edit', 'second edit'],
 		});
 	});
 
 	test('backs up an edit made during the write as well', async () => {
-		const { openFile, tracker, settle, writes } = createHarness();
+		const { openFile, tracker, settle, writes, readBackup } =
+			createHarness();
 		const { workingCopy } = openFile();
-		workingCopy.type();
+		workingCopy.type('before');
 		const write = holdNextWrite(writes);
 
 		const settling = settle();
 		await write.started;
-		workingCopy.type();
+		workingCopy.type('during');
 		await write.release();
 
 		assert.deepStrictEqual({
 			settled: await settling,
 			unprotected: tracker.hasUnprotectedChanges(),
 			writes: writes.count,
-		}, { settled: true, unprotected: false, writes: 2 });
+			backup: await readBackup(workingCopy),
+		}, {
+			settled: true,
+			unprotected: false,
+			writes: 2,
+			backup: 'during',
+		});
 	});
 
 	for (const ending of ['save', 'close'] as const) {

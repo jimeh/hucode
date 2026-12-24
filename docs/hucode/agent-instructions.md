@@ -605,9 +605,11 @@ human-facing guides rather than replacing them.
 - A serve-web reload of a connected workbench uses the same two phases, with the
   reason `reload`. The shell replaces the iframe only after the workbench agreed
   or the user confirmed, and the workbench stays usable until the commit. Unlike
-  an unload, a veto, a lost answer or a silent workbench then leads to a question
-  in the shell, because a reload must still recover a hung workbench. Without a
-  connection there is nothing to ask, so the iframe is replaced at once.
+  an unload, a veto or an unanswered preparation then leads to a question in the
+  shell, because a reload must still recover a hung workbench. Three cases
+  replace the iframe without a question. Without a connection there is nothing to
+  ask. A single-phase (protocol v1) request that gets no answer, and a commit that
+  gets no answer or fails, may already have shut the workbench down.
 - `pendingUnload` and `pendingReload` each own a hosted iframe in
   `webShellService.ts`. A reload waits once for an unload that is already
   running, and an unload waits for a running reload handshake, but not for its

@@ -129,10 +129,16 @@ In the browser, reloading or unloading a workbench from Omni backs up its unsave
 edits first, and they return the next time the folder opens. A reload asks
 instead when `files.hotExit` is `off` and there are unsaved edits, when a backup
 cannot be written, when something else in the workbench objects, or when the
-workbench does not respond within a few seconds. **Cancel** keeps the workbench
-and its text. **Reload Anyway** loses the edits that were not backed up. An
-unload never asks: the workbench stays open when its edits cannot be backed up.
-Closing or reloading the browser tab is still up to the browser's own prompt.
+workbench does not respond to the request within a few seconds. **Cancel** keeps
+the workbench and its text. **Reload Anyway** loses the edits that were not
+backed up. An unload never asks: the workbench stays open when its edits cannot
+be backed up. Closing or reloading the browser tab is still up to the browser's
+own prompt.
+
+A reload does not ask, and cannot protect new text, while the workbench is still
+loading and has not connected to Omni yet. It also does not ask when a workbench
+stops responding after it agreed to reload, or when one that still runs an older
+Hucode version does not respond, because either may already have shut down.
 
 ## Profiles and Appearance
 
