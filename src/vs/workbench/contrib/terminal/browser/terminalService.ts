@@ -6,6 +6,7 @@
 import * as domStylesheets from '../../../../base/browser/domStylesheets.js';
 import * as cssValue from '../../../../base/browser/cssValue.js';
 import { DeferredPromise, disposableTimeout, RunOnceScheduler, timeout, type MaybePromise } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { debounce, memoize } from '../../../../base/common/decorators.js';
 import { DynamicListEventMultiplexer, Emitter, Event, IDynamicListEventMultiplexer } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -42,7 +43,7 @@ import { IEditorGroupsService } from '../../../services/editor/common/editorGrou
 import { ACTIVE_GROUP, ACTIVE_GROUP_TYPE, AUX_WINDOW_GROUP, AUX_WINDOW_GROUP_TYPE, IEditorService, SIDE_GROUP, SIDE_GROUP_TYPE } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { ILifecycleService, ShutdownReason, StartupKind, WillShutdownEvent } from '../../../services/lifecycle/common/lifecycle.js';
+import { ILifecycleService, InternalBeforeShutdownEvent, ShutdownReason, StartupKind, WillShutdownEvent } from '../../../services/lifecycle/common/lifecycle.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { XtermTerminal } from './xterm/xtermTerminal.js';
 import { TerminalInstance } from './terminalInstance.js';
@@ -241,7 +242,7 @@ export class TerminalService extends Disposable implements ITerminalService {
 		this._terminalHasBeenCreated = TerminalContextKeys.terminalHasBeenCreated.bindTo(this._contextKeyService);
 		this._terminalCountContextKey = TerminalContextKeys.count.bindTo(this._contextKeyService);
 
-		this._register(_lifecycleService.onBeforeShutdown(async e => e.veto(this._onBeforeShutdown(e.reason), 'veto.terminal')));
+		this._register(_lifecycleService.onBeforeShutdown(async e => e.veto(this._onBeforeShutdown(e.reason, (e as InternalBeforeShutdownEvent).token), 'veto.terminal')));
 		this._register(_lifecycleService.onShutdownVeto(() => this._cancelShutdownPreparation()));
 		this._register(_lifecycleService.onBeforeShutdownError(() => this._cancelShutdownPreparation()));
 		this._register(_lifecycleService.onWillShutdown(e => this._onWillShutdown(e)));
@@ -636,17 +637,17 @@ export class TerminalService extends Disposable implements ITerminalService {
 		});
 	}
 
-	private _onBeforeShutdown(reason: ShutdownReason): MaybePromise<boolean> {
+	private _onBeforeShutdown(reason: ShutdownReason, token?: CancellationToken): MaybePromise<boolean> {
 		// Never veto on web as this would block all windows from being closed. This disables
 		// process revive as we can't handle it on shutdown.
 		return prepareTerminalShutdown(this._platformIsWeb, async () => {
 			const preparationGeneration = ++this._shutdownPreparationGeneration;
 			this._isShutdownPrepared = false;
-			return this._onBeforeShutdownAsync(reason, preparationGeneration);
+			return this._onBeforeShutdownAsync(reason, preparationGeneration, token);
 		});
 	}
 
-	private async _onBeforeShutdownAsync(reason: ShutdownReason, preparationGeneration: number): Promise<boolean> {
+	private async _onBeforeShutdownAsync(reason: ShutdownReason, preparationGeneration: number, token?: CancellationToken): Promise<boolean> {
 		if (this.instances.length === 0) {
 			// No terminal instances, don't veto
 			return false;
@@ -680,6 +681,9 @@ export class TerminalService extends Disposable implements ITerminalService {
 					(this._terminalConfigurationService.config.confirmOnExit === 'always' && this.foregroundInstances.length > 0) ||
 					(this._terminalConfigurationService.config.confirmOnExit === 'hasChildProcesses' && this.foregroundInstances.some(e => e.hasChildProcesses))
 				);
+				if (hasDirtyInstances && token?.isCancellationRequested) {
+					return true; // main withdrew the request from this hosted workbench
+				}
 				if (hasDirtyInstances) {
 					const veto = await this._onBeforeShutdownConfirmation(reason);
 					if (veto && preparationGeneration === this._shutdownPreparationGeneration) {

@@ -21,6 +21,9 @@ interface IShutdownPreparation {
 
 	/** Work to run once main commits. Rolling back drops it with the preparation. */
 	readonly commitWork: (() => Promise<void>)[];
+
+	/** Cancelled when main rolls back. */
+	readonly withdrawal: CancellationTokenSource;
 }
 
 /** Hucode: what main adds to a before-unload request for a hosted workbench. */
@@ -74,7 +77,10 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 			this.logService.trace(`[lifecycle] onBeforeUnload (reason: ${reply.reason}, willRestart: ${!!reply.willRestart})`);
 
 			// trigger onBeforeShutdown events and veto collecting
-			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart, reply.preparationId ? work => preparation.commitWork.push(work) : undefined);
+			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart, reply.preparationId ? {
+				runOnCommit: work => preparation.commitWork.push(work),
+				token: preparation.withdrawal.token
+			} : undefined);
 
 			// veto: cancel unload
 			if (veto) {
@@ -162,7 +168,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 	}
 
 	protected beginShutdownPreparation(id: string): IShutdownPreparation {
-		return this.shutdownPreparation = { id, commitWork: [] };
+		return this.shutdownPreparation = { id, commitWork: [], withdrawal: new CancellationTokenSource() };
 	}
 
 	private commitShutdownPreparation(id: string | undefined): IShutdownPreparation['commitWork'] {
@@ -179,13 +185,14 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		}
 
 		this.logService.trace('[lifecycle] shutdown preparation abandoned');
+		this.shutdownPreparation.withdrawal.dispose(true);
 		this.shutdownPreparation = undefined;
 		this.shutdownReason = undefined;
 		this._onShutdownVeto.fire();
 		return true;
 	}
 
-	protected async handleBeforeShutdown(reason: ShutdownReason, willRestart = false, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
+	protected async handleBeforeShutdown(reason: ShutdownReason, willRestart = false, hosted?: Pick<InternalBeforeShutdownEvent, 'runOnCommit' | 'token'>): Promise<boolean> {
 		const logService = this.logService;
 
 		const vetos: (boolean | Promise<boolean>)[] = [];
@@ -198,7 +205,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		this._onBeforeShutdown.fire({
 			reason,
 			willRestart,
-			runOnCommit,
+			...hosted,
 			veto(value, id) {
 				vetos.push(value);
 
@@ -237,6 +244,10 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 			let veto = await handleVetos(vetos, error => this.handleBeforeShutdownError(error, reason));
 			if (veto) {
 				return veto;
+			}
+
+			if (hosted?.token?.isCancellationRequested) {
+				return true; // Hucode: main gave up, so nothing may ask or discard any more
 			}
 
 			// Second: run the final veto if defined

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mainWindow } from '../../base/browser/window.js';
+import { Emitter, Event } from '../../base/common/event.js';
 import { IDisposable } from '../../base/common/lifecycle.js';
 import { generateUuid } from '../../base/common/uuid.js';
 import { ipcMessagePort, ipcRenderer } from
@@ -18,6 +19,34 @@ interface IMessageChannelResult {
 /** One cancellable renderer-side MessagePort acquisition. */
 export interface IMessagePortAcquisition extends IDisposable {
 	readonly promise: Promise<MessagePort | undefined>;
+}
+
+/** Tells when the other side of an acquired port closed it. */
+export interface IMessagePortLifetime extends IDisposable {
+	readonly onDidClose: Event<void>;
+	/** Also set when the port closed before anyone listened. */
+	readonly closed: boolean;
+}
+
+/** Observes the lifetime of a port from now on until it is disposed. */
+export function observeMessagePortClose(
+	port: Pick<MessagePort, 'addEventListener' | 'removeEventListener'>
+): IMessagePortLifetime {
+	const closeEmitter = new Emitter<void>();
+	let closed = false;
+	const onClose = (): void => {
+		closed = true;
+		closeEmitter.fire();
+	};
+	port.addEventListener('close', onClose);
+	return {
+		onDidClose: closeEmitter.event,
+		get closed() { return closed; },
+		dispose: () => {
+			port.removeEventListener('close', onClose);
+			closeEmitter.dispose();
+		},
+	};
 }
 
 /** Injectable browser/preload boundary used by focused acquisition tests. */

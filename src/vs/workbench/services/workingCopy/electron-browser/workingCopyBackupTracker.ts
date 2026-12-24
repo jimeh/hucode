@@ -26,6 +26,16 @@ import { IProgressService, ProgressLocation } from '../../../../platform/progres
 import { Promises, raceCancellation, timeout } from '../../../../base/common/async.js';
 import { IWorkingCopyEditorService } from '../common/workingCopyEditorService.js';
 
+/** Hucode: a shutdown request that main can still roll back after this workbench agreed to it. */
+interface IHostedShutdownRequest {
+
+	/** Cancelled once main gave up on the request. Nothing may prompt from then on. */
+	readonly token: CancellationToken;
+
+	/** The changes that the user agreed to lose, by the content version they had at that time. */
+	readonly givenUp: Map<IWorkingCopy, { readonly contentVersion: number; readonly revert: boolean }>;
+}
+
 export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.nativeWorkingCopyBackupTracker';
@@ -74,7 +84,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		return undefined;
 	}
 
-	protected async onFinalBeforeShutdown(reason: ShutdownReason, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
+	protected async onFinalBeforeShutdown(reason: ShutdownReason, { runOnCommit, token }: InternalBeforeShutdownEvent): Promise<boolean> {
 
 		// Important: we are about to shutdown and handle modified working copies
 		// and backups. We do not want any pending backup ops to interfer with
@@ -92,24 +102,75 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 
 		const { resume } = this.suspendBackupOperations();
 
+		const hosted: IHostedShutdownRequest | undefined = runOnCommit && { token: token ?? CancellationToken.None, givenUp: new Map() };
+
 		try {
 
 			// Modified working copies need treatment on shutdown
+			let veto: boolean;
 			const modifiedWorkingCopies = this.workingCopyService.modifiedWorkingCopies;
 			if (modifiedWorkingCopies.length) {
-				return await this.onBeforeShutdownWithModified(reason, modifiedWorkingCopies, runOnCommit);
+				veto = await this.onBeforeShutdownWithModified(reason, modifiedWorkingCopies, hosted);
 			}
 
 			// No modified working copies
 			else {
-				return await this.onBeforeShutdownWithoutModified();
+				veto = await this.onBeforeShutdownWithoutModified();
 			}
+
+			if (!veto && hosted) {
+				runOnCommit?.(() => this.onCommitShutdown(hosted.givenUp));
+			}
+
+			return veto;
 		} finally {
 			resume();
 		}
 	}
 
-	protected async onBeforeShutdownWithModified(reason: ShutdownReason, modifiedWorkingCopies: readonly IWorkingCopy[], runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
+	// Hucode: a hosted workbench stays editable after it agreed, because another
+	// workbench of the same window can still ask or veto. The shutdown is certain
+	// now, so this carries out what the user agreed to lose, and backs up every
+	// other change that has no backup yet, whatever hot exit is configured to do.
+	private async onCommitShutdown(givenUp: IHostedShutdownRequest['givenUp']): Promise<void> {
+
+		// Backup operations do not resume any more
+		this.cancelBackupOperations();
+		this.suspendBackupOperations();
+
+		const isGivenUp = (workingCopy: IWorkingCopy) => givenUp.get(workingCopy)?.contentVersion === this.getContentVersion(workingCopy);
+
+		const workingCopiesToRevert = [...givenUp.keys()].filter(workingCopy => givenUp.get(workingCopy)?.revert && isGivenUp(workingCopy));
+		if (workingCopiesToRevert.length > 0) {
+			await this.revertBeforeShutdown(workingCopiesToRevert);
+
+			// Reverted untitled editors close in a task of their own, which has to
+			// happen before the UI state is stored or they would open again
+			await timeout(0);
+		}
+
+		await Promise.all(this.workingCopyService.modifiedWorkingCopies.map(async workingCopy => {
+			const contentVersion = this.getContentVersion(workingCopy);
+			if (isGivenUp(workingCopy) || this.workingCopyBackupService.hasBackupSync(workingCopy, contentVersion)) {
+				return;
+			}
+
+			try {
+				const backup = await workingCopy.backup(CancellationToken.None);
+				await this.workingCopyBackupService.backup(workingCopy, backup.content, contentVersion, backup.meta);
+			} catch (error) {
+				this.logService.error(`[backup tracker] error backing up a working copy that changed before the shutdown: ${error}`); // the others still need their backup
+			}
+		}));
+	}
+
+	private recordGivenUp(hosted: IHostedShutdownRequest | undefined, workingCopies: readonly IWorkingCopy[], revert: boolean): void {
+		for (const workingCopy of workingCopies) {
+			hosted?.givenUp.set(workingCopy, { contentVersion: this.getContentVersion(workingCopy), revert });
+		}
+	}
+
+	protected async onBeforeShutdownWithModified(reason: ShutdownReason, modifiedWorkingCopies: readonly IWorkingCopy[], hosted?: IHostedShutdownRequest): Promise<boolean> {
 
 		// If auto save is enabled, save all non-untitled working copies
 		// and then check again for modified copies
@@ -127,17 +188,17 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			// If we still have modified working copies, we either have untitled ones or working copies that cannot be saved
 			const remainingModifiedWorkingCopies = this.workingCopyService.modifiedWorkingCopies;
 			if (remainingModifiedWorkingCopies.length) {
-				return this.handleModifiedBeforeShutdown(remainingModifiedWorkingCopies, reason, runOnCommit);
+				return this.handleModifiedBeforeShutdown(remainingModifiedWorkingCopies, reason, hosted);
 			}
 
 			return this.noVeto([...modifiedWorkingCopies]); // no veto (modified auto-saved)
 		}
 
 		// Auto save is not enabled
-		return this.handleModifiedBeforeShutdown(modifiedWorkingCopies, reason, runOnCommit);
+		return this.handleModifiedBeforeShutdown(modifiedWorkingCopies, reason, hosted);
 	}
 
-	private async handleModifiedBeforeShutdown(modifiedWorkingCopies: readonly IWorkingCopy[], reason: ShutdownReason, runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
+	private async handleModifiedBeforeShutdown(modifiedWorkingCopies: readonly IWorkingCopy[], reason: ShutdownReason, hosted?: IHostedShutdownRequest): Promise<boolean> {
 
 		// Trigger backup if configured and enabled for shutdown reason
 		let backups: IWorkingCopy[] = [];
@@ -167,14 +228,18 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 				return false; // do not block shutdown during extension development (https://github.com/microsoft/vscode/issues/115028)
 			}
 
-			return this.showErrorDialog(localize('backupTrackerBackupFailed', "The following editors with unsaved changes could not be saved to the backup location."), remainingModifiedWorkingCopies, backupError, reason);
+			return this.showErrorDialog(localize('backupTrackerBackupFailed', "The following editors with unsaved changes could not be saved to the backup location."), remainingModifiedWorkingCopies, backupError, reason, hosted);
+		}
+
+		if (hosted?.token.isCancellationRequested) {
+			return true; // do not ask any more
 		}
 
 		// Since a backup did not happen, we have to confirm for
 		// the working copies that did not successfully backup
 
 		try {
-			return await this.confirmBeforeShutdown(remainingModifiedWorkingCopies, runOnCommit);
+			return await this.confirmBeforeShutdown(remainingModifiedWorkingCopies, hosted);
 		} catch (error) {
 			if (this.environmentService.isExtensionDevelopment) {
 				this.logService.error(`[backup tracker] error saving or reverting modified working copies: ${error}`);
@@ -182,7 +247,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 				return false; // do not block shutdown during extension development (https://github.com/microsoft/vscode/issues/115028)
 			}
 
-			return this.showErrorDialog(localize('backupTrackerConfirmFailed', "The following editors with unsaved changes could not be saved or reverted."), remainingModifiedWorkingCopies, error, reason);
+			return this.showErrorDialog(localize('backupTrackerConfirmFailed', "The following editors with unsaved changes could not be saved or reverted."), remainingModifiedWorkingCopies, error, reason, hosted);
 		}
 	}
 
@@ -239,8 +304,12 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		}
 	}
 
-	private async showErrorDialog(message: string, workingCopies: readonly IWorkingCopy[], error: Error, reason: ShutdownReason): Promise<boolean> {
+	private async showErrorDialog(message: string, workingCopies: readonly IWorkingCopy[], error: Error, reason: ShutdownReason, hosted?: IHostedShutdownRequest): Promise<boolean> {
 		this.logService.error(`[backup tracker] ${message}: ${error}`);
+
+		if (hosted?.token.isCancellationRequested) {
+			return true; // do not ask any more
+		}
 
 		const modifiedWorkingCopies = workingCopies.filter(workingCopy => workingCopy.isModified());
 
@@ -265,7 +334,12 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			],
 		});
 
-		return result ?? true;
+		const veto = result ?? true;
+		if (!veto) {
+			this.recordGivenUp(hosted, modifiedWorkingCopies, false); // no backup is possible
+		}
+
+		return veto;
 	}
 
 	private toForceShutdownLabel(reason: ShutdownReason): string {
@@ -322,7 +396,7 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		return { backups, error };
 	}
 
-	private async confirmBeforeShutdown(modifiedWorkingCopies: IWorkingCopy[], runOnCommit?: InternalBeforeShutdownEvent['runOnCommit']): Promise<boolean> {
+	private async confirmBeforeShutdown(modifiedWorkingCopies: IWorkingCopy[], hosted?: IHostedShutdownRequest): Promise<boolean> {
 
 		// Save
 		const confirm = await this.fileDialogService.showSaveConfirm(modifiedWorkingCopies.map(workingCopy => workingCopy.name));
@@ -345,8 +419,8 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 
 		// Don't Save
 		else if (confirm === ConfirmResult.DONT_SAVE) {
-			if (runOnCommit) {
-				this.revertOnCommit(modifiedWorkingCopies, runOnCommit);
+			if (hosted) {
+				this.recordGivenUp(hosted, modifiedWorkingCopies, true);
 
 				return false; // no veto (modified reverted once the shutdown is certain)
 			}
@@ -366,26 +440,6 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 		}
 
 		return this.noVeto(modifiedWorkingCopies);
-	}
-
-	// Hucode: a hosted workbench can stay open after the user chose not to save,
-	// so its working copies remain modified and backed up until it shuts down.
-	private revertOnCommit(modifiedWorkingCopies: IWorkingCopy[], runOnCommit: NonNullable<InternalBeforeShutdownEvent['runOnCommit']>): void {
-		const contentVersions = new Map(modifiedWorkingCopies.map(workingCopy => [workingCopy, this.getContentVersion(workingCopy)]));
-
-		runOnCommit(async () => {
-
-			// The shutdown is certain now, so backup operations do not resume
-			this.cancelBackupOperations();
-			this.suspendBackupOperations();
-
-			// The user did not agree to lose changes made after the answer
-			await this.revertBeforeShutdown(modifiedWorkingCopies.filter(workingCopy => contentVersions.get(workingCopy) === this.getContentVersion(workingCopy)));
-
-			// Reverted untitled editors close in a task of their own, which has to
-			// happen before the UI state is stored or they would open again
-			await timeout(0);
-		});
 	}
 
 	private doSaveAllBeforeShutdown(workingCopies: IWorkingCopy[], reason: SaveReason): Promise<void> {
@@ -425,8 +479,8 @@ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker imp
 			// Soft revert is good enough on shutdown
 			const revertOptions = { soft: true };
 
-			// First revert through the editor service if we revert all
-			if (modifiedWorkingCopies.length === this.workingCopyService.modifiedCount) {
+			// First revert through the editor service if we revert all (Hucode: and nothing else changed since the user was asked)
+			if (modifiedWorkingCopies.length === this.workingCopyService.modifiedCount && this.workingCopyService.modifiedWorkingCopies.every(workingCopy => modifiedWorkingCopies.includes(workingCopy))) {
 				await this.editorService.revertAll(revertOptions);
 			}
 

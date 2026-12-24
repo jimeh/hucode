@@ -429,8 +429,10 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   old port must not invalidate its replacement.
 - Desktop shell and hosted-shell calls that can wait on a prompt, such as
   close, suspend, reload, and reopen in a regular window, have no response
-  timeout; they settle when their connection is lost. Give a new call that runs
-  an unload handshake the same treatment, or an unanswered prompt invalidates
+  timeout; they settle when their connection is lost. The same holds for calls
+  that open or focus a folder through `routeHucodeDesktopWorkspaceOpen()`,
+  because they can wait until another window gives that folder up. Give a new
+  call that does either the same treatment, or an unanswered prompt invalidates
   the port after 15 seconds.
 - Racing `Event.toPromise()` against a timeout does not dispose the event
   subscription when the timeout wins. Bounded connection waiters must dispose

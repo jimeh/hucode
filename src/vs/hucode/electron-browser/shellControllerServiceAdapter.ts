@@ -4,19 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise } from '../../base/common/async.js';
-import { Emitter } from '../../base/common/event.js';
+import { Emitter, Event } from '../../base/common/event.js';
 import {
 	Disposable,
 	DisposableStore,
 	IDisposable,
-	isDisposable,
 	MutableDisposable,
 	toDisposable,
 } from '../../base/common/lifecycle.js';
 import { Client as MessagePortClient } from
 	'../../base/parts/ipc/common/ipc.mp.js';
-import { acquirePortOrUndefinedCancellable } from
-	'./messagePortAcquisition.js';
+import {
+	acquirePortOrUndefinedCancellable,
+	observeMessagePortClose,
+} from './messagePortAcquisition.js';
 import { SyncDescriptor } from
 	'../../platform/instantiation/common/descriptors.js';
 import { registerSingleton } from
@@ -35,7 +36,14 @@ import {
 
 /** One cancellable attempt to acquire the privileged controller capability. */
 export interface IDesktopShellControllerConnectionAttempt extends IDisposable {
-	readonly promise: Promise<IHucodeShellControllerService | undefined>;
+	readonly promise: Promise<IDesktopShellControllerConnection | undefined>;
+}
+
+/** One acquired controller capability and its transport lifetime. */
+export interface IDesktopShellControllerConnection extends IDisposable {
+	readonly shell: IHucodeShellControllerService;
+	readonly onDidClose: Event<void>;
+	readonly closed: boolean;
 }
 
 export type DesktopShellControllerConnector = () =>
@@ -115,8 +123,10 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	}
 
 	/**
-	 * Runs an operation that can wait for the user to answer a prompt. It has
-	 * no response timeout and settles at the latest when its connection ends.
+	 * Runs an operation that can wait for the user to answer a prompt. This
+	 * includes one that opens or focuses a folder: it can wait until another
+	 * window gives that folder up. It has no response timeout and settles at
+	 * the latest when its connection ends.
 	 */
 	private async withShellWaitingOnUser<T>(
 		run: (shell: IHucodeShellControllerService) => Promise<T>
@@ -166,8 +176,8 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 			this.scheduleRetry();
 		}, this.acquisitionTimeoutMs);
 
-		void attempt.promise.then(shell => {
-			this.finishConnectionAttempt(attempt, shell);
+		void attempt.promise.then(connection => {
+			this.finishConnectionAttempt(attempt, connection);
 		}, () => {
 			this.finishConnectionAttempt(attempt, undefined);
 		});
@@ -175,38 +185,35 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 
 	private finishConnectionAttempt(
 		attempt: IDesktopShellControllerConnectionAttempt,
-		shell: IHucodeShellControllerService | undefined
+		connection: IDesktopShellControllerConnection | undefined
 	): void {
 		if (this.connectionAttempt !== attempt) {
-			if (isDisposable(shell)) {
-				shell.dispose();
-			}
+			connection?.dispose();
 			return;
 		}
 		this.connectionAttempt = undefined;
 		this.clearAcquisitionTimer();
 		attempt.dispose();
-		if (this.disposed || !shell) {
-			if (isDisposable(shell)) {
-				shell.dispose();
-			}
+		if (this.disposed || !connection) {
+			connection?.dispose();
 			if (!this.disposed) {
 				this.scheduleRetry();
 			}
 			return;
 		}
 
-		this.installConnection(shell);
+		this.installConnection(connection);
 	}
 
 	private installConnection(
-		shell: IHucodeShellControllerService
+		connection: IDesktopShellControllerConnection
 	): void {
+		const { shell } = connection;
 		const publishRecoveredState = this.initialConnection.isSettled;
 		const disposables = new DisposableStore();
-		if (isDisposable(shell)) {
-			disposables.add(shell);
-		}
+		disposables.add(connection);
+		disposables.add(connection.onDidClose(() =>
+			this.invalidateConnection(shell)));
 		disposables.add(shell.onDidChangeState(state => {
 			if (this.shell === shell) {
 				this._onDidChangeState.fire(state);
@@ -214,6 +221,10 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 		}));
 		this.shellDisposables.value = disposables;
 		this.shell = shell;
+		if (connection.closed) {
+			this.invalidateConnection(shell);
+			return;
+		}
 		this.retryIndex = 0;
 		this.clearInitialConnectionTimer();
 		void this.initialConnection.complete(shell);
@@ -332,17 +343,18 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 
 	getState() { return this.withShell(shell => shell.getState()); }
 	focusHostedWorkspaceByPath(path: string, projectId?: string) {
-		return this.withShell(shell =>
+		return this.withShellWaitingOnUser(shell =>
 			shell.focusHostedWorkspaceByPath(path, projectId));
 	}
 	focusNormalWindowByPath(path: string) {
 		return this.withShell(shell => shell.focusNormalWindowByPath(path));
 	}
 	openWorkspace(path: string, projectId?: string) {
-		return this.withShell(shell => shell.openWorkspace(path, projectId));
+		return this.withShellWaitingOnUser(shell =>
+			shell.openWorkspace(path, projectId));
 	}
 	openAndFocusWorkspace(path: string, projectId?: string) {
-		return this.withShell(shell =>
+		return this.withShellWaitingOnUser(shell =>
 			shell.openAndFocusWorkspace(path, projectId));
 	}
 	crashWorkspaceRendererForSmokeTest(instanceId: string) {
@@ -356,7 +368,8 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	retainAndOpenWorkbench(folderUri: Parameters<
 		IHucodeShellControllerService['retainAndOpenWorkbench']
 	>[0]) {
-		return this.withShell(shell => shell.retainAndOpenWorkbench(folderUri));
+		return this.withShellWaitingOnUser(shell =>
+			shell.retainAndOpenWorkbench(folderUri));
 	}
 	unloadRetainedWorkbench(id: string) {
 		return this.withShellWaitingOnUser(shell =>
@@ -397,7 +410,7 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	openFilesInWorkspace(path: string, request: Parameters<
 		IHucodeShellControllerService['openFilesInWorkspace']
 	>[1], projectId?: string) {
-		return this.withShell(shell =>
+		return this.withShellWaitingOnUser(shell =>
 			shell.openFilesInWorkspace(path, request, projectId));
 	}
 	openFilesInActiveWorkspace(request: Parameters<
@@ -473,7 +486,8 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	}
 	/** Revalidates and opens the user's onboarding folder choice. */
 	openOnboardingWorkbench(request: Parameters<IHucodeShellControllerService['openOnboardingWorkbench']>[0]) {
-		return this.withShell(shell => shell.openOnboardingWorkbench(request));
+		return this.withShellWaitingOnUser(shell =>
+			shell.openOnboardingWorkbench(request));
 	}
 	/** Reads accepted main-owned onboarding state without waiting for the storage mirror. */
 	readOnboarding(): Promise<string | undefined> { return this.withShell(shell => shell.readOnboarding()); }
@@ -515,16 +529,19 @@ export function connectDesktopShellController():
 				return undefined;
 			}
 			const disposables = new DisposableStore();
+			const lifetime = disposables.add(observeMessagePortClose(port));
 			const client = disposables.add(new MessagePortClient(
 				port,
 				'hucodeDesktopShellController'
 			));
-			const shell = createHucodeShellControllerClient(
-				client.getChannel(HUCODE_SHELL_CONTROLLER_CHANNEL)
-			);
-			return Object.assign(shell, {
+			return {
+				shell: createHucodeShellControllerClient(
+					client.getChannel(HUCODE_SHELL_CONTROLLER_CHANNEL)
+				),
+				onDidClose: lifetime.onDidClose,
+				get closed() { return lifetime.closed; },
 				dispose: () => disposables.dispose(),
-			});
+			};
 		}),
 		dispose: () => acquisition.dispose(),
 	};

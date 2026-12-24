@@ -109,11 +109,16 @@ suite('Remove Project', () => {
 		assert.strictEqual(calls.at(-1), 'remove:project');
 	});
 
-	test('keeps the project while one of its workbenches is still live', async () => {
+	test('keeps the project only while one of its workbenches is live', async () => {
 		for (const [stateValue, removed] of [
 			['active', []],
 			['loaded', []],
+			['restore-pending', []],
+			['loading', []],
 			['dormant', ['project']],
+			// What a reload of the window leaves behind.
+			['unloaded', ['project']],
+			['crashed', ['project']],
 		] as const) {
 			const harness = createHarness({
 				instances: [

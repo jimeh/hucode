@@ -10,6 +10,7 @@ import {
 	raceTimeout,
 } from '../../base/common/async.js';
 import { DisposableStore, toDisposable } from '../../base/common/lifecycle.js';
+import { isMacintosh } from '../../base/common/platform.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { UnloadReason } from '../../platform/window/electron-main/window.js';
 import {
@@ -59,8 +60,14 @@ export interface IHostedBeforeUnloadResult {
 
 /** What a before-unload request reports, and asks, while it is pending. */
 export interface IHostedBeforeUnloadDelegate {
-	/** The renderer answered a ping or a dialog opened or closed in it. */
-	onDidReportDialog(dialogOpen: boolean): void;
+	/**
+	 * The renderer opened a dialog, or it keeps answering pings without a
+	 * decision. The latter covers what no dialog report tells about, such as
+	 * the progress of a slow backup, and is reported once at most.
+	 */
+	onWaitingOnUser(): void;
+	/** The renderer answered, or its process ended. The last call counts. */
+	onDidAnswer(): void;
 	/**
 	 * Decides whether to go on without a renderer that stopped responding.
 	 * `answered` tells whether it gave any sign of life before. Called again
@@ -89,6 +96,8 @@ export interface IHostedWorkbenchUnloadHandshakeOptions {
 export class HostedWorkbenchUnloadHandshake {
 	/** Unanswered pings that make up the silence budget. */
 	private static readonly MAX_MISSED_PINGS = 5;
+	/** Answered pings after which an undecided renderer waits on the user. */
+	private static readonly MAX_UNDECIDED_PINGS = 3;
 	private static readonly TERMINATION_TIMEOUT_MS = 1000;
 
 	private tokenGenerator = 0;
@@ -133,10 +142,14 @@ export class HostedWorkbenchUnloadHandshake {
 		let phase: 'waiting' | 'deciding' | 'checking' = 'waiting';
 		let answer: 'ready' | 'vetoed' | 'gone' | undefined;
 		let missedPings = 0;
+		let undecidedPings = 0;
 		let answered = false;
+		let dialogOpen = false;
+		let reportedWaiting = false;
 
 		const settle = (newAnswer: 'ready' | 'vetoed' | 'gone') => {
 			answer = newAnswer;
+			delegate.onDidAnswer();
 			if (phase !== 'deciding') {
 				void outcome.complete(newAnswer);
 			}
@@ -151,8 +164,17 @@ export class HostedWorkbenchUnloadHandshake {
 			willRestart: reason === UnloadReason.QUIT &&
 				this.options.willRestart(),
 		});
+		const reportWaiting = () => {
+			reportedWaiting = true;
+			delegate.onWaitingOnUser();
+		};
 		const startPinging = (): boolean => {
 			pingTimer.cancelAndSet(() => {
+				if (missedPings === 0 && ++undecidedPings ===
+					HostedWorkbenchUnloadHandshake.MAX_UNDECIDED_PINGS &&
+					!reportedWaiting) {
+					reportWaiting();
+				}
 				if (++missedPings <
 					HostedWorkbenchUnloadHandshake.MAX_MISSED_PINGS) {
 					this.sendPing(renderer, pingReplyChannel);
@@ -216,9 +238,14 @@ export class HostedWorkbenchUnloadHandshake {
 				settle('gone'));
 			this.onReply(disposables, pingReplyChannel, reply => {
 				handleSignOfLife();
-				delegate.onDidReportDialog(
-					!!(reply as IHostedWorkbenchPingReply | undefined)?.dialogOpen
-				);
+				const wasOpen = dialogOpen;
+				dialogOpen =
+					!!(reply as IHostedWorkbenchPingReply | undefined)?.dialogOpen;
+				// Report each dialog once, so the user can still look at
+				// another workbench before answering it.
+				if (dialogOpen && !wasOpen) {
+					reportWaiting();
+				}
 			});
 			// Asking is a sign of life. The full silence budget that starts here
 			// outlasts the time for which the renderer trusts this answer.
@@ -258,6 +285,24 @@ export class HostedWorkbenchUnloadHandshake {
 	 */
 	notifyAlive(instanceId: string): void {
 		this.pendingResends.get(instanceId)?.();
+	}
+
+	/** Whether a renderer that was silent answers one ping again. */
+	async isResponsive(renderer: IHostedUnloadRenderer): Promise<boolean> {
+		const replyChannel = `vscode:reply${this.createToken(renderer)}`;
+		const responsive = new DeferredPromise<boolean>();
+		const disposables = new DisposableStore();
+		try {
+			this.onReply(disposables, replyChannel, () =>
+				void responsive.complete(true));
+			this.onProcessGone(disposables, renderer.webContents, () =>
+				void responsive.complete(false));
+			disposables.add(disposableTimeout(() =>
+				void responsive.complete(false), this.pingIntervalMs));
+			return this.sendPing(renderer, replyChannel) && await responsive.p;
+		} finally {
+			disposables.dispose();
+		}
 	}
 
 	/**
@@ -454,6 +499,19 @@ export class HostedWorkbenchUnloadHandshake {
 
 function killProcess(processId: number): void {
 	process.kill(processId, 'SIGKILL');
+}
+
+/**
+ * Why the workbenches of a window unload. Closing the last window ends the
+ * application, except on macOS.
+ */
+export function getHostedUnloadReason(
+	windowReason: UnloadReason,
+	windowCount: number,
+	runsWithoutWindows = isMacintosh
+): UnloadReason {
+	return windowReason === UnloadReason.CLOSE && windowCount === 1 &&
+		!runsWithoutWindows ? UnloadReason.QUIT : windowReason;
 }
 
 /** Lets a queued operation report how it ended. */

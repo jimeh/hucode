@@ -109,9 +109,11 @@ does. Each operation backs the edits up or asks, depending on `files.hotExit`:
 | Close an Omni window while Hucode keeps running | ask | ask | back up |
 | Suspend, unload, or dismiss a workbench, or reopen it in a normal window | ask | ask | back up |
 
-Hucode shows the workbench that asks. **Cancel** keeps the window and all of its
+Hucode shows the workbench that asks, or one that needs more than a few seconds
+to decide. **Cancel** keeps the window and all of its
 workbenches open. **Don't Save** discards edits only when the workbench really
-shuts down, so nothing is lost if you then cancel in another workbench. Running
+shuts down, so nothing is lost if you then cancel in another workbench. Changes
+made after that answer are backed up, whatever the setting says. Running
 terminals, debug sessions, and chat sessions in a hosted workbench can ask in
 the same way when you quit.
 

@@ -266,6 +266,7 @@ suite('Hucode upstream provenance', () => {
 			'src/vs/platform/dialogs/electron-main/dialogMainUtils.ts',
 			'src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts',
 			'src/vs/platform/test/electron-main/workbenchTestServices.ts',
+			'src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts',
 			'src/vs/workbench/electron-browser/desktop.main.ts',
 			'src/vs/workbench/electron-browser/window.ts',
 			'src/vs/workbench/services/lifecycle/common/lifecycle.ts',

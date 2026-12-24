@@ -9,6 +9,7 @@ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js'
 import { raceTimeout } from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { Emitter } from '../../base/common/event.js';
+import { Iterable } from '../../base/common/iterator.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
 import { FileAccess } from '../../base/common/network.js';
 import { isLinux, isMacintosh } from '../../base/common/platform.js';
@@ -199,15 +200,28 @@ export interface IHucodeHostedRestoreCandidate {
 	readonly lastActiveAt?: number;
 }
 
-/** How a hosted workbench answered a request to unload. */
-type HostedUnloadPreparation =
-	/** Agreed, and waits for will-unload or a rollback. */
-	| { readonly kind: 'prepared'; readonly preparationId: string }
-	/** Has no running renderer that could hold unsaved edits. */
-	| { readonly kind: 'gone' }
-	/** Does not respond, and the user goes on without it. */
-	| { readonly kind: 'terminate' }
-	| { readonly kind: 'vetoed' };
+/**
+ * How a hosted workbench may be unloaded:
+ *
+ * - `prepared`: it agreed, and waits for will-unload or a rollback.
+ * - `terminate`: it did not respond, and the user goes on without it. It can
+ *   still recover, so its request has to be rolled back as well.
+ * - `gone`: it has no running renderer that could hold unsaved edits.
+ */
+type HostedUnloadDecision =
+	| {
+		readonly kind: 'prepared' | 'terminate';
+		readonly renderer: IHostedUnloadRenderer;
+		readonly preparationId: string;
+		/** The document that the decision is about. */
+		readonly documentGeneration: number;
+		/** Whether that document could have been edited at the time. */
+		readonly canHoldUnsavedEdits: boolean;
+	}
+	| { readonly kind: 'gone' };
+
+type HostedUnloadDecisions =
+	Map<IHostedWorkbenchInstance, HostedUnloadDecision>;
 
 /** Returns whether a file-system error makes a hosted folder unavailable. */
 export function isHostedWorkspaceFolderUnavailableError(
@@ -262,8 +276,9 @@ interface IHostedWorkbenchInstance {
 	workspace?: ISingleFolderWorkspaceIdentifier;
 	interruptedUnloadReloadGeneration?: number;
 	/**
-	 * Whether an unload of this workbench waits on a dialog it shows. Once set,
-	 * it stays set until the workbench answers.
+	 * Whether an unload of this workbench waits on the user, because it shows a
+	 * dialog or takes long to decide. Once set, it stays set until the
+	 * workbench answers.
 	 */
 	waitingOnUser?: boolean;
 	/** Whether the next end of the renderer process is deliberate. */
@@ -1357,11 +1372,15 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				(b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
 			)) {
 				try {
+					const folderStat = await this.getHostedWorkspaceFolderStat(
+						entry.worktreePath
+					);
+					if (await this.isRestoreAbandoned()) {
+						return;
+					}
 					const instance = await this.createOrRestoreInstance(
 						entry.worktreePath,
-						await this.getHostedWorkspaceFolderStat(
-							entry.worktreePath
-						),
+						folderStat,
 						resolvePath(entry.worktreePath),
 						entry.projectId,
 						true
@@ -3268,20 +3287,21 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return false;
 		}
 
-		const renderer = this.getUnloadRenderer(instance);
-		const preparation = await this.prepareInstance(
-			instance,
-			renderer,
-			UnloadReason.CLOSE
-		);
-		if (preparation.kind === 'vetoed') {
+		const decisions: HostedUnloadDecisions = new Map();
+		if (!await this.prepareInstances(
+			() => [instance],
+			UnloadReason.CLOSE,
+			decisions
+		)) {
 			context.vetoed = true;
 			return false;
 		}
-		if (!renderer || preparation.kind === 'gone') {
+		const decision = decisions.get(instance);
+		if (!decision || decision.kind === 'gone') {
 			return !isRemoved();
 		}
-		if (preparation.kind === 'terminate') {
+		const { renderer, preparationId } = decision;
+		if (decision.kind === 'terminate') {
 			if (!isRemoved()) {
 				await this.terminateRenderer(instance, renderer);
 			}
@@ -3291,7 +3311,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		if (isSuperseded()) {
 			if (!await this.unloadHandshake.abandon(
 				renderer,
-				preparation.preparationId
+				preparationId
 			)) {
 				await this.reloadInstanceAfterInterruptedUnload(instance);
 			}
@@ -3300,7 +3320,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		await this.unloadHandshake.willUnload(
 			renderer,
 			UnloadReason.CLOSE,
-			preparation.preparationId
+			preparationId
 		);
 		if (isSuperseded()) {
 			await this.reloadInstanceAfterInterruptedUnload(instance);
@@ -3329,32 +3349,149 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	/**
+	 * Asks workbenches one after the other until the decision about each of them
+	 * holds at the same time, so the caller can act on all of them right away.
+	 * A decision can become outdated while another workbench asks the user, or
+	 * while the caller waited for something else: the renderer can end or load
+	 * a new document, and one that was silent can recover.
+	 *
+	 * Resolves to `false` when a workbench vetoed. `decisions` then holds what
+	 * the caller has to roll back.
+	 */
+	private async prepareInstances(
+		getInstances: () => Iterable<IHostedWorkbenchInstance>,
+		reason: UnloadReason,
+		decisions: HostedUnloadDecisions
+	): Promise<boolean> {
+		// Workbenches known to be silent since the last wait.
+		let silent = new Set<IHostedWorkbenchInstance>();
+		while (true) {
+			const next = Iterable.find(getInstances(), instance =>
+				!this.isCurrentDecision(instance, decisions.get(instance)));
+			if (next) {
+				this.withdrawDecision(next, decisions);
+				const renderer = this.getUnloadRenderer(next);
+				if (!renderer) {
+					decisions.set(next, { kind: 'gone' });
+					continue;
+				}
+				const decision = await this.prepareInstance(
+					next,
+					renderer,
+					reason
+				);
+				if (!decision) {
+					return false;
+				}
+				decisions.set(next, decision);
+				silent = new Set(decision.kind === 'terminate' ? [next] : []);
+				continue;
+			}
+
+			const terminating = Array.from(decisions).flatMap(
+				([instance, decision]) => decision.kind === 'terminate'
+					? [{ instance, renderer: decision.renderer }]
+					: []
+			);
+			if (terminating.every(({ instance }) => silent.has(instance))) {
+				return true;
+			}
+			silent = new Set();
+			await Promise.all(terminating.map(async ({ instance, renderer }) => {
+				if (await this.unloadHandshake.isResponsive(renderer)) {
+					this.withdrawDecision(instance, decisions);
+				} else {
+					silent.add(instance);
+				}
+			}));
+		}
+	}
+
+	/** Whether a decision still describes the workbench it was made about. */
+	private isCurrentDecision(
+		instance: IHostedWorkbenchInstance,
+		decision: HostedUnloadDecision | undefined
+	): boolean {
+		if (!decision) {
+			return false;
+		}
+		if (decision.kind === 'gone') {
+			return !this.getUnloadRenderer(instance);
+		}
+		return this.isDecisionReachable(instance, decision) && (
+			decision.kind === 'prepared' ||
+			decision.canHoldUnsavedEdits ||
+			!this.canHoldUnsavedEdits(instance)
+		);
+	}
+
+	/** Whether the document that received the request is still running. */
+	private isDecisionReachable(
+		instance: IHostedWorkbenchInstance,
+		decision: Exclude<HostedUnloadDecision, { kind: 'gone' }>
+	): boolean {
+		return this.getUnloadRenderer(instance)?.webContents ===
+			decision.renderer.webContents &&
+			instance.documentGeneration === decision.documentGeneration;
+	}
+
+	/** Forgets a decision and lets its workbench go on, if it still runs. */
+	private withdrawDecision(
+		instance: IHostedWorkbenchInstance,
+		decisions: HostedUnloadDecisions
+	): void {
+		const decision = decisions.get(instance);
+		decisions.delete(instance);
+		if (decision && decision.kind !== 'gone' &&
+			this.isDecisionReachable(instance, decision)) {
+			// The handshake logs a missing reply. Nothing waits for it, because
+			// a silent workbench may never answer.
+			void this.unloadHandshake.abandon(
+				decision.renderer,
+				decision.preparationId
+			);
+		}
+	}
+
+	/** Lets one workbench shut down, or ends it when it is still silent. */
+	private async commitDecision(
+		instance: IHostedWorkbenchInstance,
+		decision: HostedUnloadDecision,
+		reason: UnloadReason
+	): Promise<void> {
+		if (decision.kind === 'prepared') {
+			await this.unloadHandshake.willUnload(
+				decision.renderer,
+				reason,
+				decision.preparationId
+			);
+		} else if (decision.kind === 'terminate') {
+			await this.terminateRenderer(instance, decision.renderer);
+		}
+	}
+
+	/**
 	 * Runs the before-unload phase of one workbench, including what the user
 	 * decides about it. A workbench that asks is shown, and one that stopped
-	 * responding is asked about in a native dialog.
+	 * responding is asked about in a native dialog. Resolves to `undefined`
+	 * when the workbench stays.
 	 */
 	private async prepareInstance(
 		instance: IHostedWorkbenchInstance,
-		renderer: IHostedUnloadRenderer | undefined,
+		renderer: IHostedUnloadRenderer,
 		reason: UnloadReason
-	): Promise<HostedUnloadPreparation> {
-		if (!renderer) {
-			return { kind: 'gone' };
-		}
-		let dialogOpen = false;
+	): Promise<HostedUnloadDecision | undefined> {
+		let answeredGeneration: number | undefined;
 		const { outcome, preparationId } = await this.unloadHandshake.beforeUnload(
 			renderer,
 			reason,
 			{
-				onDidReportDialog: isOpen => {
-					// Show each dialog once, so the user can still look at
-					// another workbench before answering it.
-					if (isOpen && !dialogOpen) {
-						instance.waitingOnUser = true;
-						this.showWorkspaceWaitingOnUser(instance.instanceId);
-					}
-					dialogOpen = isOpen;
+				onWaitingOnUser: () => {
+					instance.waitingOnUser = true;
+					this.showWorkspaceWaitingOnUser(instance.instanceId);
 				},
+				onDidAnswer: () =>
+					answeredGeneration = instance.documentGeneration,
 				onUnresponsive: async answered =>
 					!answered && !this.canHoldUnsavedEdits(instance) ||
 					this.confirmUnresponsive({
@@ -3365,17 +3502,23 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		).finally(() => instance.waitingOnUser = false);
 		switch (outcome) {
 			case 'ready':
-				return { kind: 'prepared', preparationId };
+			case 'unresponsive':
+				return {
+					kind: outcome === 'ready' ? 'prepared' : 'terminate',
+					renderer,
+					preparationId,
+					documentGeneration:
+						answeredGeneration ?? instance.documentGeneration,
+					canHoldUnsavedEdits: this.canHoldUnsavedEdits(instance),
+				};
 			case 'gone':
 				return { kind: 'gone' };
-			case 'unresponsive':
-				return { kind: 'terminate' };
 			case 'vetoed':
 				this.logService.trace(
 					'[HucodeShellMainService] Hosted workspace unload ' +
 					`vetoed for ${instance.worktreePath}.`
 				);
-				return { kind: 'vetoed' };
+				return undefined;
 		}
 	}
 
@@ -3554,10 +3697,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.updateWindowRestoreState();
 		this.shuttingDown = true;
 
-		const prepared = new Map<IHostedWorkbenchInstance, {
-			readonly renderer: IHostedUnloadRenderer | undefined;
-			readonly preparation: HostedUnloadPreparation;
-		}>();
+		const decisions: HostedUnloadDecisions = new Map();
 		let committed = false;
 		try {
 			if (await this.lifecycleQueue.drain()) {
@@ -3573,52 +3713,30 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				);
 			}
 
-			const getNextInstance = () => [
-				...(activeInstance ? [activeInstance] : []),
-				...this.instancesById.values(),
-			].find(instance => !instance.disposed && !!instance.view &&
-				!prepared.has(instance));
-			for (let instance = getNextInstance(); instance;
-				instance = getNextInstance()) {
-				const renderer = this.getUnloadRenderer(instance);
-				const preparation = await this.prepareInstance(
-					instance,
-					renderer,
-					reason
-				);
-				if (preparation.kind === 'vetoed') {
-					return true;
-				}
-				prepared.set(instance, { renderer, preparation });
+			const isLive = (instance: IHostedWorkbenchInstance) =>
+				!instance.disposed && !!instance.view;
+			const activeInstances = activeInstance ? [activeInstance] : [];
+			if (!await this.prepareInstances(
+				() => Iterable.filter(Iterable.concat(
+					activeInstances,
+					this.instancesById.values()
+				), isLive),
+				reason,
+				decisions
+			)) {
+				return true;
 			}
 
 			committed = true;
-			await Promise.allSettled(Array.from(prepared, async (
-				[instance, { renderer, preparation }]
-			) => {
-				if (renderer && preparation.kind === 'prepared') {
-					await this.unloadHandshake.willUnload(
-						renderer,
-						reason,
-						preparation.preparationId
-					);
-				} else if (renderer && preparation.kind === 'terminate') {
-					await this.terminateRenderer(instance, renderer);
-				}
-			}));
+			await Promise.allSettled(Array.from(decisions,
+				([instance, decision]) =>
+					this.commitDecision(instance, decision, reason)));
 			this.destroyAllInstances();
 			return false;
 		} finally {
 			if (!committed) {
-				for (const { renderer, preparation } of prepared.values()) {
-					if (renderer && preparation.kind === 'prepared') {
-						// An unanswered rollback is logged by the handshake and
-						// must not keep the window waiting.
-						void this.unloadHandshake.abandon(
-							renderer,
-							preparation.preparationId
-						);
-					}
+				for (const instance of Array.from(decisions.keys())) {
+					this.withdrawDecision(instance, decisions);
 				}
 			}
 			if (!committed || reason === UnloadReason.RELOAD ||
@@ -3871,46 +3989,53 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			if (!canApply()) {
 				return Unavailable;
 			}
-			const renderer = this.getUnloadRenderer(instance);
-			const preparation = await this.prepareInstance(
-				instance,
-				renderer,
-				UnloadReason.RELOAD
+			const decisions: HostedUnloadDecisions = new Map();
+			const prepare = () => this.prepareInstances(
+				() => [instance],
+				UnloadReason.RELOAD,
+				decisions
 			);
-			if (preparation.kind === 'vetoed') {
-				context.vetoed = true;
-				return Superseded;
-			}
-
-			// Refresh while the workbench can still go on. Once it shut down,
-			// nothing may delay or prevent the reload.
+			// Only a running workbench can still be left alone.
+			const canStillApply = () =>
+				decisions.get(instance)?.kind === 'prepared'
+					? canApply()
+					: this.isCurrentInstance(instance);
 			let webContents: Electron.WebContents | undefined;
+			let committed = false;
 			try {
+				if (!await prepare()) {
+					context.vetoed = true;
+					return Superseded;
+				}
+				// Refresh while the workbench can still go on. Once it shut
+				// down, nothing may delay or prevent the reload.
 				webContents = await this.refreshHostedConfiguration(
 					instance,
-					preparation.kind === 'prepared'
-						? canApply
-						: () => this.isCurrentInstance(instance)
+					canStillApply
 				);
+				if (!webContents) {
+					return Unavailable;
+				}
+				if (!await prepare()) {
+					context.vetoed = true;
+					return Superseded;
+				}
+				if (!canStillApply()) {
+					return Unavailable;
+				}
+				committed = true;
 			} finally {
-				if (!webContents && renderer && preparation.kind === 'prepared') {
-					await this.unloadHandshake.abandon(
-						renderer,
-						preparation.preparationId
-					);
+				if (!committed) {
+					this.withdrawDecision(instance, decisions);
 				}
 			}
-			if (!webContents) {
-				return Unavailable;
-			}
-			if (renderer && preparation.kind === 'prepared') {
-				await this.unloadHandshake.willUnload(
-					renderer,
-					UnloadReason.RELOAD,
-					preparation.preparationId
+			const decision = decisions.get(instance);
+			if (decision) {
+				await this.commitDecision(
+					instance,
+					decision,
+					UnloadReason.RELOAD
 				);
-			} else if (renderer && preparation.kind === 'terminate') {
-				await this.terminateRenderer(instance, renderer);
 			}
 			if (!this.isCurrentInstance(instance) ||
 				this.getLiveWebContents(instance) !== webContents) {

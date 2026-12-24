@@ -24,7 +24,7 @@ import { validatedIpcMain } from
 	'../../base/parts/ipc/electron-main/ipcMain.js';
 import { MessageChannelMain } from 'electron';
 import { basename } from '../../base/common/path.js';
-import { isLinux, isMacintosh } from '../../base/common/platform.js';
+import { isLinux } from '../../base/common/platform.js';
 import { URI, UriComponents } from '../../base/common/uri.js';
 import { localize } from '../../nls.js';
 import { IBackupMainService } from
@@ -81,6 +81,7 @@ import { findWindowOnWorkspaceOrFolder } from
 	'../../platform/windows/electron-main/windowsFinder.js';
 import { IBrowserViewMainService } from
 	'../../platform/browserView/electron-main/browserViewMainService.js';
+import { getHostedUnloadReason } from './hostedWorkbenchUnload.js';
 import {
 	IHostedUnresponsiveWorkbenchRequest,
 	IHucodeHostedRestoreCandidate,
@@ -1744,7 +1745,10 @@ export class HucodeShellMainService extends Disposable
 		let veto = true;
 		try {
 			veto = await controller.unloadAllWorkspaces(
-				this.closingWindowQuits(reason) ? UnloadReason.QUIT : reason
+				getHostedUnloadReason(
+					reason,
+					this.windowsMainService.getWindowCount()
+				)
 			);
 			return veto;
 		} finally {
@@ -1755,12 +1759,6 @@ export class HucodeShellMainService extends Disposable
 				});
 			}
 		}
-	}
-
-	/** Closing the last window ends the application, except on macOS. */
-	private closingWindowQuits(reason: UnloadReason): boolean {
-		return reason === UnloadReason.CLOSE && !isMacintosh &&
-			this.windowsMainService.getWindowCount() === 1;
 	}
 
 	/** Asks whether to go on without a workbench that stopped responding. */

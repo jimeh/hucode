@@ -634,6 +634,17 @@ human-facing guides rather than replacing them.
   answer counts. Without one, main pings once more: a workbench that recovered
   continues the same request, and only one that stays silent has its process
   ended. If it hangs again, the dialog comes back.
+- Main shows a hosted workbench whose unload request opens a dialog, and also
+  one that answered three pings without deciding. The second rule covers what
+  `IDialogService.hasDialog` does not report, such as the progress dialogs of
+  `ProgressService`, whose Cancel button is out of reach in a hidden view.
+- A decision about one hosted workbench can become outdated while another one
+  asks the user, or during a folder stat. `prepareInstances()` therefore repeats
+  until all decisions hold at the same moment: a renderer that ended counts as
+  gone, a new document is asked again, and a workbench that is about to be ended
+  gets one more ping and is asked again if it answers. Commit in the same turn
+  in which it resolves, and call it again after any other `await`. A rollback
+  also goes to workbenches that would have been ended, because they can recover.
 - A crashed workbench is not asked about, nor is one whose code never
   connected. Do not decide the latter from the `loading` state alone: it ends
   only at `AfterRestored`, seconds after the user can type. A document that
@@ -656,7 +667,12 @@ human-facing guides rather than replacing them.
   discards their backups through `InternalBeforeShutdownEvent.runOnCommit`,
   which `NativeLifecycleService` runs after main commits and before
   `onWillShutdown` fires. UI state is stored while that event fires, so an
-  untitled editor that is still open by then would come back.
+  untitled editor that is still open by then would come back. The workbench
+  stays editable until then, so the same work backs up every change made after
+  the answer, whatever `files.hotExit` says.
+- `InternalBeforeShutdownEvent.token` is cancelled when main withdraws a request
+  that a hosted workbench already works on. Check it after each `await` in a
+  before-shutdown listener, before asking the user anything.
 - A hosted workbench registers its folder with `IBackupMainService` under the
   same key as a regular window, so unsaved edits return wherever the folder
   opens next. Without a durable `backupPath`, the backup tracker must ask:
@@ -788,9 +804,10 @@ human-facing guides rather than replacing them.
   per-instance hosted-shell adapters; do not restore a global `hucodeShell`
   renderer channel or refine the main decorator from `IHucodeShellService`.
 - Keep desktop shell-controller calls bounded while cancellable acquisition
-  retries in the background. The MessagePort client has no proactive close
-  signal, so invalidate and recover a connected transport loss only after an
-  operation times out, and never replay that ambiguously delivered operation.
+  retries in the background. Invalidate and recover the connection when its
+  port reports `close` or a bounded operation times out, and never replay that
+  ambiguously delivered operation. Calls without a response timeout depend on
+  the `close` event, so observe it on every port that carries one.
   A round-tripped operation rejection proves the response path remains live;
   preserve the current connection.
 - Keep serve-web hosted-shell messaging current-protocol-only. Require the

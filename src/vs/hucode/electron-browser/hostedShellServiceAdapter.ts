@@ -16,8 +16,10 @@ import {
 } from '../../base/common/lifecycle.js';
 import { Client as MessagePortClient } from
 	'../../base/parts/ipc/common/ipc.mp.js';
-import { acquirePortOrUndefinedCancellable } from
-	'./messagePortAcquisition.js';
+import {
+	acquirePortOrUndefinedCancellable,
+	observeMessagePortClose,
+} from './messagePortAcquisition.js';
 import { registerSingleton } from
 	'../../platform/instantiation/common/extensions.js';
 import { SyncDescriptor } from
@@ -214,7 +216,8 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 		return this.runOperation(shell => shell.requestShellAction(action));
 	}
 	navigateToFolder(request: IHucodeHostedNavigationRequest) {
-		return this.runOperation(shell => shell.navigateToFolder(request));
+		return this.runOperationWaitingOnUser(shell =>
+			shell.navigateToFolder(request));
 	}
 	triggerPasteInSelf() {
 		return this.runOperation(shell => shell.triggerPasteInSelf());
@@ -238,7 +241,11 @@ export class DesktopHostedShellServiceAdapter extends Disposable
 			this.invokeBounded(shell, () => run(shell)));
 	}
 
-	/** Runs an operation that can wait for the user to answer a prompt. */
+	/**
+	 * Runs an operation that can wait for the user to answer a prompt. This
+	 * includes one that opens a folder: it can wait until another window gives
+	 * that folder up.
+	 */
 	private runOperationWaitingOnUser(
 		run: (
 			shell: IHucodeHostedShellService
@@ -515,13 +522,7 @@ function connectDesktopHostedShell(): IDesktopHostedShellConnectionAttempt {
 				return undefined;
 			}
 			const disposables = new DisposableStore();
-			const closeEmitter = new Emitter<void>();
-			let closed = false;
-			const onClose = (): void => {
-				closed = true;
-				closeEmitter.fire();
-			};
-			port.addEventListener('close', onClose);
+			const lifetime = disposables.add(observeMessagePortClose(port));
 			const client = disposables.add(new MessagePortClient(
 				port,
 				'hucodeHostedDesktopWorkbench'
@@ -534,13 +535,9 @@ function connectDesktopHostedShell(): IDesktopHostedShellConnectionAttempt {
 			);
 			return {
 				shell,
-				onDidClose: closeEmitter.event,
-				get closed() { return closed; },
-				dispose: () => {
-					port.removeEventListener('close', onClose);
-					closeEmitter.dispose();
-					disposables.dispose();
-				},
+				onDidClose: lifetime.onDidClose,
+				get closed() { return lifetime.closed; },
+				dispose: () => disposables.dispose(),
 			};
 		}),
 		dispose: () => acquisition.dispose(),

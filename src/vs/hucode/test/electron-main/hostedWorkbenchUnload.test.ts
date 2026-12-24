@@ -14,6 +14,7 @@ import { UnloadReason } from '../../../platform/window/electron-main/window.js';
 import { HOSTED_WORKBENCH_PING_CHANNEL } from
 	'../../common/hostedWorkbenchLiveness.js';
 import {
+	getHostedUnloadReason,
 	HostedLifecycleQueue,
 	HostedWorkbenchUnloadHandshake,
 	IHostedBeforeUnloadResult,
@@ -198,17 +199,17 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 	teardown(() => clock.restore());
 
 	/** Starts a request and records when it settles and what it asks. */
-	function start(
-		webContents: EventEmitter = contents,
-		onDidReportDialog: (open: boolean) => void = () => { }
-	) {
+	function start(webContents: EventEmitter = contents) {
 		const run: {
 			result?: IHostedBeforeUnloadResult;
 			readonly warnings: {
 				readonly answered: boolean;
 				readonly decision: DeferredPromise<boolean>;
 			}[];
-		} = { warnings: [] };
+			/** When the renderer was reported as waiting on the user. */
+			readonly waits: number[];
+		} = { warnings: [], waits: [] };
+		const startedAt = clock.now;
 		const settled = handshake.beforeUnload(
 			{
 				...renderer,
@@ -216,7 +217,8 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 			},
 			UnloadReason.CLOSE,
 			{
-				onDidReportDialog,
+				onWaitingOnUser: () => run.waits.push(clock.now - startedAt),
+				onDidAnswer: () => { },
 				onUnresponsive: answered => {
 					const decision = new DeferredPromise<boolean>();
 					run.warnings.push({ answered, decision });
@@ -238,9 +240,7 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 	const nothing = { ipc: 0, contents: 0, timers: 0 };
 
 	test('a renderer that answers pings may take as long as it needs', async () => {
-		const dialogs: boolean[] = [];
-		const { run, settled } = start(contents, open => dialogs.push(open));
-		contents.dialogOpen = true;
+		const { run, settled } = start();
 		await clock.tickAsync(60_000);
 		const whilePrompting = run.result;
 		ipc.reply(contents.preparations[0].okChannel);
@@ -250,15 +250,108 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 			whilePrompting,
 			outcome: run.result?.outcome,
 			requests: contents.preparations.length,
-			firstDialogs: dialogs.slice(0, 2),
 			leftovers: leftovers(),
 		}, {
 			whilePrompting: undefined,
 			outcome: 'ready',
 			requests: 1,
-			firstDialogs: [false, true],
 			leftovers: nothing,
 		});
+	});
+
+	test('a renderer that waits on the user is reported', async () => {
+		// What each ping, from the start on and once a second, finds.
+		const cases: Record<string, {
+			readonly pings: readonly ('idle' | 'dialog' | 'silent')[];
+			readonly waits: readonly number[];
+		}> = {
+			'no dialog at all': {
+				pings: ['idle', 'idle', 'idle', 'idle', 'idle', 'idle'],
+				waits: [3000],
+			},
+			'a dialog after the report': {
+				pings: ['idle', 'idle', 'idle', 'idle', 'dialog', 'dialog'],
+				waits: [3000, 4000],
+			},
+			'two dialogs': {
+				pings: ['dialog', 'dialog', 'idle', 'idle', 'idle', 'dialog'],
+				waits: [0, 5000],
+			},
+			'answers with gaps': {
+				pings: ['idle', 'silent', 'silent', 'idle', 'idle', 'idle'],
+				waits: [5000],
+			},
+			'no answers': {
+				pings: ['silent', 'silent', 'silent', 'silent'],
+				waits: [],
+			},
+		};
+		const actual: Record<string, readonly number[]> = {};
+		const expected: Record<string, readonly number[]> = {};
+		for (const [name, { pings, waits }] of Object.entries(cases)) {
+			const prepare = (index: number) => {
+				contents.answersPings = pings[index] !== 'silent';
+				contents.dialogOpen = pings[index] === 'dialog';
+			};
+			prepare(0);
+			const { run, settled } = start();
+			for (let index = 1; index < pings.length; index++) {
+				prepare(index);
+				await clock.tickAsync(1000);
+			}
+			ipc.reply(contents.preparations.at(-1)!.okChannel);
+			await settled;
+			actual[name] = run.waits;
+			expected[name] = waits;
+		}
+		assert.deepStrictEqual(actual, expected);
+	});
+
+	test('one ping tells whether a silent renderer came back', async () => {
+		const cases: Record<string, {
+			readonly prepare: () => void;
+			readonly expected: { responsive: boolean; after: number };
+		}> = {
+			answers: {
+				prepare: () => { },
+				expected: { responsive: true, after: 0 },
+			},
+			silent: {
+				prepare: () => { contents.answersPings = false; },
+				expected: { responsive: false, after: 1000 },
+			},
+			'cannot be reached': {
+				prepare: () => { contents.failSends = true; },
+				expected: { responsive: false, after: 0 },
+			},
+			ends: {
+				prepare: () => {
+					contents.answersPings = false;
+					setTimeout(() => contents.emit('render-process-gone'), 500);
+				},
+				expected: { responsive: false, after: 500 },
+			},
+		};
+		const actual: Record<string, unknown> = {};
+		const expected: Record<string, unknown> = {};
+		for (const [name, testCase] of Object.entries(cases)) {
+			contents.answersPings = true;
+			contents.failSends = false;
+			testCase.prepare();
+			const startedAt = clock.now;
+			let after: number | undefined;
+			const probe = handshake.isResponsive(renderer).finally(() => {
+				after = clock.now - startedAt;
+			});
+			await clock.runAllAsync();
+			actual[name] = {
+				responsive: await probe,
+				after,
+				leftovers: leftovers(),
+			};
+			expected[name] = { ...testCase.expected, leftovers: nothing };
+		}
+		assert.deepStrictEqual(actual, expected);
 	});
 
 	test('five unanswered pings in a row ask what to do', async () => {
@@ -612,6 +705,40 @@ suite('HostedWorkbenchUnloadHandshake', () => {
 			killed,
 			leftovers: leftovers(),
 		}, { crashes: 1, beforeKill: [], killed: [4711], leftovers: nothing });
+	});
+});
+
+suite('Hosted unload reason', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('closing the last window counts as quitting, except on macOS', () => {
+		const cases = [
+			{
+				reason: UnloadReason.CLOSE, windows: 1, macOS: false,
+				expected: UnloadReason.QUIT,
+			},
+			{
+				reason: UnloadReason.CLOSE, windows: 2, macOS: false,
+				expected: UnloadReason.CLOSE,
+			},
+			{
+				reason: UnloadReason.CLOSE, windows: 1, macOS: true,
+				expected: UnloadReason.CLOSE,
+			},
+			{
+				reason: UnloadReason.RELOAD, windows: 1, macOS: false,
+				expected: UnloadReason.RELOAD,
+			},
+			{
+				reason: UnloadReason.QUIT, windows: 2, macOS: false,
+				expected: UnloadReason.QUIT,
+			},
+		];
+		assert.deepStrictEqual(
+			cases.map(({ reason, windows, macOS }) =>
+				getHostedUnloadReason(reason, windows, macOS)),
+			cases.map(({ expected }) => expected)
+		);
 	});
 });
 

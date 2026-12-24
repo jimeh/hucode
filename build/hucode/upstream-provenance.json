@@ -494,9 +494,20 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode does not warn about chat sessions once main withdrew the shutdown request from a hosted workbench",
+			"upstream": {
+				"path": "src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "5e58cd9efd9351f9b283ebd484b0bd02e8a415ea"
+			},
+			"testSuites": []
+		},
+		{
 			"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode lets a before-shutdown participant in a hosted workbench defer work until the shutdown is certain",
+			"reason": "Hucode lets a before-shutdown participant in a hosted workbench defer work until the shutdown is certain, and tells it when the request is withdrawn",
 			"upstream": {
 				"path": "src/vs/workbench/services/lifecycle/common/lifecycle.ts",
 				"lastSyncedBaseline": "1.151.1",
@@ -507,7 +518,7 @@
 		{
 			"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode identifies each shutdown preparation, so a hosted workbench can roll one back, starts one only after main confirms that it still waits, ignores a repeated request, and defers work until main commits",
+			"reason": "Hucode identifies each shutdown preparation, so a hosted workbench can roll one back, starts one only after main confirms that it still waits, ignores a repeated request, defers work until main commits, and stops one that main withdrew before it asks about unsaved edits",
 			"upstream": {
 				"path": "src/vs/workbench/services/lifecycle/electron-browser/lifecycleService.ts",
 				"lastSyncedBaseline": "1.151.1",
@@ -518,7 +529,7 @@
 		{
 			"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode hands the native backup tracker the hook that defers work until a hosted shutdown is certain",
+			"reason": "Hucode hands the native backup tracker the whole before-shutdown event, so it can defer work until a hosted shutdown is certain and notice a withdrawn request",
 			"upstream": {
 				"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
 				"lastSyncedBaseline": "1.151.1",
@@ -529,7 +540,7 @@
 		{
 			"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode asks about unsaved edits when no durable backup path exists, never treats closing a hosted workbench as closing the last window, and discards edits in a hosted workbench only once its shutdown is certain",
+			"reason": "Hucode asks about unsaved edits when no durable backup path exists, never treats closing a hosted workbench as closing the last window, and in a hosted workbench asks nothing for a withdrawn request, discards edits only once the shutdown is certain, and then backs up what changed after the answer",
 			"upstream": {
 				"path": "src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts",
 				"lastSyncedBaseline": "1.151.1",

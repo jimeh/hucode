@@ -110,6 +110,10 @@ class TestWebContents extends EventEmitter {
 	/** Everything sent to the renderer except liveness pings. */
 	readonly sent: { channel: string; request: unknown }[] = [];
 	readonly pings: IHostedWorkbenchPing[] = [];
+	private readonly pingWaiters: {
+		readonly count: number;
+		readonly reached: DeferredPromise<void>;
+	}[] = [];
 	autoPingReply = true;
 	dialogOpen = false;
 	readonly loadedUrls: string[] = [];
@@ -194,6 +198,11 @@ class TestWebContents extends EventEmitter {
 			if (this.autoPingReply) {
 				this.replyToPing();
 			}
+			for (const { count, reached } of this.pingWaiters) {
+				if (this.pings.length >= count) {
+					void reached.complete();
+				}
+			}
 			return;
 		}
 		this.sent.push({ channel, request });
@@ -223,6 +232,13 @@ class TestWebContents extends EventEmitter {
 				}), 0);
 			}
 		}
+	}
+
+	/** Resolves once main has sent this many pings altogether. */
+	whenPinged(count: number): Promise<void> {
+		const reached = new DeferredPromise<void>();
+		this.pingWaiters.push({ count, reached });
+		return this.pings.length >= count ? Promise.resolve() : reached.p;
 	}
 
 	/** Answers the latest ping, the way the hosted contribution does. */
@@ -8076,6 +8092,12 @@ suite('ResidentHostedWorkspacesController', () => {
 			harness.protocolMainService.objectUrls.map(objectUrl =>
 				(objectUrl.value as INativeWindowConfiguration).backupPath);
 
+		/**
+		 * Lets workbenches acknowledge a rollback, for which no operation waits.
+		 * The fake schedules its reply before this timer.
+		 */
+		const rollbacksAcknowledged = () => timeout(0);
+
 		test('a workbench keeps the backup folder of its worktree', async () => {
 			const harness = createController();
 			const [alpha] = await openWorkbenches(harness, 'alpha');
@@ -8171,6 +8193,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				reloads: 0,
 				states: { alpha: 'active' },
 			});
+			await rollbacksAcknowledged();
 		});
 
 		test('reloading a crashed workbench skips the handshake and revives it',
@@ -8325,9 +8348,7 @@ suite('ResidentHostedWorkspacesController', () => {
 						channel === 'vscode:onBeforeUnload';
 					const closing = controller.closeWorkspace();
 					if (whileAsking) {
-						while (webContents.pings.length === 0) {
-							await Promise.resolve();
-						}
+						await webContents.whenPinged(1);
 						whileAsking({ controller, webContents });
 					}
 
@@ -8696,6 +8717,263 @@ suite('ResidentHostedWorkspacesController', () => {
 			}
 		);
 
+		test('a workbench that waits without a dialog is shown at quit',
+			async () => {
+				const harness = createController({ beforeUnloadTimeoutMs: 5 });
+				await openWorkbenches(harness, 'alpha', 'bravo');
+				const held = holdPreparations(harness, 0);
+				const shown = () => harness.controller.getState().instances
+					.filter(instance => instance.visible)
+					.map(instance => basename(instance.worktreePath));
+
+				const unloading = harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+				const preparation = await held.next();
+				const atFirst = shown();
+				// The fourth ping follows the third answer.
+				await held.webContents.whenPinged(4);
+				const afterThreeAnswers = shown();
+				held.accept(preparation);
+
+				assert.deepStrictEqual({
+					atFirst,
+					afterThreeAnswers,
+					vetoed: await unloading,
+				}, {
+					atFirst: ['bravo'],
+					afterThreeAnswers: ['alpha'],
+					vetoed: false,
+				});
+			}
+		);
+
+		test('a window unload acts only on what still holds', async () => {
+			type Bravo = ReturnType<typeof holdPreparations>;
+			const crash = ({ webContents }: Bravo) =>
+				webContents.emit('render-process-gone');
+			const navigate = ({ webContents }: Bravo) =>
+				webContents.startNavigation(false, true);
+			const recover = ({ webContents }: Bravo) =>
+				webContents.autoPingReply = true;
+			const ask = 'onBeforeUnload';
+			const rollBack = 'onShutdownPreparationAbandoned';
+			const end = 'onWillUnload';
+			// Bravo is asked first. Something happens to it while alpha asks.
+			const cases: Record<string, {
+				readonly bravo: 'agrees' | 'silent';
+				readonly meanwhile?: (bravo: Bravo) => unknown;
+				readonly alpha: 'agrees' | 'refuses';
+				readonly channels: readonly string[];
+				/** Whether bravo is ended, and how often the user is asked. */
+				readonly crashes?: number;
+				readonly warnings?: number;
+			}> = {
+				'agreed': {
+					bravo: 'agrees', alpha: 'agrees', channels: [ask, end],
+				},
+				'agreed, then ended': {
+					bravo: 'agrees', meanwhile: crash, alpha: 'agrees',
+					channels: [ask],
+				},
+				'agreed, then loaded a new document': {
+					bravo: 'agrees', meanwhile: navigate, alpha: 'agrees',
+					channels: [ask, ask, end],
+				},
+				'silent': {
+					bravo: 'silent', alpha: 'agrees', channels: [ask],
+					crashes: 1, warnings: 1,
+				},
+				'silent, then recovered': {
+					bravo: 'silent', meanwhile: recover, alpha: 'agrees',
+					channels: [ask, rollBack, ask, end], warnings: 1,
+				},
+				'silent, then ended': {
+					bravo: 'silent', meanwhile: crash, alpha: 'agrees',
+					channels: [ask], warnings: 1,
+				},
+				'agreed, then vetoed by alpha': {
+					bravo: 'agrees', alpha: 'refuses', channels: [ask, rollBack],
+				},
+				'agreed and ended, then vetoed by alpha': {
+					bravo: 'agrees', meanwhile: crash, alpha: 'refuses',
+					channels: [ask],
+				},
+				'silent and recovered, then vetoed by alpha': {
+					bravo: 'silent', meanwhile: recover, alpha: 'refuses',
+					channels: [ask, rollBack], warnings: 1,
+				},
+			};
+			const actual: Record<string, unknown> = {};
+			const expected: Record<string, unknown> = {};
+			for (const [index, [name, testCase]] of
+				Object.entries(cases).entries()) {
+				const harness = createController({
+					beforeUnloadTimeoutMs: 5,
+					confirmUnresponsive: async () => true,
+				});
+				await openWorkbenches(harness, `alpha-${index}`, `bravo-${index}`);
+				const alpha = holdPreparations(harness, 0);
+				const bravo = holdPreparations(harness, 1);
+				const { webContents } = bravo;
+				const silent = testCase.bravo === 'silent';
+				webContents.autoPingReply = !silent;
+
+				const unloading = harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+				const first = await bravo.next();
+				if (!silent) {
+					bravo.accept(first);
+				}
+				const alphaPreparation = await alpha.next();
+				testCase.meanwhile?.(bravo);
+				const asksAgain = testCase.channels
+					.filter(channel => channel === ask).length > 1;
+				const second = asksAgain ? bravo.next() : undefined;
+				(testCase.alpha === 'agrees'
+					? alpha.accept : alpha.veto)(alphaPreparation);
+				if (second) {
+					bravo.accept(await second);
+				}
+
+				actual[name] = {
+					vetoed: await unloading,
+					channels: channelsOf(harness, 1),
+					newRequest: (await second)?.preparationId !==
+						first.preparationId,
+					crashes: webContents.forcefullyCrashRendererCalls.length,
+					warnings: harness.unresponsiveRequests.length,
+				};
+				expected[name] = {
+					vetoed: testCase.alpha === 'refuses',
+					channels: testCase.channels,
+					newRequest: true,
+					crashes: testCase.crashes ?? 0,
+					warnings: testCase.warnings ?? 0,
+				};
+			}
+			await rollbacksAcknowledged();
+			assert.deepStrictEqual(actual, expected);
+		});
+
+		test('several silent workbenches are each asked about once', async () => {
+			const harness = createController({
+				beforeUnloadTimeoutMs: 5,
+				confirmUnresponsive: async () => true,
+			});
+			await openWorkbenches(harness, 'alpha', 'bravo', 'charlie');
+			const contents = harness.viewFactory.views.map(view =>
+				view.rawWebContents);
+			for (const webContents of contents) {
+				webContents.autoPingReply = false;
+				webContents.sendHook = () => true;
+			}
+			const vetoed = await harness.controller.unloadAllWorkspaces(
+				UnloadReason.QUIT
+			);
+
+			assert.deepStrictEqual({
+				vetoed,
+				warnings: harness.unresponsiveRequests.length,
+				crashes: contents.map(webContents =>
+					webContents.forcefullyCrashRendererCalls.length),
+			}, { vetoed: false, warnings: 3, crashes: [1, 1, 1] });
+		});
+
+		test('a silent workbench that connects during another prompt is asked about',
+			async () => {
+				const harness = createController({
+					beforeUnloadTimeoutMs: 5,
+					confirmUnresponsive: async () => true,
+				});
+				await openWorkbenches(harness, 'alpha');
+				const alpha = holdPreparations(harness, 0);
+				await harness.controller.openAdmittedWorkspace(
+					createWorktree('loading'),
+					'project-loading'
+				);
+				const { rawWebContents } = harness.viewFactory.views[1];
+				rawWebContents.startNavigation(false, true);
+				rawWebContents.autoPingReply = false;
+				rawWebContents.sendHook = channel =>
+					channel === 'vscode:onBeforeUnload';
+				const unloading = harness.controller.unloadAllWorkspaces(
+					UnloadReason.QUIT
+				);
+				const preparation = await alpha.next();
+				const askedBefore = harness.unresponsiveRequests.length;
+				harness.controller.acquireHostedShellBinding(rawWebContents.id);
+				alpha.accept(preparation);
+
+				assert.deepStrictEqual({
+					vetoed: await unloading,
+					asked: [askedBefore, harness.unresponsiveRequests.length],
+					crashes: rawWebContents.forcefullyCrashRendererCalls.length,
+				}, { vetoed: false, asked: [0, 1], crashes: 1 });
+			}
+		);
+
+		test('a reload acts only on what still holds after the refresh',
+			async () => {
+				const ask = 'onBeforeUnload';
+				const rollBack = 'onShutdownPreparationAbandoned';
+				const cases = {
+					'still silent': {
+						recovers: false, folder: true,
+						channels: [ask], crashes: 1, reloads: 1,
+					},
+					'recovered': {
+						recovers: true, folder: true,
+						channels: [ask, rollBack, ask, 'onWillUnload'],
+						crashes: 0, reloads: 1,
+					},
+					'recovered, and the folder is gone': {
+						recovers: true, folder: false,
+						channels: [ask, rollBack], crashes: 0, reloads: 0,
+					},
+				};
+				const actual: Record<string, unknown> = {};
+				const expected: Record<string, unknown> = {};
+				for (const [name, testCase] of Object.entries(cases)) {
+					const { recovers, folder, ...result } = testCase;
+					let refresh = (path: string) => statSync(path);
+					const harness = createController({
+						beforeUnloadTimeoutMs: 5,
+						confirmUnresponsive: async () => true,
+						stat: async path => refresh(path),
+					});
+					const [alpha] = await openWorkbenches(
+						harness,
+						name.replaceAll(/\W+/g, '-')
+					);
+					const { rawWebContents } = harness.viewFactory.views[0];
+					rawWebContents.autoPingReply = false;
+					rawWebContents.sendHook = channel =>
+						channel === 'vscode:onBeforeUnload' &&
+						!rawWebContents.autoPingReply;
+					refresh = path => {
+						rawWebContents.autoPingReply = recovers;
+						if (!folder) {
+							rmSync(alpha, { recursive: true });
+						}
+						return statSync(path);
+					};
+					await harness.controller.reloadWorkspace();
+
+					actual[name] = {
+						channels: channelsOf(harness, 0),
+						crashes:
+							rawWebContents.forcefullyCrashRendererCalls.length,
+						reloads: rawWebContents.reloadCalls.length,
+					};
+					expected[name] = result;
+				}
+				await rollbacksAcknowledged();
+				assert.deepStrictEqual(actual, expected);
+			}
+		);
+
 		test('losing the renderer during a prompt completes the close', async () => {
 			const harness = createController();
 			await openWorkbenches(harness, 'alpha');
@@ -8909,6 +9187,47 @@ suite('ResidentHostedWorkspacesController', () => {
 					instances: controller.getState().instances,
 					views: viewFactory.views.length,
 				}, { owners: [], instances: [], views: 0 });
+			});
+
+		test('disposal during the restore fallback ends the restore',
+			async () => {
+				const missing = join(createWorktree('fallback-parent'), 'missing');
+				const alpha = createWorktree('fallback-alpha');
+				const bravo = createWorktree('fallback-bravo');
+				const statGate = new DeferredPromise<void>();
+				const statStarted = new DeferredPromise<void>();
+				const checked: string[] = [];
+				const ownershipCoordinator =
+					new HucodeDesktopWorkbenchOwnershipCoordinator();
+				const { controller, viewFactory } = createController({
+					restoreEntries: [missing, alpha, bravo].map(worktreePath => ({
+						worktreePath,
+						projectId: 'project',
+					})),
+					activeWorktreePath: missing,
+					restorePolicy: 'active',
+					ownershipCoordinator,
+					stat: async path => {
+						checked.push(path);
+						if (path !== missing) {
+							void statStarted.complete();
+							await statGate.p;
+						}
+						return statSync(path);
+					},
+				});
+
+				const restoring = controller.ensureRestored();
+				await statStarted.p;
+				controller.dispose();
+				statGate.complete();
+				await restoring;
+
+				assert.deepStrictEqual({
+					checked: checked.length,
+					owners: ownershipCoordinator.snapshot(),
+					views: viewFactory.views.length,
+				}, { checked: 2, owners: [], views: 0 });
 			});
 
 		test('selective restore maps decisions across retained and project candidates',

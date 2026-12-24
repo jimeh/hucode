@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ipcRenderer } from
 	'../../../../../base/parts/sandbox/electron-browser/globals.js';
@@ -246,13 +247,52 @@ suite('Hucode lifecycle preparation rollback', () => {
 		assert.deepStrictEqual(log, ['committed']);
 	});
 
-	test('a regular window defers nothing', async () => {
-		let runOnCommit: unknown = 'not asked';
+	test('a withdrawn request does not get to its final veto', async () => {
+		const actual: Record<string, unknown> = {};
+		for (const withdrawn of [false, true]) {
+			const id = `preparation-${withdrawn}`;
+			const firstVeto = new DeferredPromise<boolean>();
+			let finalVetos = 0;
+			let token: CancellationToken | undefined;
+			const listener = lifecycleService.onBeforeShutdown(event => {
+				token = (event as InternalBeforeShutdownEvent).token;
+				event.veto(firstVeto.p, 'test');
+				(event as InternalBeforeShutdownEvent).finalVeto(() => {
+					finalVetos++;
+					return false;
+				}, 'test');
+			});
+			await requestBeforeUnload(id);
+			const preparing = grantStart(id);
+			if (withdrawn) {
+				lifecycleService.abandonPreparation(id);
+			}
+			await firstVeto.complete(false);
+			await preparing;
+			listener.dispose();
+			actual[`withdrawn: ${withdrawn}`] = {
+				finalVetos,
+				cancelled: token?.isCancellationRequested,
+			};
+		}
+
+		assert.deepStrictEqual(actual, {
+			'withdrawn: false': { finalVetos: 1, cancelled: false },
+			'withdrawn: true': { finalVetos: 0, cancelled: true },
+		});
+	});
+
+	test('a regular window defers nothing and withdraws nothing', async () => {
+		let hosted: unknown = 'not asked';
 		disposables.add(lifecycleService.onBeforeShutdown(event => {
-			runOnCommit = (event as InternalBeforeShutdownEvent).runOnCommit;
+			const { runOnCommit, token } = event as InternalBeforeShutdownEvent;
+			hosted = { runOnCommit, token };
 		}));
 		await requestBeforeUnload();
-		assert.strictEqual(runOnCommit, undefined);
+		assert.deepStrictEqual(hosted, {
+			runOnCommit: undefined,
+			token: undefined,
+		});
 	});
 
 	test('a regular window asks synchronously', () => {

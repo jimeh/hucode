@@ -9,6 +9,8 @@ import type {
 } from '../../../platform/projectManager/common/projectManager.js';
 import type { IHucodeShellControllerService } from
 	'../../../platform/window/common/hucodeShellControllerService.js';
+import { isHostedWorkspaceAvailable } from
+	'../../common/hostedWorkspaceState.js';
 
 export interface IRemoveProjectRouting {
 	readonly isOmniWindow: boolean;
@@ -61,7 +63,7 @@ export async function removeProjectWithHostedWorkbenchCleanup(
 		}
 		if (matches.length > 0 && (await shellService.getState()).instances.some(
 			instance => instance.projectId === projectId &&
-				instance.state !== 'dormant'
+				isHostedWorkspaceAvailable(instance)
 		)) {
 			return;
 		}

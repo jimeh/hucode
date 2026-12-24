@@ -87,12 +87,13 @@ Instead, each renderer role receives a disjoint capability:
 The desktop shell-controller client bounds both its initial readiness wait and
 each cancellable port-acquisition attempt. It keeps retrying acquisition in the
 background after transient denial, rejection, or timeout, so later calls and
-state events can recover without reloading the renderer. The current
-MessagePort client has no proactive close signal; a connected transport loss
-is therefore detected when the next operation times out, after which subsequent
-calls may use a replacement connection. A round-tripped operation rejection
-proves that the response path remains live and preserves the current connection.
-The timed-out operation is never replayed because delivery may be ambiguous.
+state events can recover without reloading the renderer. The client gives up a
+connection when its port reports `close` or a bounded operation times out, and
+later calls use a replacement. Calls that can wait for the user have no response
+timeout and settle when their connection ends. A round-tripped operation
+rejection proves that the response path remains live and preserves the current
+connection. An interrupted operation is never replayed because delivery may be
+ambiguous.
 
 Current web-hosted iframes use the same hosted-shell contract and policy over a
 per-instance `MessagePort` (`vs/base/parts/ipc` + `ProxyChannel`). The parent

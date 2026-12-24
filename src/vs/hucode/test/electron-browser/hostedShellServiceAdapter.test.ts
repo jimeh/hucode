@@ -7,6 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../base/browser/window.js';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
+import { URI } from '../../../base/common/uri.js';
 import { CancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
@@ -339,10 +340,19 @@ suite('DesktopHostedShellServiceAdapter', () => {
 	});
 
 	test('requests that can prompt have no response timeout', async () => {
-		const operations = [
-			'closeSelf', 'reloadSelf', 'reopenSelfInNormalWindow',
-		] as const;
-		for (const operation of operations) {
+		const operations = {
+			closeSelf: adapter => adapter.closeSelf(),
+			reloadSelf: adapter => adapter.reloadSelf(),
+			reopenSelfInNormalWindow: adapter =>
+				adapter.reopenSelfInNormalWindow(),
+			// Can wait until another window gives the folder up.
+			navigateToFolder: adapter => adapter.navigateToFolder({
+				folderUri: URI.file('/repo'),
+			}),
+		} satisfies Record<string, (
+			adapter: DesktopHostedShellServiceAdapter
+		) => Promise<HucodeHostedShellOperationOutcome>>;
+		for (const [operation, invoke] of Object.entries(operations)) {
 			for (const lost of [false, true]) {
 				const timers = new ManualTimers();
 				const lifetime = disposables.add(new TestConnectionLifetime());
@@ -362,7 +372,7 @@ suite('DesktopHostedShellServiceAdapter', () => {
 				);
 				await settled();
 
-				const pending = adapter[operation]();
+				const pending = invoke(adapter);
 				await settled();
 				const timeouts = timers.count(70);
 				if (lost) {

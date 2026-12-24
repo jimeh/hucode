@@ -7,7 +7,8 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { DisposableStore } from '../../../base/common/lifecycle.js';
+import { DisposableStore, isDisposable } from '../../../base/common/lifecycle.js';
+import { URI } from '../../../base/common/uri.js';
 import { IChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
@@ -149,19 +150,19 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		} as unknown as IHucodeShellControllerService, {
 			dispose: () => lateConnectionDisposed = true,
 		}));
-		await Promise.resolve();
+		await waitFor(() => lateConnectionDisposed);
 		assert.strictEqual(lateConnectionDisposed, true);
 	});
 
 	test('reacquires after an ambiguous timeout without replaying it', async () => {
 		const expected = state('replacement');
-		const hungOperation = new DeferredPromise<IHucodeHostedWorkspaceState>();
+		const hungOperation = new DeferredPromise<boolean>();
 		let connectCalls = 0;
 		let firstOperationCalls = 0;
 		const first = {
 			onDidChangeState: Event.None,
 			getState: async () => state('first'),
-			openWorkspace: async () => {
+			focusNormalWindowByPath: async () => {
 				firstOperationCalls++;
 				return hungOperation.p;
 			},
@@ -185,7 +186,7 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		await adapter.getState();
 		const recoveredState = Event.toPromise(adapter.onDidChangeState);
 		await assert.rejects(
-			adapter.openWorkspace('/ambiguous'),
+			adapter.focusNormalWindowByPath('/ambiguous'),
 			/timed out after dispatch/
 		);
 		assert.deepStrictEqual(await recoveredState, expected);
@@ -240,15 +241,14 @@ suite('DesktopShellControllerServiceAdapter', () => {
 
 	test('returns a success completed after concurrent invalidation', async () => {
 		const replacementState = state('replacement');
-		const staleSuccessState = state('stale-success');
-		const hungOperation = new DeferredPromise<IHucodeHostedWorkspaceState>();
-		const staleSuccess = new DeferredPromise<IHucodeHostedWorkspaceState>();
+		const hungOperation = new DeferredPromise<boolean>();
+		const staleSuccess = new DeferredPromise<boolean>();
 		let connectCalls = 0;
 		let staleSuccessCalls = 0;
 		const first = {
 			onDidChangeState: Event.None,
 			getState: async () => state('first'),
-			openWorkspace: async (path: string) => {
+			focusNormalWindowByPath: async (path: string) => {
 				if (path === '/hung') {
 					return hungOperation.p;
 				}
@@ -273,15 +273,13 @@ suite('DesktopShellControllerServiceAdapter', () => {
 
 		await adapter.getState();
 		const recoveredState = Event.toPromise(adapter.onDidChangeState);
-		const timedOut = adapter.openWorkspace('/hung');
+		const timedOut = adapter.focusNormalWindowByPath('/hung');
 		await new Promise<void>(resolve => setTimeout(resolve, 20));
-		const completedAfterInvalidation = adapter.openWorkspace('/slow-success');
+		const completedAfterInvalidation =
+			adapter.focusNormalWindowByPath('/slow-success');
 		await assert.rejects(timedOut, /timed out after dispatch/);
-		void staleSuccess.complete(staleSuccessState);
-		assert.deepStrictEqual(
-			await completedAfterInvalidation,
-			staleSuccessState
-		);
+		void staleSuccess.complete(true);
+		assert.strictEqual(await completedAfterInvalidation, true);
 		assert.deepStrictEqual(await recoveredState, replacementState);
 		assert.deepStrictEqual(await adapter.getState(), replacementState);
 		assert.strictEqual(staleSuccessCalls, 1);
@@ -424,6 +422,18 @@ suite('DesktopShellControllerServiceAdapter', () => {
 				adapter.prepareWorkspaceForStandaloneOpen({
 					folderUri: { scheme: 'file', path: '/repo' },
 				}),
+			// These wait until another window gives the folder up.
+			openWorkspace: adapter => adapter.openWorkspace('/repo'),
+			openAndFocusWorkspace: adapter =>
+				adapter.openAndFocusWorkspace('/repo'),
+			focusHostedWorkspaceByPath: adapter =>
+				adapter.focusHostedWorkspaceByPath('/repo'),
+			retainAndOpenWorkbench: adapter =>
+				adapter.retainAndOpenWorkbench(URI.file('/repo')),
+			openFilesInWorkspace: adapter =>
+				adapter.openFilesInWorkspace('/repo', { filesToOpenOrCreate: [] }),
+			openOnboardingWorkbench: adapter =>
+				adapter.openOnboardingWorkbench({ worktreePath: '/repo' }),
 		};
 		const clock = sinon.useFakeTimers({
 			toFake: ['setTimeout', 'clearTimeout'],
@@ -436,7 +446,7 @@ suite('DesktopShellControllerServiceAdapter', () => {
 						onDidChangeState: Event.None,
 						getState: async () => state('connected'),
 						[name]: () => answer.p,
-						openWorkspace: () => new Promise(() => { }),
+						focusNormalWindowByPath: () => new Promise(() => { }),
 					} as unknown as IHucodeShellControllerService;
 					const adapter = disposables.add(
 						new DesktopShellControllerServiceAdapter(
@@ -459,7 +469,7 @@ suite('DesktopShellControllerServiceAdapter', () => {
 						// up the connection.
 						await Promise.all([
 							assert.rejects(
-								adapter.openWorkspace('/hung'),
+								adapter.focusNormalWindowByPath('/hung'),
 								/timed out after dispatch/
 							),
 							clock.tickAsync(15_000),
@@ -477,6 +487,70 @@ suite('DesktopShellControllerServiceAdapter', () => {
 					);
 				}
 			}
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('a closed port settles calls and is replaced', async () => {
+		const clock = sinon.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout'],
+		});
+		try {
+			const closed = [0, 1, 2].map(() => disposables.add(new Emitter<void>()));
+			const log: string[] = [];
+			let connections = 0;
+			const adapter = disposables.add(
+				new DesktopShellControllerServiceAdapter(
+					() => {
+						const index = connections++;
+						const shell = {
+							onDidChangeState: Event.None,
+							getState: async () => state(`connection-${index}`),
+							openWorkspace: () => new Promise(() => { }),
+						} as unknown as IHucodeShellControllerService;
+						return {
+							promise: Promise.resolve({
+								shell,
+								onDidClose: closed[index].event,
+								// The first port closes before it is installed.
+								closed: index === 0,
+								dispose: () => log.push(`dispose ${index}`),
+							}),
+							dispose: () => undefined,
+						};
+					},
+					{ retryDelaysMs: [10] },
+					shellEnvironment(true)
+				)
+			);
+			const activeId = async () =>
+				(await adapter.getState()).activeInstanceId;
+
+			const first = activeId();
+			await clock.tickAsync(10);
+			const opening = assert.rejects(
+				adapter.openWorkspace('/repo'),
+				/capability is unavailable/
+			);
+			await clock.tickAsync(0);
+			closed[1].fire();
+			await opening;
+			await clock.tickAsync(10);
+			// Nobody may listen to the port that was replaced any more.
+			closed[1].fire();
+
+			assert.deepStrictEqual({
+				first: await first,
+				last: await activeId(),
+				connections,
+				log,
+			}, {
+				first: 'connection-1',
+				last: 'connection-2',
+				connections: 3,
+				log: ['dispose 0', 'dispose 1'],
+			});
 		} finally {
 			clock.restore();
 		}
@@ -516,7 +590,15 @@ function connectionAttempt(
 	promise: Promise<IHucodeShellControllerService | undefined>,
 	onDispose: () => void = () => undefined
 ) {
-	return { promise, dispose: onDispose };
+	return {
+		promise: promise.then(shell => shell && {
+			shell,
+			onDidClose: Event.None,
+			closed: false,
+			dispose: () => isDisposable(shell) && shell.dispose(),
+		}),
+		dispose: onDispose,
+	};
 }
 
 function shellEnvironment(

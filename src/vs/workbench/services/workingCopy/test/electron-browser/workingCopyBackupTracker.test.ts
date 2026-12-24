@@ -4,17 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { hash } from '../../../../../base/common/hash.js';
 import { NativeWorkingCopyBackupTracker } from '../../electron-browser/workingCopyBackupTracker.js';
+import { ITextFileEditorModel } from '../../../textfile/common/textfiles.js';
 import { TextFileEditorModelManager } from '../../../textfile/common/textFileEditorModelManager.js';
 import { IEditorService } from '../../../editor/common/editorService.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
 import { IEditorGroupsService } from '../../../editor/common/editorGroupsService.js';
 import { EditorService } from '../../../editor/browser/editorService.js';
 import { IWorkingCopyBackupService } from '../../common/workingCopyBackup.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { IFilesConfigurationService } from '../../../filesConfiguration/common/filesConfigurationService.js';
@@ -38,14 +41,15 @@ import { TestWorkspace, Workspace } from '../../../../../platform/workspace/test
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { IWorkingCopyEditorService } from '../../common/workingCopyEditorService.js';
 import { TestContextService, TestMarkerService, TestWorkingCopy } from '../../../../test/common/workbenchTestServices.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { IWorkingCopyBackup, WorkingCopyCapabilities } from '../../common/workingCopy.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { IWorkingCopyBackup, IWorkingCopyIdentifier, WorkingCopyCapabilities } from '../../common/workingCopy.js';
 import { Event, Emitter } from '../../../../../base/common/event.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { joinPath } from '../../../../../base/common/resources.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { TestServiceAccessor, workbenchInstantiationService } from '../../../../test/electron-browser/workbenchTestServices.js';
+import { streamToBuffer, VSBuffer } from '../../../../../base/common/buffer.js';
+import { TestNativeWorkingCopyBackupService, TestServiceAccessor, workbenchInstantiationService } from '../../../../test/electron-browser/workbenchTestServices.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 
 suite('WorkingCopyBackupTracker (native)', function () {
@@ -111,6 +115,22 @@ suite('WorkingCopyBackupTracker (native)', function () {
 		}
 	}
 
+	/** Knows the version of each backup, as backups on disk do and the in-memory ones do not. */
+	class VersionedBackupService extends TestNativeWorkingCopyBackupService {
+
+		private readonly versions = new ResourceMap<number | undefined>();
+
+		override hasBackupSync(identifier: IWorkingCopyIdentifier, versionId?: number): boolean {
+			return super.hasBackupSync(identifier) && (versionId === undefined || this.versions.get(identifier.resource) === versionId);
+		}
+
+		override async backup(...args: Parameters<TestNativeWorkingCopyBackupService['backup']>): Promise<void> {
+			await super.backup(...args);
+			const [identifier, , versionId] = args;
+			this.versions.set(identifier.resource, versionId);
+		}
+	}
+
 	let testDir: URI;
 	let backupHome: URI;
 	let workspaceBackupPath: URI;
@@ -140,11 +160,16 @@ suite('WorkingCopyBackupTracker (native)', function () {
 	});
 
 	teardown(() => {
+		sinon.restore();
 		disposables.clear();
 	});
 
 	async function createTracker(autoSaveEnabled = false, environment: Partial<INativeWorkbenchEnvironmentService> = {}): Promise<{ accessor: TestServiceAccessor; part: EditorPart; tracker: TestWorkingCopyBackupTracker; instantiationService: IInstantiationService; cleanup: () => Promise<void> }> {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+
+		if (environment.isHostedOmniWorkspace) {
+			instantiationService.stub(IWorkingCopyBackupService, disposables.add(new VersionedBackupService()));
+		}
 
 		const configurationService = new TestConfigurationService();
 		if (autoSaveEnabled) {
@@ -696,6 +721,8 @@ suite('WorkingCopyBackupTracker (native)', function () {
 
 			class HostedBeforeShutdownEvent extends TestBeforeShutdownEvent {
 				private readonly commitWork: (() => Promise<void>)[] = [];
+				private readonly source = new CancellationTokenSource();
+				readonly token = this.source.token;
 				readonly runOnCommit = (work: () => Promise<void>) => { this.commitWork.push(work); };
 
 				async commit(): Promise<void> {
@@ -703,6 +730,16 @@ suite('WorkingCopyBackupTracker (native)', function () {
 						await work();
 					}
 				}
+
+				withdraw(): void {
+					this.source.dispose(true);
+				}
+			}
+
+			/** The stored text, or `undefined` without a backup. */
+			async function backupOf(workingCopy: IWorkingCopyIdentifier): Promise<string | undefined> {
+				const backup = await accessor.workingCopyBackupService.resolve(workingCopy);
+				return backup && (await streamToBuffer(backup.value)).toString();
 			}
 
 			/** Answers Don't Save for a modified file and a modified untitled editor. */
@@ -754,9 +791,168 @@ suite('WorkingCopyBackupTracker (native)', function () {
 				file.textEditorModel?.setValue('bar');
 				await event.commit();
 
-				assert.deepStrictEqual({ ...state(), file: file.isModified() }, { modified: 1, backups: 1, editors: 1, file: true });
+				assert.deepStrictEqual({ ...state(), file: await backupOf(file) }, { modified: 1, backups: 1, editors: 1, file: 'bar' });
 
 				await cleanup();
+			});
+
+			interface ILateEditTest {
+				readonly hotExit: string;
+				/** Text of the first file when the workbench is asked, unless it is unchanged. */
+				readonly text?: string;
+				readonly backupFails?: boolean;
+				readonly afterAnswer: (file: ITextFileEditorModel, other: ITextFileEditorModel) => unknown;
+				readonly backups: { readonly file: string | undefined; readonly other: string | undefined };
+				readonly modified: { readonly file: boolean; readonly other: boolean };
+			}
+
+			const { OFF, ON_EXIT_AND_WINDOW_CLOSE } = HotExitConfiguration;
+			const editFile: ILateEditTest['afterAnswer'] = file => file.textEditorModel?.setValue('late');
+			const editOther: ILateEditTest['afterAnswer'] = (_file, other) => other.textEditorModel?.setValue('late');
+
+			const lateEditTests: Record<string, ILateEditTest> = {
+				'after a hot exit backup': {
+					hotExit: ON_EXIT_AND_WINDOW_CLOSE, text: 'early', afterAnswer: editFile,
+					backups: { file: 'late', other: undefined }, modified: { file: true, other: false }
+				},
+				'after nothing was modified': {
+					hotExit: OFF, afterAnswer: editFile,
+					backups: { file: 'late', other: undefined }, modified: { file: true, other: false }
+				},
+				'after Don\'t Save': {
+					hotExit: OFF, text: 'early', afterAnswer: editFile,
+					backups: { file: 'late', other: undefined }, modified: { file: true, other: false }
+				},
+				'to another file after Don\'t Save': {
+					hotExit: OFF, text: 'early', afterAnswer: editOther,
+					backups: { file: undefined, other: 'late' }, modified: { file: false, other: true }
+				},
+				'to another file while the first was saved': {
+					hotExit: OFF, text: 'early',
+					afterAnswer: async (file, other) => {
+						await file.save();
+						editOther(file, other);
+					},
+					backups: { file: undefined, other: 'late' }, modified: { file: false, other: true }
+				},
+				'to another file after going on without a backup': {
+					hotExit: ON_EXIT_AND_WINDOW_CLOSE, text: 'early', backupFails: true, afterAnswer: editOther,
+					backups: { file: undefined, other: 'late' }, modified: { file: true, other: true }
+				},
+			};
+			for (const [name, { hotExit, text, backupFails, afterAnswer, backups, modified }] of Object.entries(lateEditTests)) {
+				test(`changes made ${name} are backed up on commit`, async function () {
+					const { accessor, instantiationService, tracker, cleanup } = await createTracker(false, hosted);
+					await tracker.waitForReady();
+					accessor.filesConfigurationService.testOnFilesConfigurationChange({ files: { hotExit } });
+					accessor.fileDialogService.setConfirmResult(ConfirmResult.DONT_SAVE);
+					sinon.stub(instantiationService.invokeFunction(services => services.get(IDialogService)), 'prompt').resolves({ result: false }); // go on anyway
+
+					const [file, other] = await Promise.all(['index', 'other'].map(async name => {
+						const resource = toResource.call(this, `/path/${name}.txt`);
+						await accessor.editorService.openEditor({ resource, options: { pinned: true } });
+						const model = accessor.textFileService.files.get(resource)!;
+						await model.resolve();
+						return model;
+					}));
+					let fileBackups = 0;
+					if (text) {
+						const originalBackup = file.backup;
+						sinon.stub(file, 'backup').callsFake(token => {
+							fileBackups++;
+							return backupFails ? Promise.reject(new Error('expected')) : originalBackup.call(file, token);
+						});
+						file.textEditorModel?.setValue(text);
+					}
+
+					const event = new HostedBeforeShutdownEvent();
+					accessor.lifecycleService.fireBeforeShutdown(event);
+					const veto = await event.value;
+					const fileBackupsBefore = fileBackups;
+					await afterAnswer(file, other);
+					await event.commit();
+
+					assert.deepStrictEqual({
+						veto,
+						backups: { file: await backupOf(file), other: await backupOf(other) },
+						modified: { file: file.isModified(), other: other.isModified() },
+						triedAgain: !!backupFails && fileBackups > fileBackupsBefore,
+					}, { veto: false, backups, modified, triedAgain: false });
+
+					await cleanup();
+				});
+			}
+
+			class ControlledWorkingCopy extends TestWorkingCopy {
+
+				constructor(name: string, private readonly results: { save?: Promise<boolean>; backup?: Promise<IWorkingCopyBackup> }) {
+					super(URI.file(`/path/${name}`), true);
+
+					this._register(accessor.workingCopyService.registerWorkingCopy(this));
+				}
+
+				override save(): Promise<boolean> {
+					return this.results.save ?? super.save();
+				}
+
+				override backup(token: CancellationToken): Promise<IWorkingCopyBackup> {
+					return this.results.backup ?? super.backup(token);
+				}
+			}
+
+			test('a late change that cannot be backed up does not stop the others', async function () {
+				const { tracker, cleanup } = await createTracker(false, hosted);
+				await tracker.waitForReady();
+				const event = new HostedBeforeShutdownEvent();
+				accessor.lifecycleService.fireBeforeShutdown(event);
+				await event.value;
+				const failing = disposables.add(new ControlledWorkingCopy('failing', { get backup() { return Promise.reject(new Error('expected')); } }));
+				const working = disposables.add(new ControlledWorkingCopy('working', {}));
+				await event.commit();
+
+				assert.deepStrictEqual([failing, working].map(workingCopy => accessor.workingCopyBackupService.hasBackupSync(workingCopy)), [false, true]);
+
+				await cleanup();
+			});
+
+			test('a withdrawn request asks nothing after what it was waiting for', async function () {
+				const tests = {
+					'auto save': { autoSave: true, hotExit: OFF, pending: 'save' },
+					'backup': { autoSave: false, hotExit: ON_EXIT_AND_WINDOW_CLOSE, pending: 'backup' },
+				} as const;
+				const actual: Record<string, unknown> = {};
+				const expected: Record<string, unknown> = {};
+				for (const [name, { autoSave, hotExit, pending }] of Object.entries(tests)) {
+					for (const withdrawn of [false, true]) {
+						const { accessor, instantiationService, tracker, cleanup } = await createTracker(autoSave, hosted);
+						await tracker.waitForReady();
+						accessor.filesConfigurationService.testOnFilesConfigurationChange({ files: { hotExit, autoSave: autoSave ? 'afterDelay' : 'off', autoSaveDelay: 1 } });
+						const confirm = sinon.stub(accessor.fileDialogService, 'showSaveConfirm').resolves(ConfirmResult.CANCEL);
+						const prompt = sinon.stub(instantiationService.invokeFunction(services => services.get(IDialogService)), 'prompt').resolves({ result: true });
+						const started = new DeferredPromise<void>();
+						const result = new DeferredPromise<never>();
+						const workingCopy = new ControlledWorkingCopy(name, {
+							get [pending]() {
+								started.complete();
+								return result.p;
+							}
+						});
+
+						const event = new HostedBeforeShutdownEvent();
+						accessor.lifecycleService.fireBeforeShutdown(event);
+						await started.p;
+						if (withdrawn) {
+							event.withdraw();
+						}
+						result.error(new Error('expected'));
+
+						actual[`${name}, withdrawn: ${withdrawn}`] = { veto: await event.value, asked: confirm.callCount + prompt.callCount };
+						expected[`${name}, withdrawn: ${withdrawn}`] = { veto: true, asked: withdrawn ? 0 : 1 };
+						workingCopy.dispose();
+						await cleanup();
+					}
+				}
+				assert.deepStrictEqual(actual, expected);
 			});
 
 			test('Don\'t Save takes effect at once when nothing can be deferred', async function () {
