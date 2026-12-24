@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ILogService } from '../../platform/log/common/log.js';
-import { ILifecycleService } from
+import { ILifecycleService, ShutdownReason } from
 	'../../workbench/services/lifecycle/common/lifecycle.js';
 
 /**
@@ -16,15 +16,35 @@ import { ILifecycleService } from
 export interface IHucodeTwoPhaseShutdown {
 
 	/**
-	 * Fires `onBeforeShutdown` and resolves the collected veto.
+	 * Fires `onBeforeShutdown` and resolves the collected veto. A `settle` that
+	 * resolves to false is a veto too, and then the event does not fire.
 	 */
-	prepareShutdown(): Promise<boolean>;
+	prepareShutdown(settle?: () => Promise<boolean>): Promise<boolean>;
 
 	/**
-	 * Fires `onWillShutdown` and `onDidShutdown`.
+	 * Fires `onWillShutdown` and `onDidShutdown`. Resolves to false, without
+	 * shutting anything down, if `settle` does. `reason` is what the next
+	 * startup sees as the reason of this shutdown.
 	 */
-	commitShutdown(): Promise<void>;
+	commitShutdown(
+		settle?: () => Promise<boolean>,
+		reason?: ShutdownReason
+	): Promise<boolean>;
 }
+
+/**
+ * Protects pending edits before an unload, until `deadline` at the latest.
+ * Resolves to true only if a synchronous check, made last, found none that the
+ * unload would lose.
+ */
+export type HucodeSettlePendingEdits = (deadline: number) => Promise<boolean>;
+
+/**
+ * Time that each half of the handshake gets to protect pending edits, storage
+ * flushes included. It has to stay below the shell's timeout for one phase, so
+ * that a slow backup is an answered veto and not a silent workbench.
+ */
+const SETTLE_BUDGET_MS = 4000;
 
 /** Narrows a lifecycle service to the two-phase shutdown seam. */
 export function supportsTwoPhaseShutdown(
@@ -45,12 +65,15 @@ export function supportsTwoPhaseShutdown(
  */
 export class HucodeHostedOmniWebUnloadCoordinator {
 
-	private prepared = false;
+	/** The preparation that {@link commitUnload} may complete. */
+	private prepared: { readonly reason?: ShutdownReason } | undefined;
 	private committed = false;
+	private attempt = 0;
 
 	constructor(
 		private readonly lifecycleService: ILifecycleService,
 		private readonly logService: ILogService,
+		private readonly settlePendingEdits: HucodeSettlePendingEdits,
 	) { }
 
 	/**
@@ -82,13 +105,18 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 	 * The shutdown listeners themselves do run, and not all are idempotent or
 	 * conditional on the shutdown actually happening. An abandoned preparation
 	 * leaves a usable workbench, not necessarily an untouched one.
+	 *
+	 * The shell can give up on a preparation and start another. The older one
+	 * then resolves false, without running the shutdown listeners if it has not
+	 * reached them yet.
 	 */
-	async prepareUnloadForCommit(): Promise<boolean> {
+	async prepareUnloadForCommit(reason?: 'reload'): Promise<boolean> {
 		if (this.committed) {
 			return true; // already shut down, nothing left to veto
 		}
 
-		this.prepared = false;
+		const attempt = ++this.attempt;
+		this.prepared = undefined;
 		if (!supportsTwoPhaseShutdown(this.lifecycleService)) {
 			this.logService.error(
 				'[hucode] hosted workbench unload needs a lifecycle service ' +
@@ -98,7 +126,9 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 		}
 
 		try {
-			if (await this.lifecycleService.prepareShutdown()) {
+			if (await this.lifecycleService.prepareShutdown(
+				this.createSettle(attempt)
+			)) {
 				return false; // vetoed
 			}
 		} catch (error) {
@@ -106,23 +136,50 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 			return false;
 		}
 
-		this.prepared = true;
+		if (attempt !== this.attempt) {
+			return false;
+		}
+
+		this.prepared = {
+			reason: reason === 'reload' ? ShutdownReason.RELOAD : undefined
+		};
 		return true;
+	}
+
+	/**
+	 * Creates the check that one half of the handshake runs, and starts its
+	 * budget. A failure is a refusal: rejecting a commit would make the shell
+	 * remove a workbench whose edits are not protected.
+	 */
+	private createSettle(attempt: number): () => Promise<boolean> {
+		const deadline = Date.now() + SETTLE_BUDGET_MS;
+		return async () => {
+			try {
+				return await this.settlePendingEdits(deadline) &&
+					attempt === this.attempt;
+			} catch (error) {
+				this.logService.error(error);
+				return false;
+			}
+		};
 	}
 
 	/**
 	 * Runs the irreversible half once the shell has decided the workbench is
 	 * going away. Resolves false when no prepared unload is outstanding, so a
 	 * commit the workbench never agreed to leaves it running instead of
-	 * shutting it down behind an undecided handshake. Failures after a prepared
-	 * commit reject so the shell takes its fail-open removal path.
+	 * shutting it down behind an undecided handshake. It also resolves false
+	 * when an edit made since the preparation cannot be protected. Failures
+	 * after a prepared commit reject so the shell takes its fail-open removal
+	 * path.
 	 */
 	async commitUnload(): Promise<boolean> {
 		if (this.committed) {
 			return true;
 		}
 
-		if (!this.prepared) {
+		const prepared = this.prepared;
+		if (!prepared) {
 			this.logService.error(
 				'[hucode] hosted workbench unload commit without a prepared ' +
 				'unload'
@@ -139,13 +196,22 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 		}
 
 		try {
-			await this.lifecycleService.commitShutdown();
+			if (!await this.lifecycleService.commitShutdown(
+				this.createSettle(this.attempt),
+				prepared.reason
+			)) {
+				// A newer preparation may already have replaced this one.
+				if (this.prepared === prepared) {
+					this.prepared = undefined;
+				}
+				return false;
+			}
 		} catch (error) {
 			this.logService.error(error);
 			throw error;
 		}
 
-		this.prepared = false;
+		this.prepared = undefined;
 		this.committed = true;
 		return true;
 	}

@@ -12,7 +12,7 @@ import { ShutdownReason, ILifecycleService, LifecyclePhase, InternalBeforeShutdo
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { IFilesConfigurationService } from '../../filesConfiguration/common/filesConfigurationService.js';
 import { IWorkingCopyEditorHandler, IWorkingCopyEditorService } from './workingCopyEditorService.js';
-import { Promises } from '../../../../base/common/async.js';
+import { DeferredPromise, Promises } from '../../../../base/common/async.js';
 import { IEditorService } from '../../editor/common/editorService.js';
 import { EditorsOrder } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -102,7 +102,8 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 	// Given https://github.com/microsoft/vscode/issues/158038, we explicitly
 	// do not store `IWorkingCopy` but the identifier in the map, since it
 	// looks like GC is not running for the working copy otherwise.
-	protected readonly pendingBackupOperations = new Map<IWorkingCopyIdentifier, { disposable: IDisposable; cancel: () => void }>();
+	// (Hucode: `discarded` is set when the operation deletes a backup)
+	protected readonly pendingBackupOperations = new Map<IWorkingCopyIdentifier, { disposable: IDisposable; cancel: () => void; discarded?: Promise<void> }>();
 
 	private suspended = false;
 
@@ -166,7 +167,12 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 		}
 	}
 
-	private scheduleBackup(workingCopy: IWorkingCopy): void {
+	/**
+	 * Hucode: `delay` overrides the default delay. The returned promise never
+	 * rejects. It resolves to `true` once the operation ran, whether or not it
+	 * stored a backup, and to `false` once it was cancelled or superseded.
+	 */
+	protected scheduleBackup(workingCopy: IWorkingCopy, delay = this.getBackupScheduleDelay(workingCopy)): Promise<boolean> {
 
 		// Clear any running backup operation
 		this.cancelBackupOperation(workingCopy);
@@ -176,6 +182,7 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 		// Schedule new backup
 		const workingCopyIdentifier = { resource: workingCopy.resource, typeId: workingCopy.typeId };
 		const cts = new CancellationTokenSource();
+		const completed = new DeferredPromise<boolean>();
 		const handle = setTimeout(async () => {
 			if (cts.token.isCancellationRequested) {
 				return;
@@ -205,8 +212,9 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 			// indicate another operation has started meanwhile
 			if (!cts.token.isCancellationRequested) {
 				this.doClearPendingBackupOperation(workingCopyIdentifier);
+				completed.complete(true);
 			}
-		}, this.getBackupScheduleDelay(workingCopy));
+		}, delay);
 
 		// Keep in map for disposal as needed
 		this.pendingBackupOperations.set(workingCopyIdentifier, {
@@ -214,12 +222,15 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 				this.logService.trace(`[backup tracker] clearing pending backup creation`, workingCopy.resource.toString(), workingCopy.typeId);
 
 				cts.cancel();
+				completed.complete(false);
 			},
 			disposable: toDisposable(() => {
 				cts.dispose();
 				clearTimeout(handle);
 			})
 		});
+
+		return completed.p;
 	}
 
 	protected getBackupScheduleDelay(workingCopy: IWorkingCopy): number {
@@ -249,7 +260,7 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 		// Schedule backup discard asap
 		const workingCopyIdentifier = { resource: workingCopy.resource, typeId: workingCopy.typeId };
 		const cts = new CancellationTokenSource();
-		this.doDiscardBackup(workingCopyIdentifier, cts);
+		const discarded = this.doDiscardBackup(workingCopyIdentifier, cts);
 
 		// Keep in map for disposal as needed
 		this.pendingBackupOperations.set(workingCopyIdentifier, {
@@ -258,7 +269,8 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
 
 				cts.cancel();
 			},
-			disposable: cts
+			disposable: cts,
+			discarded
 		});
 	}
 

@@ -4,17 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import { InMemoryStorageService } from
 	'../../../platform/storage/common/storage.js';
-import { ILifecycleService } from
+import { ILifecycleService, ShutdownReason } from
 	'../../../workbench/services/lifecycle/common/lifecycle.js';
 import { BrowserLifecycleService } from
 	'../../../workbench/services/lifecycle/browser/lifecycleService.js';
-import { HucodeHostedOmniWebUnloadCoordinator } from
-	'../../browser/hostedOmniWebUnload.js';
+import {
+	HucodeHostedOmniWebUnloadCoordinator,
+	HucodeSettlePendingEdits,
+} from '../../browser/hostedOmniWebUnload.js';
 
 suite('HucodeHostedOmniWebUnloadCoordinator', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -53,12 +56,22 @@ suite('HucodeHostedOmniWebUnloadCoordinator', () => {
 	}
 
 	function createCoordinator(
-		lifecycleService: ILifecycleService
+		lifecycleService: ILifecycleService,
+		settlePendingEdits: HucodeSettlePendingEdits = async () => true
 	): HucodeHostedOmniWebUnloadCoordinator {
 		return new HucodeHostedOmniWebUnloadCoordinator(
 			lifecycleService,
-			new NullLogService()
+			new NullLogService(),
+			settlePendingEdits
 		);
+	}
+
+	/** Waits for work that only depends on promises, within a bound. */
+	async function waitForMicrotasks(predicate: () => boolean): Promise<void> {
+		for (let turn = 0; turn < 100 && !predicate(); turn++) {
+			await Promise.resolve();
+		}
+		assert.ok(predicate());
 	}
 
 	test('preserves the legacy single-phase shutdown contract', async () => {
@@ -318,4 +331,94 @@ suite('HucodeHostedOmniWebUnloadCoordinator', () => {
 			committed: false,
 		});
 	});
+
+	test('lets only the newest preparation run the shutdown listeners',
+		async () => {
+			const { lifecycleService, counts } = createLifecycleService();
+			const settles: DeferredPromise<boolean>[] = [];
+			const coordinator = createCoordinator(lifecycleService, () => {
+				const settle = new DeferredPromise<boolean>();
+				settles.push(settle);
+				return settle.p;
+			});
+
+			const older = coordinator.prepareUnloadForCommit('reload');
+			const newer = coordinator.prepareUnloadForCommit();
+			await waitForMicrotasks(() => settles.length === 2);
+			await settles[0].complete(true);
+			const olderPrepared = await older;
+			const beforeShutdownAfterOlder = counts.beforeShutdown;
+			const committedOlder = await coordinator.commitUnload();
+			await settles[1].complete(true);
+
+			assert.deepStrictEqual({
+				olderPrepared,
+				beforeShutdownAfterOlder,
+				committedOlder,
+				newerPrepared: await newer,
+				counts,
+			}, {
+				olderPrepared: false,
+				beforeShutdownAfterOlder: 0,
+				committedOlder: false,
+				newerPrepared: true,
+				counts: { beforeShutdown: 1, willShutdown: 0, didShutdown: 0 },
+			});
+		});
+
+	test('passes the reload reason on to the commit only for a reload',
+		async () => {
+			const reasons: (ShutdownReason | undefined)[] = [];
+			const createService = () => ({
+				async prepareShutdown() { return false; },
+				async commitShutdown(
+					_settle: unknown,
+					reason?: ShutdownReason
+				) {
+					reasons.push(reason);
+					return true;
+				},
+			} as unknown as ILifecycleService);
+
+			for (const reason of ['reload', undefined] as const) {
+				const coordinator = createCoordinator(createService());
+				await coordinator.prepareUnloadForCommit(reason);
+				await coordinator.commitUnload();
+			}
+
+			assert.deepStrictEqual(
+				reasons,
+				[ShutdownReason.RELOAD, undefined]
+			);
+		});
+
+	test('refuses either half when pending edits cannot be checked',
+		async () => {
+			const { lifecycleService, counts } = createLifecycleService();
+			let fails = true;
+			const coordinator = createCoordinator(lifecycleService, async () => {
+				if (fails) {
+					throw new Error('no backup tracker');
+				}
+				return true;
+			});
+
+			const preparedFailing = await coordinator.prepareUnloadForCommit();
+			fails = false;
+			const prepared = await coordinator.prepareUnloadForCommit();
+			fails = true;
+			const committed = await coordinator.commitUnload();
+
+			assert.deepStrictEqual({
+				preparedFailing,
+				prepared,
+				committed,
+				counts,
+			}, {
+				preparedFailing: false,
+				prepared: true,
+				committed: false,
+				counts: { beforeShutdown: 1, willShutdown: 0, didShutdown: 0 },
+			});
+		});
 });

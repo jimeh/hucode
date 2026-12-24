@@ -19,9 +19,12 @@ import { fileURLToPath } from 'url';
 import {
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
+	openHostedWorkbenchSmokeFile,
 	readOmniWorkbenchSmokeRows,
+	replaceHostedWorkbenchSmokeEditorContents,
 	runHostedWorkbenchClipboardBridgeSmoke,
 	runHostedWorkbenchSmokeCommand,
+	waitForHostedWorkbenchSmokeEditorContents,
 	waitForHostedWorkbenchSmokeSurfaceFocus,
 	waitForOmniProjectsSmokeSurfaceFocus,
 	waitForOmniProjectsSidebarVisibility,
@@ -36,6 +39,10 @@ const timeoutMs = 300_000;
 const workbenchStatePhaseTimeoutMs = 100_000;
 const pollIntervalMs = 100;
 const maximumLogLength = 64 * 1024;
+// The command palette takes longer than the delay of a regular backup, so the
+// reload that has to protect an edit comes from a key.
+const reloadWorkbenchKey = 'F8';
+const unsavedEditText = 'typed-right-before-the-reload';
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
 const smokeArtifactRoot = path.join(
 	'.build',
@@ -139,6 +146,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			'first-workbench',
 			commandTimeout(deadline)
 		);
+		await prepareUnsavedEditFixture(serverDataDir, alphaPath);
 		await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
 		await waitForWebWorkbenchState(page, deadline, [
 			{ label: 'Alpha', state: 'active', active: true },
@@ -353,6 +361,13 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			afterReload,
 			commandTimeout(deadline)
 		);
+		await reloadWithUnsavedEdit(
+			page,
+			afterReload,
+			alphaPath,
+			bridgeFileName,
+			deadline
+		);
 		if (projectEventStreamUrls.size !== 1) {
 			throw new Error(
 				'Expected one shell-owned project event stream after hosted ' +
@@ -465,7 +480,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`${bootstrap.pathname} (${bootstrap.status}); exercised hosted ` +
 			`navigation, clipboard/focus bridging, one shell-owned project ` +
 			`event stream, a shell action, unload, and command-driven ` +
-			`connection recovery across Alpha and Bravo; verified independent ` +
+			`connection recovery across Alpha and Bravo; verified an unsaved ` +
+			`edit across an immediate reload; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle state`
 		);
 	} catch (error) {
@@ -526,6 +542,98 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 	}
 	if (failure) {
 		throw failure;
+	}
+}
+
+/**
+ * Binds a key to the reload command and turns off autosave in the folder. Call
+ * it once the shell runs: the server replaces its user data folder when the
+ * first browser connects.
+ */
+async function prepareUnsavedEditFixture(
+	serverDataDir: string,
+	folderPath: string
+): Promise<void> {
+	const userPath = path.join(serverDataDir, 'data', 'WebUser', 'User');
+	const settingsPath = path.join(folderPath, '.vscode');
+	await Promise.all([
+		fs.mkdir(userPath, { recursive: true }),
+		fs.mkdir(settingsPath, { recursive: true }),
+	]);
+	await Promise.all([
+		fs.writeFile(
+			path.join(userPath, 'keybindings.json'),
+			JSON.stringify([{
+				key: reloadWorkbenchKey,
+				command: 'workbench.action.omniWindow.reloadWorkspace',
+			}])
+		),
+		fs.writeFile(
+			path.join(settingsPath, 'settings.json'),
+			JSON.stringify({ 'files.autoSave': 'off' })
+		),
+	]);
+}
+
+/**
+ * Reloads Alpha right after typing and asserts that the edit comes back
+ * unsaved, without a question.
+ */
+async function reloadWithUnsavedEdit(
+	page: Page,
+	frame: Frame,
+	folderPath: string,
+	fileName: string,
+	deadline: number
+): Promise<void> {
+	const filePath = path.join(folderPath, fileName);
+	const savedText = await fs.readFile(filePath, 'utf8');
+	const editor = await openHostedWorkbenchSmokeFile(
+		page,
+		frame,
+		fileName,
+		commandTimeout(deadline)
+	);
+	await replaceHostedWorkbenchSmokeEditorContents(
+		page,
+		editor,
+		unsavedEditText,
+		commandTimeout(deadline)
+	);
+	await page.keyboard.press(reloadWorkbenchKey);
+
+	// A question in the shell or the workbench would keep the frame attached.
+	await waitForFrameDetached(
+		frame,
+		commandTimeout(deadline),
+		'the Alpha frame with an unsaved edit'
+	);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label: 'Alpha', state: 'active', active: true },
+		{ label: 'Bravo', state: 'loaded', active: false },
+	]);
+	const reloaded = await waitForHostedFrame(page, folderPath, deadline, frame);
+	await waitForHostedWorkbenchSmokeEditorContents(
+		await openHostedWorkbenchSmokeFile(
+			page,
+			reloaded,
+			fileName,
+			commandTimeout(deadline)
+		),
+		unsavedEditText,
+		commandTimeout(deadline)
+	);
+	await reloaded.locator('.tab.dirty').filter({ hasText: fileName }).first()
+		.waitFor({ state: 'attached', timeout: commandTimeout(deadline) });
+	const dialogs = await page.locator('.monaco-dialog-box').count() +
+		await reloaded.locator('.monaco-dialog-box').count();
+	const textOnDisk = await fs.readFile(filePath, 'utf8');
+	if (dialogs || textOnDisk !== savedText) {
+		throw new Error(
+			`Expected no dialog and ${JSON.stringify(savedText)} on disk ` +
+			`after the reload, observed ${dialogs} dialog(s) and ` +
+			JSON.stringify(textOnDisk)
+		);
 	}
 }
 

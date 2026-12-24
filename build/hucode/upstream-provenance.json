@@ -527,9 +527,36 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/workbench/services/lifecycle/browser/lifecycleService.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode splits the browser shutdown into a preparation that can veto and an irreversible commit, and lets a hosted workbench protect its unsaved edits in both",
+			"upstream": {
+				"path": "src/vs/workbench/services/lifecycle/browser/lifecycleService.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "5bacc9fad6bd533ec02112395cde351159344459"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode backs up unsaved edits at once before a hosted workbench unloads or reloads, instead of vetoing until the delayed backup has run",
+			"upstream": {
+				"path": "src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "b57cf4c6507036c101f669e125e2231d3e3bec14"
+			},
+			"testSuites": [
+				{
+					"file": "src/vs/workbench/services/workingCopy/test/browser/workingCopyBackupTracker.test.ts",
+					"reason": "Hucode patches the subject so a hosted web workbench can back up unsaved edits before it unloads"
+				}
+			]
+		},
+		{
 			"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode hands the native backup tracker the whole before-shutdown event, so it can defer work until a hosted shutdown is certain and notice a withdrawn request",
+			"reason": "Hucode hands the native backup tracker the whole before-shutdown event, so it can defer work until a hosted shutdown is certain and notice a withdrawn request, and lets the browser tracker run a scheduled backup at once and wait for it",
 			"upstream": {
 				"path": "src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts",
 				"lastSyncedBaseline": "1.151.1",

@@ -125,6 +125,15 @@ workbench has recovered by the time you answer, it backs up or asks as usual,
 and a save prompt that was already open is the one that counts. **Cancel** keeps
 the workbench open even if you have answered that prompt.
 
+In the browser, reloading or unloading a workbench from Omni backs up its unsaved
+edits first, and they return the next time the folder opens. A reload asks
+instead when `files.hotExit` is `off` and there are unsaved edits, when a backup
+cannot be written, when something else in the workbench objects, or when the
+workbench does not respond within a few seconds. **Cancel** keeps the workbench
+and its text. **Reload Anyway** loses the edits that were not backed up. An
+unload never asks: the workbench stays open when its edits cannot be backed up.
+Closing or reloading the browser tab is still up to the browser's own prompt.
+
 ## Profiles and Appearance
 
 Each hosted workbench uses normal VS Code profile behavior. On startup it uses

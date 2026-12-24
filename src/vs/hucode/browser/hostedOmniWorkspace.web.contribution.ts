@@ -35,15 +35,22 @@ import {
 	RELOAD_WORKSPACE_COMMAND_ID,
 } from '../../platform/window/common/hucodeOmniCommandRouting.js';
 import { IsHostedOmniWorkspaceContext } from '../../workbench/common/contextkeys.js';
-import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
+import { getWorkbenchContribution, IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { IEditorService } from
 	'../../workbench/services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../workbench/services/environment/common/environmentService.js';
+import { IHostService } from
+	'../../workbench/services/host/browser/host.js';
 import { ILifecycleService } from '../../workbench/services/lifecycle/common/lifecycle.js';
+import { ITextFileService } from
+	'../../workbench/services/textfile/common/textfiles.js';
+import { BrowserWorkingCopyBackupTracker } from
+	'../../workbench/services/workingCopy/browser/workingCopyBackupTracker.js';
 import { IHucodeOmniWebWorkbenchClient } from
 	'../../platform/window/common/hucodeOmniWebMessages.js';
 import { IHucodeHostedOmniWebConnectionService } from
 	'./hostedOmniWebConnection.js';
+import { settleHucodePendingEdits } from './hostedOmniWebPendingEdits.js';
 import { HucodeHostedOmniWebUnloadCoordinator } from
 	'./hostedOmniWebUnload.js';
 import {
@@ -115,12 +122,21 @@ class HostedOmniWebBridgeContribution extends Disposable
 		private readonly instantiationService: IInstantiationService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 		@ILogService private readonly logService: ILogService,
+		@IHostService private readonly hostService: IHostService,
+		@ITextFileService textFileService: ITextFileService,
 	) {
 		super();
 
 		this.unloadCoordinator = new HucodeHostedOmniWebUnloadCoordinator(
 			lifecycleService,
-			logService
+			logService,
+			deadline => settleHucodePendingEdits(
+				getWorkbenchContribution<BrowserWorkingCopyBackupTracker>(
+					BrowserWorkingCopyBackupTracker.ID
+				),
+				() => textFileService.files.models,
+				deadline
+			)
 		);
 
 		if (
@@ -187,8 +203,14 @@ class HostedOmniWebBridgeContribution extends Disposable
 		return this.unloadCoordinator.prepareUnload();
 	}
 
-	prepareUnloadForCommit(): Promise<boolean> {
-		return this.unloadCoordinator.prepareUnloadForCommit();
+	prepareUnloadForCommit(reason?: 'reload'): Promise<boolean> {
+		// The user asked for the reload, so `window.confirmBeforeClose` must not
+		// take a modifier key that is still held for an attempt to close.
+		return reason === 'reload'
+			? this.hostService.withExpectedShutdown(
+				() => this.unloadCoordinator.prepareUnloadForCommit(reason)
+			)
+			: this.unloadCoordinator.prepareUnloadForCommit();
 	}
 
 	commitUnload(): Promise<boolean> {

@@ -602,6 +602,28 @@ human-facing guides rather than replacing them.
   never cancel the phase they gave up on, which is why neither budget can be
   tight: a preparation that lands late has already run shutdown listeners on a
   workbench the shell kept.
+- A serve-web reload of a connected workbench uses the same two phases, with the
+  reason `reload`. The shell replaces the iframe only after the workbench agreed
+  or the user confirmed, and the workbench stays usable until the commit. Unlike
+  an unload, a veto, a lost answer or a silent workbench then leads to a question
+  in the shell, because a reload must still recover a hung workbench. Without a
+  connection there is nothing to ask, so the iframe is replaced at once.
+- `pendingUnload` and `pendingReload` each own a hosted iframe in
+  `webShellService.ts`. A reload waits once for an unload that is already
+  running, and an unload waits for a running reload handshake, but not for its
+  question. Do not make the reload wait in a loop, or the two wait for each
+  other. Every `await` in a reload is followed by a check that the instance, its
+  iframe and its connection generation are unchanged. Do not set the `loading`
+  state before the workbench agreed: an unload removes a loading iframe without
+  asking.
+- A serve-web workbench settles its pending edits in both phases, before
+  `onBeforeShutdown` fires and again after the last storage flush of the commit.
+  Otherwise the backup tracker vetoes every shutdown in the one or two seconds
+  before its delayed backup runs. Settling schedules immediate backups through
+  the tracker, so that a save, revert or close cancels them like delayed ones.
+  Each phase has one budget of four seconds for that and its storage flushes. It
+  must stay below the shell's phase timeouts, or a stalled backup looks like a
+  silent workbench instead of a veto.
 - Concurrent unload requests for one hosted workbench share a single handshake
   and a single outcome. Each caller declares a disposition — `suspend`,
   `unload`, `dismiss`, or `shutdown` for page teardown — and the strongest one
@@ -892,9 +914,12 @@ human-facing guides rather than replacing them.
   path no longer has user activation. Keep the remote cut path narrowly scoped:
   focus the active editor, run the normal copy command, then invoke the editor's
   direct Cut handler once.
-- A hosted serve-web reload command returning only confirms that the old page
-  accepted the command. Keep the instance loading until the replacement page's
-  Ready message arrives; otherwise follow-up commands can target a stale port.
+- A hosted serve-web reload command returns before the reload has happened,
+  because the reload can wait for the user and a hosted call has a bounded
+  response time. The old page can keep running, or stay for good after a Cancel.
+  Once the iframe is replaced, keep the instance loading until the replacement
+  page's Ready message arrives; otherwise follow-up commands can target a stale
+  port.
 - Serve-web hosted iframes get a load watchdog when they are attached: an
   iframe still `loading` without an accepted Ready after 30 seconds is
   replaced, up to twice, and the instance then becomes `crashed`. Attach and
