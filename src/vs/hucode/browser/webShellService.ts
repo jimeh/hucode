@@ -1998,6 +1998,9 @@ export class WebHucodeShellController extends Disposable
 	 * Asks the user whether to reload a workbench that did not agree. Cancel
 	 * leaves everything as it is. The user may be typing in another workbench by
 	 * then, so focus goes back to the one that had it.
+	 *
+	 * The dialog returns focus to the iframe itself. If it did not, the next
+	 * dialog or something else in the shell has focus and keeps it.
 	 */
 	private async askToReload(
 		instance: IHostedIframeInstance,
@@ -2031,8 +2034,8 @@ export class WebHucodeShellController extends Disposable
 		}
 
 		if (
-			focused?.visible && restoreFocus &&
-			this.instancesById.get(focused.instanceId) === focused
+			focused?.iframe && focused.visible && restoreFocus &&
+			this.browser.isIframeFocused(focused.iframe)
 		) {
 			this.focusIframe(focused);
 			restoreFocus();

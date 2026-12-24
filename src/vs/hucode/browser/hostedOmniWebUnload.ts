@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceTimeout } from '../../base/common/async.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { ILifecycleService, ShutdownReason } from
 	'../../workbench/services/lifecycle/common/lifecycle.js';
@@ -17,9 +18,10 @@ export interface IHucodeTwoPhaseShutdown {
 
 	/**
 	 * Fires `onBeforeShutdown` and resolves the collected veto. A `settle` that
-	 * resolves to false is a veto too, and then the event does not fire.
+	 * resolves to false is a veto too, and then the event does not fire. It is
+	 * given the storage flush to wait for.
 	 */
-	prepareShutdown(settle?: () => Promise<boolean>): Promise<boolean>;
+	prepareShutdown(settle?: HucodeShutdownSettle): Promise<boolean>;
 
 	/**
 	 * Fires `onWillShutdown` and `onDidShutdown`. Resolves to false, without
@@ -27,10 +29,18 @@ export interface IHucodeTwoPhaseShutdown {
 	 * startup sees as the reason of this shutdown.
 	 */
 	commitShutdown(
-		settle?: () => Promise<boolean>,
+		settle?: HucodeShutdownSettle,
 		reason?: ShutdownReason
 	): Promise<boolean>;
 }
+
+/**
+ * Decides whether a shutdown may go ahead once `flushed` resolved. It must not
+ * wait for that without a limit.
+ */
+export type HucodeShutdownSettle = (
+	flushed?: Promise<void>
+) => Promise<boolean>;
 
 /**
  * Protects pending edits before an unload, until `deadline` at the latest.
@@ -148,19 +158,37 @@ export class HucodeHostedOmniWebUnloadCoordinator {
 
 	/**
 	 * Creates the check that one half of the handshake runs, and starts its
-	 * budget. A failure is a refusal: rejecting a commit would make the shell
-	 * remove a workbench whose edits are not protected.
+	 * budget. Edits that cannot be protected within it are a refusal: rejecting
+	 * a commit, or answering after the shell gave up, would make the shell remove
+	 * the workbench. A failed storage flush rejects, but only if no edit is at
+	 * risk.
 	 */
-	private createSettle(attempt: number): () => Promise<boolean> {
+	private createSettle(attempt: number): HucodeShutdownSettle {
 		const deadline = Date.now() + SETTLE_BUDGET_MS;
-		return async () => {
+		return async flushed => {
+			if (flushed && !await raceTimeout(
+				flushed.then(() => true, () => true),
+				Math.max(0, deadline - Date.now())
+			)) {
+				this.logService.warn(
+					'[hucode] hosted workbench unload refused: the storage ' +
+					'flush takes too long'
+				);
+				return false;
+			}
 			try {
-				return await this.settlePendingEdits(deadline) &&
-					attempt === this.attempt;
+				if (
+					!await this.settlePendingEdits(deadline) ||
+					attempt !== this.attempt
+				) {
+					return false;
+				}
 			} catch (error) {
 				this.logService.error(error);
 				return false;
 			}
+			await flushed;
+			return true;
 		};
 	}
 

@@ -5331,7 +5331,12 @@ suite('WebHucodeShellService', () => {
 		test('returns focus to the workbench that had it after Cancel',
 			async () => {
 				const results = [];
-				for (const focusOn of ['reloaded', 'other', 'none'] as const) {
+				for (const focusOn of [
+					'reloaded',
+					'other',
+					'other, then next dialog',
+					'none',
+				] as const) {
 					const harness = await openConnected();
 					const { browser, service, surface, workbench } = harness;
 					const preparation = new DeferredPromise<boolean>();
@@ -5341,7 +5346,7 @@ suite('WebHucodeShellService', () => {
 					let focused: HTMLIFrameElement | undefined;
 					if (focusOn === 'reloaded') {
 						focused = harness.original;
-					} else if (focusOn === 'other') {
+					} else if (focusOn !== 'none') {
 						const { activeInstanceId } = await service.openWorkspace(
 							browser.windowId,
 							`${worktreePath}-other`,
@@ -5356,6 +5361,9 @@ suite('WebHucodeShellService', () => {
 					browser.activeIframe = undefined; // the dialog takes focus
 					browser.focusedIframes.length = 0;
 					browser.restoredIframeFocus.length = 0;
+					if (focusOn !== 'other, then next dialog') {
+						browser.activeIframe = focused; // the dialog returns it
+					}
 					await question.answer.complete(false);
 					await harness.getStates();
 
@@ -5373,6 +5381,11 @@ suite('WebHucodeShellService', () => {
 				assert.deepStrictEqual(results, [
 					{ focusOn: 'reloaded', focused: [true], restored: [true] },
 					{ focusOn: 'other', focused: [true], restored: [true] },
+					{
+						focusOn: 'other, then next dialog',
+						focused: [],
+						restored: [],
+					},
 					{ focusOn: 'none', focused: [], restored: [] },
 				]);
 			});

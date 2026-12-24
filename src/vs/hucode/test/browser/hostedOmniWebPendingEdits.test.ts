@@ -229,6 +229,44 @@ suite('Hucode hosted web pending edits', () => {
 			});
 	}
 
+	test('waits for a backup discard that starts while it waits for another',
+		() => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { openFile, settle, backupService } = createHarness();
+			const first = openFile('first.txt').workingCopy;
+			const second = openFile('second.txt').workingCopy;
+			first.type();
+			second.type();
+			await settle();
+			const fileService = backupService.testGetFileService();
+			const deleteFile = fileService.del.bind(fileService);
+			const releases: DeferredPromise<void>[] = [];
+			fileService.del = async (...args) => {
+				const release = new DeferredPromise<void>();
+				releases.push(release);
+				await release.p;
+				return deleteFile(...args);
+			};
+
+			const order: string[] = [];
+			first.setDirty(false);
+			const settling = settle().then(settled => {
+				order.push(`settled: ${settled}`);
+			});
+			await timeout(100);
+			second.setDirty(false);
+			await timeout(100);
+			await releases[0].complete();
+			await timeout(100);
+			order.push('second discard released');
+			await releases[1].complete();
+			await settling;
+
+			assert.deepStrictEqual(
+				order,
+				['second discard released', 'settled: true']
+			);
+		}));
+
 	test('refuses when a backup cannot be written', async () => {
 		const { openFile, settle, writes } = createHarness();
 		openFile().workingCopy.type();
@@ -356,17 +394,54 @@ suite('Hucode hosted web pending edits', () => {
 		});
 	});
 
-	test('refuses when the storage flush used up the budget', () =>
-		runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { coordinator, events, storageService } = createHarness();
-			storageService.flush = () => timeout(4500);
+	for (const phase of ['prepare', 'commit'] as const) {
+		test(`refuses to ${phase} at the deadline while the flush stalls`, () =>
+			runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { coordinator, events, openFile, storageService } =
+					createHarness();
+				const { workingCopy } = openFile();
+				if (phase === 'commit') {
+					await coordinator.prepareUnloadForCommit();
+				}
+				const flush = new DeferredPromise<void>();
+				storageService.flush = () => flush.p;
+				const eventsBefore = { ...events };
+				const startedAt = Date.now();
 
-			assert.deepStrictEqual({
-				prepared: await coordinator.prepareUnloadForCommit(),
-				events,
-			}, {
-				prepared: false,
-				events: { beforeShutdown: 0, willShutdown: 0 },
-			});
-		}));
+				const answer = phase === 'prepare'
+					? coordinator.prepareUnloadForCommit()
+					: coordinator.commitUnload();
+				await timeout(1000);
+				workingCopy.type();
+				const agreed = await answer;
+				const elapsed = Date.now() - startedAt;
+				await flush.complete();
+				await timeout(1000);
+
+				assert.deepStrictEqual(
+					{ agreed, elapsed, events },
+					{ agreed: false, elapsed: 4000, events: eventsBefore }
+				);
+			}));
+	}
+
+	test('refuses the commit when the flush fails and an edit is at risk', async () => {
+		const { coordinator, disableHotExit, events, openFile, storageService } =
+			createHarness();
+		disableHotExit();
+		const { workingCopy } = openFile();
+		await coordinator.prepareUnloadForCommit();
+		storageService.flush = async () => {
+			workingCopy.type();
+			throw new Error('disk full');
+		};
+
+		assert.deepStrictEqual({
+			committed: await coordinator.commitUnload(),
+			events,
+		}, {
+			committed: false,
+			events: { beforeShutdown: 1, willShutdown: 0 },
+		});
+	});
 });

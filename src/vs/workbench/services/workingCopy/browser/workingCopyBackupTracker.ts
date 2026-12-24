@@ -58,11 +58,19 @@ export class BrowserWorkingCopyBackupTracker extends WorkingCopyBackupTracker im
 	}
 
 	/**
+	 * Hucode: whether a backup is still being discarded. A shutdown would cancel
+	 * that and leave the backup behind.
+	 */
+	hasPendingDiscards(): boolean {
+		return [...this.pendingBackupOperations.values()].some(operation => !!operation.discarded);
+	}
+
+	/**
 	 * Hucode: backs up unprotected changes at once instead of after the usual
-	 * delay, and waits for backups that are being discarded, because a shutdown
-	 * would cancel that and leave them behind. Resolves to `false` when a change
-	 * cannot be protected. After `true`, check `hasUnprotectedChanges()` again: a
-	 * working copy that changed meanwhile needs another backup.
+	 * delay, and waits for backups that are being discarded. Resolves to `false`
+	 * when a change cannot be protected. After `true`, check
+	 * `hasUnprotectedChanges()` and `hasPendingDiscards()` again: a working copy
+	 * can have changed meanwhile.
 	 */
 	async backUpPendingChanges(): Promise<boolean> {
 		let failed = false;

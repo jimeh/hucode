@@ -12,7 +12,7 @@ import { TextFileEditorModelState } from
 /** The part of the backup tracker that protects edits before an unload. */
 export type HucodePendingEditsTracker = Pick<
 	BrowserWorkingCopyBackupTracker,
-	'hasUnprotectedChanges' | 'backUpPendingChanges'
+	'hasUnprotectedChanges' | 'hasPendingDiscards' | 'backUpPendingChanges'
 >;
 
 /** The part of a text file model that tells whether it is being saved. */
@@ -24,7 +24,7 @@ export interface IHucodePendingSaveModel {
 /**
  * Finishes running saves and backs up every other unsaved edit. Resolves to
  * true only if a synchronous check, made last, finds no edit that an unload
- * would lose, and to false if a backup is not possible or `deadline` passes.
+ * would lose and no outdated backup that it would leave behind, and to false if a backup is not possible or `deadline` passes.
  *
  * Giving up cancels nothing: a backup that is still being written stays a
  * regular backup of the tracker.
@@ -56,9 +56,13 @@ export async function settleHucodePendingEdits(
 			return false;
 		}
 
-		if (!tracker.hasUnprotectedChanges() && !getTextFileModels().some(
-			model => model.hasState(TextFileEditorModelState.PENDING_SAVE)
-		)) {
+		if (
+			!tracker.hasUnprotectedChanges() &&
+			!tracker.hasPendingDiscards() &&
+			!getTextFileModels().some(
+				model => model.hasState(TextFileEditorModelState.PENDING_SAVE)
+			)
+		) {
 			return true;
 		}
 	}
