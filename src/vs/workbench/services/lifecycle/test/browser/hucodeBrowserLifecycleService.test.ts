@@ -7,9 +7,10 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from
+import { InMemoryStorageService, WillSaveStateReason } from
 	'../../../../../platform/storage/common/storage.js';
 import { BrowserLifecycleService } from '../../browser/lifecycleService.js';
+import { ShutdownReason, StartupKind } from '../../common/lifecycle.js';
 
 suite('Hucode BrowserLifecycleService two-phase shutdown', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -23,6 +24,7 @@ suite('Hucode BrowserLifecycleService two-phase shutdown', () => {
 	function createService(): {
 		readonly service: BrowserLifecycleService;
 		readonly counts: IShutdownCounts;
+		readonly storageService: InMemoryStorageService;
 	} {
 		const storageService = disposables.add(new InMemoryStorageService());
 		const service = disposables.add(new BrowserLifecycleService(
@@ -39,7 +41,16 @@ suite('Hucode BrowserLifecycleService two-phase shutdown', () => {
 		}));
 		disposables.add(service.onWillShutdown(() => { counts.willShutdown++; }));
 		disposables.add(service.onDidShutdown(() => { counts.didShutdown++; }));
-		return { service, counts };
+		return { service, counts, storageService };
+	}
+
+	function startNextService(
+		storageService: InMemoryStorageService
+	): BrowserLifecycleService {
+		return disposables.add(new BrowserLifecycleService(
+			new NullLogService(),
+			storageService
+		));
 	}
 
 	test('shutdown() still ignores vetoes and unloads once', async () => {
@@ -141,4 +152,73 @@ suite('Hucode BrowserLifecycleService two-phase shutdown', () => {
 			didShutdown: 1,
 		});
 	});
+
+	test('prepareShutdown() treats a refused settle as a veto of its own',
+		async () => {
+			const { service, counts } = createService();
+
+			const veto = await service.prepareShutdown(async () => false);
+
+			assert.deepStrictEqual({ veto, counts }, {
+				veto: true,
+				counts: { beforeShutdown: 0, willShutdown: 0, didShutdown: 0 },
+			});
+		});
+
+	test('commitShutdown() settles again after the flush and can refuse',
+		async () => {
+			const { service, counts, storageService } = createService();
+			const answers = [true, false];
+			const settles: number[] = [];
+
+			const refused = await service.commitShutdown(async () => {
+				settles.push(answers.length);
+				return answers.shift()!;
+			}, ShutdownReason.RELOAD);
+			const afterRefusal = { ...counts };
+			// The next shutdown must not still look like a reload.
+			await storageService.flush(WillSaveStateReason.SHUTDOWN);
+			const nextStart = startNextService(storageService).startupKind;
+			const committed = await service.commitShutdown(async () => true);
+
+			assert.deepStrictEqual({
+				refused,
+				settles: settles.length,
+				afterRefusal,
+				nextStart,
+				committed,
+				afterCommit: counts,
+			}, {
+				refused: false,
+				settles: 2,
+				afterRefusal: {
+					beforeShutdown: 0,
+					willShutdown: 0,
+					didShutdown: 0,
+				},
+				nextStart: StartupKind.NewWindow,
+				committed: true,
+				afterCommit: {
+					beforeShutdown: 0,
+					willShutdown: 1,
+					didShutdown: 1,
+				},
+			});
+		});
+
+	test('commitShutdown() makes the next start a reload only when told so',
+		async () => {
+			const kinds = [];
+			for (const reason of [ShutdownReason.RELOAD, undefined]) {
+				const { service, storageService } = createService();
+				await service.prepareShutdown();
+				await service.commitShutdown(async () => true, reason);
+				kinds.push(startNextService(storageService).startupKind);
+			}
+
+			assert.deepStrictEqual(
+				kinds,
+				[StartupKind.ReloadedWindow, StartupKind.NewWindow]
+			);
+		});
 });

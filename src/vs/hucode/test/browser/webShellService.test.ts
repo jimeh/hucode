@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { getServerProductSegment } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
@@ -70,8 +71,10 @@ import {
 	isHucodeWorkspaceUnavailableError,
 } from '../../common/omniWindow.js';
 import {
+	ConfirmHostedReload,
 	createWebHucodeShellFolderAccess,
 	getWebHucodeShellFolderResource,
+	HostedReloadObjection,
 	IWebHucodeShellBrowserAdapter,
 	IWebHucodeShellFolderAccess,
 	IWebHucodeShellPersistedState,
@@ -596,7 +599,8 @@ suite('WebHucodeShellService', () => {
 			): Promise<T>;
 		} = { async executeCommand<T>() { return undefined as T; } },
 		navigationProjectManager?: IWebHucodeHostedNavigationProjectManager,
-		serverPathCaseSensitive = true
+		serverPathCaseSensitive = true,
+		confirmReload?: ConfirmHostedReload
 	): {
 		readonly service: WebHucodeShellController;
 		readonly surface: HTMLElement;
@@ -625,7 +629,8 @@ suite('WebHucodeShellService', () => {
 			restorePolicy,
 			folderAccess,
 			logService,
-			navigationProjectManager
+			navigationProjectManager,
+			confirmReload
 		));
 		return { service, surface, browser, logService };
 	}
@@ -4552,8 +4557,7 @@ suite('WebHucodeShellService', () => {
 			);
 			const instanceId = state.instances[0].instanceId;
 			const originalIframe = getIframe(surface, instanceId);
-			const child = connectChild(browser, surface, instanceId);
-			child.workbench.runCommandResult = true;
+			connectChild(browser, surface, instanceId);
 			markFocused(browser, surface, instanceId);
 			const followingSibling = document.createElement('span');
 			surface.appendChild(followingSibling);
@@ -4568,19 +4572,11 @@ suite('WebHucodeShellService', () => {
 
 			await service.reloadWorkspace(windowId);
 			await waitFor(
-				() => child.workbench.commands.length === 1,
-				'expected reload command delivery'
-			);
-			await waitFor(
-				() => browser.timeoutCount(5000) === 0,
-				'expected accepted reload response'
+				() => getIframe(surface, instanceId) !== originalIframe,
+				'expected the agreed reload to replace the iframe'
 			);
 			const loading = await service.getWindowState(windowId);
 			assert.strictEqual(loading.instances[0].state, 'loading');
-			await waitFor(
-				() => getIframe(surface, instanceId) !== originalIframe,
-				'expected accepted reload to replace the iframe'
-			);
 			const replacementIframe = getIframe(surface, instanceId);
 			assert.strictEqual(replacementIframe.parentElement, surface);
 			assert.strictEqual(replacementIframe.nextSibling, followingSibling);
@@ -4594,11 +4590,6 @@ suite('WebHucodeShellService', () => {
 			assert.deepStrictEqual(
 				browser.contentFocusedIframes,
 				[replacementIframe]
-			);
-			browser.expireTimeouts(500);
-			assert.strictEqual(
-				getIframe(surface, instanceId),
-				replacementIframe
 			);
 
 			markReady(browser, surface, instanceId);
@@ -4623,7 +4614,6 @@ suite('WebHucodeShellService', () => {
 			const instanceId = first.activeInstanceId;
 			assert.ok(instanceId);
 			const child = connectCurrentChild(browser, surface, instanceId);
-			child.workbench.runCommandResult = true;
 			await service.openWorkspace(
 				browser.windowId,
 				'/tmp/visible-workbench',
@@ -4672,12 +4662,12 @@ suite('WebHucodeShellService', () => {
 				{ id: 'document-a', attempt: 1 }
 			);
 			const reloadResult = new DeferredPromise<boolean>();
-			oldChild.workbench.runCommandResult = reloadResult.p;
+			oldChild.workbench.commitUnloadResult = reloadResult.p;
 
 			await service.reloadWorkspace(browser.windowId);
 			await waitFor(
-				() => oldChild.workbench.commands.length === 1,
-				'expected pending reload command delivery'
+				() => oldChild.workbench.commitUnloadCalls === 1,
+				'expected a pending reload commit'
 			);
 			const portCount = browser.portMessages.length;
 			for (const message of [{
@@ -4731,7 +4721,7 @@ suite('WebHucodeShellService', () => {
 			);
 			const instanceId = opened.activeInstanceId;
 			assert.ok(instanceId);
-			const oldChild = connectCurrentChild(
+			connectCurrentChild(
 				browser,
 				surface,
 				instanceId,
@@ -4739,12 +4729,7 @@ suite('WebHucodeShellService', () => {
 			);
 			const oldSource = getIframe(surface, instanceId).contentWindow;
 			assert.ok(oldSource);
-			oldChild.workbench.runCommandResult = true;
 			await service.reloadWorkspace(browser.windowId);
-			await waitFor(
-				() => oldChild.workbench.commands.length === 1,
-				'expected reload command delivery'
-			);
 			await waitFor(
 				() => getIframe(surface, instanceId).contentWindow !== oldSource,
 				'expected iframe browsing-context replacement'
@@ -4799,18 +4784,13 @@ suite('WebHucodeShellService', () => {
 			const instanceId = opened.activeInstanceId;
 			assert.ok(instanceId);
 			const originalIframe = getIframe(surface, instanceId);
-			const oldChild = connectCurrentChild(
+			connectCurrentChild(
 				browser,
 				surface,
 				instanceId,
 				{ id: 'document-a', attempt: 2 }
 			);
-			oldChild.workbench.runCommandResult = true;
 			await service.reloadWorkspace(browser.windowId);
-			await waitFor(
-				() => oldChild.workbench.commands.length === 1,
-				'expected reload command delivery'
-			);
 			await waitFor(
 				() => getIframe(surface, instanceId) !== originalIframe,
 				'expected reload iframe replacement'
@@ -4850,11 +4830,12 @@ suite('WebHucodeShellService', () => {
 				'expected pre-reload command delivery'
 			);
 
-			oldChild.workbench.runCommandResult = true;
+			const commitResult = new DeferredPromise<boolean>();
+			oldChild.workbench.commitUnloadResult = commitResult.p;
 			await service.reloadWorkspace(browser.windowId);
 			await waitFor(
-				() => oldChild.workbench.commands.length === 2,
-				'expected reload command delivery'
+				() => oldChild.workbench.commitUnloadCalls === 1,
+				'expected a pending reload commit'
 			);
 			await oldCommandResult.complete(true);
 			assert.strictEqual(await oldCommand, true);
@@ -4867,13 +4848,15 @@ suite('WebHucodeShellService', () => {
 				browser.windowId,
 				{ id: 'test.command.duringReload', from: 'menu' }
 			), false);
+			await commitResult.complete(true);
 			await waitFor(
 				() => getIframe(surface, instanceId) !== originalIframe,
 				'expected accepted reload to replace the iframe'
 			);
 			const firstReplacement = getIframe(surface, instanceId);
 			await service.reloadWorkspace(browser.windowId);
-			assert.strictEqual(oldChild.workbench.commands.length, 2);
+			assert.strictEqual(oldChild.workbench.commands.length, 1);
+			assert.strictEqual(oldChild.workbench.prepareUnloadCalls, 1);
 			await waitFor(
 				() => getIframe(surface, instanceId) !== firstReplacement,
 				'expected repeated reload to replace the pending iframe'
@@ -4921,15 +4904,16 @@ suite('WebHucodeShellService', () => {
 			assert.ok(instanceId);
 			const originalIframe = getIframe(surface, instanceId);
 			const oldChild = connectCurrentChild(browser, surface, instanceId);
-			oldChild.workbench.runCommandResult = true;
+			const commitResult = new DeferredPromise<boolean>();
+			oldChild.workbench.commitUnloadResult = commitResult.p;
 
 			assert.strictEqual(
 				await oldChild.shell.reloadSelf(),
 				HucodeHostedShellOperationOutcome.Accepted
 			);
 			await waitFor(
-				() => oldChild.workbench.commands.length === 1,
-				'expected reload command delivery'
+				() => oldChild.workbench.commitUnloadCalls === 1,
+				'expected a pending reload commit'
 			);
 			const loadingState = await service.getWindowState(browser.windowId);
 			browser.iframeFocusCalls.length = 0;
@@ -4969,6 +4953,7 @@ suite('WebHucodeShellService', () => {
 			assert.deepStrictEqual(browser.iframeFocusCalls, []);
 			assert.strictEqual(browser.openedUrls.length, openedUrlCount);
 
+			await commitResult.complete(true);
 			await waitFor(
 				() => getIframe(surface, instanceId) !== originalIframe,
 				'expected reload iframe replacement'
@@ -5011,13 +4996,14 @@ suite('WebHucodeShellService', () => {
 		assert.ok(instanceId);
 		const originalIframe = getIframe(surface, instanceId);
 		const oldChild = connectChild(browser, surface, instanceId);
-		oldChild.workbench.runCommandResult = true;
+		const commitResult = new DeferredPromise<boolean>();
+		oldChild.workbench.commitUnloadResult = commitResult.p;
 
 		assert.strictEqual(await oldChild.shell.reloadSelf(),
 			HucodeHostedShellOperationOutcome.Accepted);
 		await waitFor(
-			() => oldChild.workbench.commands.length === 1,
-			'expected reload command delivery'
+			() => oldChild.workbench.commitUnloadCalls === 1,
+			'expected a pending reload commit'
 		);
 		assert.strictEqual((await oldChild.shell.getState()).available, false);
 		assert.strictEqual(await oldChild.shell.requestShellAction(
@@ -5035,6 +5021,7 @@ suite('WebHucodeShellService', () => {
 			false
 		);
 
+		await commitResult.complete(true);
 		await waitFor(
 			() => getIframe(surface, instanceId) !== originalIframe,
 			'expected reload iframe replacement'
@@ -5048,79 +5035,774 @@ suite('WebHucodeShellService', () => {
 		]);
 	});
 
-	test('falls back to iframe reload when the reload command is declined',
-		async () => {
+	suite('hosted reload handshake', () => {
+		const worktreePath = '/tmp/reload-handshake';
+
+		/** Records the questions the shell asks and lets a test answer them. */
+		class ReloadQuestions {
+			readonly asked: {
+				readonly objection: HostedReloadObjection;
+				readonly token: CancellationToken;
+				readonly answer: DeferredPromise<boolean>;
+			}[] = [];
+
+			readonly confirm: ConfirmHostedReload = (path, objection, token) => {
+				assert.strictEqual(path, worktreePath);
+				const answer = new DeferredPromise<boolean>();
+				this.asked.push({ objection, token, answer });
+				return answer.p;
+			};
+
+			get objections(): readonly HostedReloadObjection[] {
+				return this.asked.map(question => question.objection);
+			}
+		}
+
+		async function openHarness() {
 			const browser = new ManualTimeoutBrowserAdapter();
-			const { service, surface } = createService(browser);
-			const state = await service.openWorkspace(
+			const questions = new ReloadQuestions();
+			const { service, surface } = createService(
+				browser,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				questions.confirm
+			);
+			const opened = await service.openWorkspace(
 				browser.windowId,
-				'/tmp/hucode-worktree',
+				worktreePath,
 				'project'
 			);
-			const instanceId = state.instances[0].instanceId;
-			const originalIframe = getIframe(surface, instanceId);
-			const child = connectChild(browser, surface, instanceId);
-			child.workbench.runCommandResult = false;
-
-			await service.reloadWorkspace(browser.windowId);
-			await waitFor(
-				() => child.workbench.commands.length === 1,
-				'expected declined reload command delivery'
-			);
-			await waitFor(
-				() => browser.timeoutCount(5000) === 0,
-				'expected declined reload response'
-			);
-			browser.expireTimeouts(500);
-
-			assert.notStrictEqual(
-				getIframe(surface, instanceId),
-				originalIframe
-			);
-			const loading = await service.getWindowState(browser.windowId);
-			assert.strictEqual(loading.instances[0].state, 'loading');
-			markReady(browser, surface, instanceId);
-			await waitForInstanceState(
+			const instanceId = opened.activeInstanceId;
+			assert.ok(instanceId);
+			const original = getIframe(surface, instanceId);
+			return {
+				browser,
+				questions,
 				service,
-				browser.windowId,
+				surface,
 				instanceId,
+				original,
+				reload: () => service.reloadWorkspace(browser.windowId),
+				close: () => service.closeWorkspace(
+					browser.windowId,
+					instanceId
+				),
+				getStates: async () =>
+					(await service.getWindowState(browser.windowId))
+						.instances.map(instance => instance.state),
+				isKept: () => findIframe(surface, instanceId) === original,
+			};
+		}
+
+		async function openConnected() {
+			const harness = await openHarness();
+			const child = connectChild(
+				harness.browser,
+				harness.surface,
+				harness.instanceId
+			);
+			await waitForInstanceState(
+				harness.service,
+				harness.browser.windowId,
+				harness.instanceId,
 				'active'
 			);
-		});
+			return { ...harness, ...child };
+		}
 
-	test('falls back to iframe reload while command delivery is unconfirmed',
-		async () => {
-			const browser = new ManualTimeoutBrowserAdapter();
-			const { service, surface } = createService(browser);
-			const state = await service.openWorkspace(
-				browser.windowId,
-				'/tmp/hucode-worktree',
-				'project'
-			);
-			const instanceId = state.instances[0].instanceId;
-			const originalIframe = getIframe(surface, instanceId);
-			const child = connectChild(browser, surface, instanceId);
-			const commandResult = new DeferredPromise<boolean>();
-			child.workbench.runCommandResult = commandResult.p;
+		type Harness = Awaited<ReturnType<typeof openHarness>>;
 
-			await service.reloadWorkspace(browser.windowId);
+		async function waitForQuestion(
+			{ questions }: Harness,
+			count = 1
+		): Promise<ReloadQuestions['asked'][number]> {
 			await waitFor(
-				() => child.workbench.commands.length === 1,
-				'expected pending reload command delivery'
+				() => questions.asked.length === count,
+				'expected the shell to ask about the reload'
 			);
-			browser.expireTimeouts(500);
+			return questions.asked[count - 1];
+		}
 
-			assert.notStrictEqual(
-				getIframe(surface, instanceId),
-				originalIframe
+		async function waitForSwap(harness: Harness): Promise<void> {
+			await waitFor(
+				() => !harness.isKept(),
+				'expected the reload to replace the iframe'
 			);
-			const replacementIframe = getIframe(surface, instanceId);
-			await commandResult.complete(true);
-			assert.strictEqual(
-				getIframe(surface, instanceId),
-				replacementIframe
+		}
+
+		test('keeps the workbench usable until it agreed to the reload',
+			async () => {
+				const harness = await openConnected();
+				const { workbench, shell, service, browser } = harness;
+				const preparation = new DeferredPromise<boolean>();
+				workbench.prepareUnloadResult = preparation.p;
+
+				assert.strictEqual(
+					await shell.reloadSelf(),
+					HucodeHostedShellOperationOutcome.Accepted
+				);
+				await waitFor(
+					() => workbench.prepareUnloadCalls === 1,
+					'expected the reload preparation'
+				);
+				const whilePreparing = {
+					kept: harness.isKept(),
+					states: await harness.getStates(),
+					shellAvailable: (await shell.getState()).available,
+					commandRan: await service.runActionInWorkspace(
+						browser.windowId,
+						{ id: 'test.command.whilePreparing', from: 'menu' }
+					),
+				};
+				await preparation.complete(true);
+				await waitForSwap(harness);
+
+				assert.deepStrictEqual({
+					whilePreparing,
+					states: await harness.getStates(),
+					phases: workbench.unloadPhases,
+					reasons: workbench.prepareUnloadReasons,
+					questions: harness.questions.objections,
+				}, {
+					whilePreparing: {
+						kept: true,
+						states: ['active'],
+						shellAvailable: true,
+						commandRan: true,
+					},
+					states: ['loading'],
+					phases: ['prepare', 'commit'],
+					reasons: ['reload'],
+					questions: [],
+				});
+			});
+
+		test('sends each phase a deadline before its own timeout', async () => {
+			const harness = await openConnected();
+			const sentAfter = Date.now();
+
+			await harness.reload();
+			await waitForSwap(harness);
+
+			// Both phases time out after five seconds.
+			const sentBefore = Date.now();
+			assert.deepStrictEqual(
+				harness.workbench.unloadDeadlines.map(deadline =>
+					deadline !== undefined &&
+					deadline >= sentAfter + 4000 &&
+					deadline <= sentBefore + 4000
+				),
+				[true, true]
 			);
 		});
+
+		test('replaces the iframe without a question once the commit was sent',
+			async () => {
+				const results = [];
+				for (const outcome of ['timeout', 'lost answer']) {
+					const harness = await openConnected();
+					const { workbench, browser } = harness;
+					if (outcome === 'timeout') {
+						workbench.commitUnloadResult = new Promise(() => { });
+					} else {
+						workbench.commitUnloadRejects = true;
+					}
+					await harness.reload();
+					await waitFor(
+						() => workbench.commitUnloadCalls === 1,
+						'expected the reload commit'
+					);
+					browser.expireTimeouts(5000);
+					await waitForSwap(harness);
+					results.push({
+						outcome,
+						states: await harness.getStates(),
+						questions: harness.questions.objections,
+					});
+				}
+
+				assert.deepStrictEqual(results, [
+					{ outcome: 'timeout', states: ['loading'], questions: [] },
+					{ outcome: 'lost answer', states: ['loading'], questions: [] },
+				]);
+			});
+
+		const refusals: readonly {
+			readonly name: string;
+			readonly objection: HostedReloadObjection;
+			refuse(
+				browser: ManualTimeoutBrowserAdapter,
+				workbench: FakeHostedWorkbench
+			): void;
+			settle?(browser: ManualTimeoutBrowserAdapter): void;
+		}[] = [{
+			name: 'a veto',
+			objection: 'vetoed',
+			refuse: (_browser, workbench) => {
+				workbench.prepareUnloadResult = false;
+			},
+		}, {
+			name: 'a refused commit',
+			objection: 'vetoed',
+			refuse: (_browser, workbench) => {
+				workbench.commitUnloadResult = false;
+			},
+		}, {
+			name: 'a silent workbench',
+			objection: 'unresponsive',
+			refuse: (_browser, workbench) => {
+				workbench.prepareUnloadResult = new Promise(() => { });
+			},
+			settle: browser => browser.expireTimeouts(5000),
+		}, {
+			name: 'a lost answer',
+			objection: 'unresponsive',
+			refuse: (_browser, workbench) => {
+				workbench.prepareUnloadRejects = true;
+			},
+		}];
+
+		for (const refusal of refusals) {
+			test(`asks before it replaces the iframe after ${refusal.name}`,
+				async () => {
+					const harness = await openConnected();
+					const { browser, workbench, service, shell } = harness;
+					refusal.refuse(browser, workbench);
+
+					await harness.reload();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the reload preparation'
+					);
+					refusal.settle?.(browser);
+					const cancelled = await waitForQuestion(harness);
+					const whileAsking = {
+						objection: cancelled.objection,
+						kept: harness.isKept(),
+						states: await harness.getStates(),
+					};
+
+					await cancelled.answer.complete(false);
+					const afterCancel = {
+						kept: harness.isKept(),
+						states: await harness.getStates(),
+						shellAvailable: (await shell.getState()).available,
+						commandRan: await service.runActionInWorkspace(
+							browser.windowId,
+							{ id: 'test.command.afterCancel', from: 'menu' }
+						),
+					};
+
+					await harness.reload();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 2,
+						'expected the second reload preparation'
+					);
+					refusal.settle?.(browser);
+					const confirmed = await waitForQuestion(harness, 2);
+					await confirmed.answer.complete(true);
+					await waitForSwap(harness);
+
+					assert.deepStrictEqual({
+						whileAsking,
+						afterCancel,
+						statesAfterConfirm: await harness.getStates(),
+					}, {
+						whileAsking: {
+							objection: refusal.objection,
+							kept: true,
+							states: ['active'],
+						},
+						afterCancel: {
+							kept: true,
+							states: ['active'],
+							shellAvailable: true,
+							commandRan: true,
+						},
+						statesAfterConfirm: ['loading'],
+					});
+				});
+		}
+
+		test('treats a failed question as Cancel and asks again next time',
+			async () => {
+				const harness = await openConnected();
+				harness.workbench.prepareUnloadResult = false;
+
+				await harness.reload();
+				const failed = await waitForQuestion(harness);
+				await failed.answer.error(new Error('no dialog'));
+				const kept = harness.isKept();
+				await harness.reload();
+				await waitForQuestion(harness, 2);
+
+				assert.deepStrictEqual({ kept, states: await harness.getStates() }, {
+					kept: true,
+					states: ['active'],
+				});
+			});
+
+		test('returns focus to the workbench that had it after Cancel',
+			async () => {
+				const results = [];
+				for (const focusOn of [
+					'reloaded',
+					'other',
+					'other, then next dialog',
+					'none',
+				] as const) {
+					const harness = await openConnected();
+					const { browser, service, surface, workbench } = harness;
+					const preparation = new DeferredPromise<boolean>();
+					workbench.prepareUnloadResult = preparation.p;
+					await harness.reload();
+
+					let focused: HTMLIFrameElement | undefined;
+					if (focusOn === 'reloaded') {
+						focused = harness.original;
+					} else if (focusOn !== 'none') {
+						const { activeInstanceId } = await service.openWorkspace(
+							browser.windowId,
+							`${worktreePath}-other`,
+							'project'
+						);
+						assert.ok(activeInstanceId);
+						focused = getIframe(surface, activeInstanceId);
+					}
+					browser.activeIframe = focused;
+					await preparation.complete(false);
+					const question = await waitForQuestion(harness);
+					browser.activeIframe = undefined; // the dialog takes focus
+					browser.focusedIframes.length = 0;
+					browser.restoredIframeFocus.length = 0;
+					if (focusOn !== 'other, then next dialog') {
+						browser.activeIframe = focused; // the dialog returns it
+					}
+					await question.answer.complete(false);
+					await harness.getStates();
+
+					results.push({
+						focusOn,
+						focused: browser.focusedIframes.map(
+							iframe => iframe === focused
+						),
+						restored: browser.restoredIframeFocus.map(
+							iframe => iframe === focused
+						),
+					});
+				}
+
+				assert.deepStrictEqual(results, [
+					{ focusOn: 'reloaded', focused: [true], restored: [true] },
+					{ focusOn: 'other', focused: [true], restored: [true] },
+					{
+						focusOn: 'other, then next dialog',
+						focused: [],
+						restored: [],
+					},
+					{ focusOn: 'none', focused: [], restored: [] },
+				]);
+			});
+
+		test('joins repeated requests until the iframe is replaced', async () => {
+			const harness = await openConnected();
+			const { workbench, surface, instanceId } = harness;
+			const preparation = new DeferredPromise<boolean>();
+			workbench.prepareUnloadResult = preparation.p;
+
+			await harness.reload();
+			await harness.reload();
+			await waitFor(
+				() => workbench.prepareUnloadCalls === 1,
+				'expected the reload preparation'
+			);
+			await preparation.complete(false);
+			const question = await waitForQuestion(harness);
+			await harness.reload();
+			await question.answer.complete(true);
+			await waitForSwap(harness);
+			const firstReplacement = getIframe(surface, instanceId);
+			await harness.reload();
+
+			assert.deepStrictEqual({
+				prepareCalls: workbench.prepareUnloadCalls,
+				questions: harness.questions.objections,
+				replacedAgain:
+					getIframe(surface, instanceId) !== firstReplacement,
+			}, {
+				prepareCalls: 1,
+				questions: ['vetoed'],
+				replacedAgain: true,
+			});
+		});
+
+		test('waits for a running unload before it asks the workbench',
+			async () => {
+				const results = [];
+				for (const unloadAgrees of [true, false]) {
+					const harness = await openConnected();
+					const { workbench } = harness;
+					const unloadPreparation = new DeferredPromise<boolean>();
+					workbench.prepareUnloadResult = unloadPreparation.p;
+
+					const closing = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the unload preparation'
+					);
+					await harness.reload();
+					const keptWhileUnloading = harness.isKept();
+					workbench.onPrepareUnload = () => {
+						workbench.prepareUnloadResult = true;
+					};
+					await unloadPreparation.complete(unloadAgrees);
+					await closing;
+					await waitForSwap(harness);
+
+					results.push({
+						unloadAgrees,
+						keptWhileUnloading,
+						states: await harness.getStates(),
+						reasons: workbench.prepareUnloadReasons,
+					});
+				}
+
+				assert.deepStrictEqual(results, [{
+					unloadAgrees: true,
+					keptWhileUnloading: true,
+					states: [],
+					reasons: [undefined],
+				}, {
+					unloadAgrees: false,
+					keptWhileUnloading: true,
+					states: ['loading'],
+					reasons: [undefined, 'reload'],
+				}]);
+			});
+
+		test('makes an unload wait for the decision about a reload', async () => {
+			const results = [];
+			for (const reloadAgrees of [true, false]) {
+				const harness = await openConnected();
+				const { workbench, shell } = harness;
+				const reloadPreparation = new DeferredPromise<boolean>();
+				workbench.prepareUnloadResult = reloadPreparation.p;
+
+				await harness.reload();
+				await waitFor(
+					() => workbench.prepareUnloadCalls === 1,
+					'expected the reload preparation'
+				);
+				const closing = shell.closeSelf();
+				await observeWithinTurns(() => workbench.prepareUnloadCalls > 1);
+				const callsWhileReloading = workbench.prepareUnloadCalls;
+				await reloadPreparation.complete(reloadAgrees);
+				await waitFor(
+					async () => reloadAgrees
+						? (await harness.getStates()).length === 0
+						: workbench.prepareUnloadCalls === 2,
+					'expected the unload to continue'
+				);
+				if (!reloadAgrees) {
+					await closing;
+				}
+
+				results.push({
+					reloadAgrees,
+					callsWhileReloading,
+					reasons: workbench.prepareUnloadReasons,
+					states: await harness.getStates(),
+					kept: harness.isKept(),
+				});
+			}
+
+			assert.deepStrictEqual(results, [{
+				reloadAgrees: true,
+				callsWhileReloading: 1,
+				reasons: ['reload'],
+				states: [],
+				kept: false,
+			}, {
+				// The unload asks for itself, and the workbench refuses again.
+				reloadAgrees: false,
+				callsWhileReloading: 1,
+				reasons: ['reload', undefined],
+				states: ['active'],
+				kept: true,
+			}]);
+		});
+
+		test('never removes a workbench that refuses to commit its reload',
+			async () => {
+				const harness = await openConnected();
+				const { workbench } = harness;
+				const commit = new DeferredPromise<boolean>();
+				workbench.commitUnloadResult = commit.p;
+
+				await harness.reload();
+				await waitFor(
+					() => workbench.commitUnloadCalls === 1,
+					'expected the reload commit'
+				);
+				// The instance is `loading` now, which on its own would let the
+				// unload remove it without asking.
+				const closing = harness.close();
+				workbench.prepareUnloadResult = false;
+				await commit.complete(false);
+				await closing;
+
+				assert.deepStrictEqual({
+					kept: harness.isKept(),
+					states: await harness.getStates(),
+					reasons: workbench.prepareUnloadReasons,
+				}, {
+					kept: true,
+					states: ['active'],
+					reasons: ['reload', undefined],
+				});
+			});
+
+		test('does not deadlock when an unload, a reload, and an unload overlap',
+			async () => {
+				const harness = await openConnected();
+				const { workbench } = harness;
+				const answers = [false, false, true];
+				const firstAnswer = new DeferredPromise<boolean>();
+				workbench.onPrepareUnload = () => {
+					const call = workbench.prepareUnloadCalls;
+					workbench.prepareUnloadResult = call === 1
+						? firstAnswer.p
+						: answers[call - 1];
+				};
+
+				const firstClose = harness.close();
+				await waitFor(
+					() => workbench.prepareUnloadCalls === 1,
+					'expected the first unload preparation'
+				);
+				await harness.reload();
+				const secondClose = firstClose.then(() => harness.close());
+				await firstAnswer.complete(answers[0]);
+				await secondClose;
+
+				assert.deepStrictEqual({
+					states: await harness.getStates(),
+					reasons: workbench.prepareUnloadReasons,
+				}, {
+					states: [],
+					reasons: [undefined, 'reload', undefined],
+				});
+			});
+
+		test('stops when the page reloaded itself during the preparation',
+			async () => {
+				const harness = await openConnected();
+				const { workbench, browser, surface, instanceId } = harness;
+				workbench.prepareUnloadResult = new Promise(() => { });
+
+				await harness.reload();
+				await waitFor(
+					() => workbench.prepareUnloadCalls === 1,
+					'expected the reload preparation'
+				);
+				const reloaded = connectChild(browser, surface, instanceId);
+				browser.expireTimeouts(5000);
+				await harness.getStates();
+				await observeWithinTurns(
+					() => harness.questions.asked.length > 0
+				);
+				const afterStop = {
+					kept: harness.isKept(),
+					states: await harness.getStates(),
+					questions: harness.questions.objections,
+				};
+				// The stopped reload no longer holds back the next one.
+				await harness.reload();
+				await waitForSwap(harness);
+
+				assert.deepStrictEqual({
+					afterStop,
+					phases: reloaded.workbench.unloadPhases,
+				}, {
+					afterStop: { kept: true, states: ['active'], questions: [] },
+					phases: ['prepare', 'commit'],
+				});
+			});
+
+		test('stops when the instance was replaced during the preparation',
+			async () => {
+				const harness = await openConnected();
+				const { workbench, browser, service, instanceId } = harness;
+				const preparation = new DeferredPromise<boolean>();
+				workbench.prepareUnloadResult = preparation.p;
+
+				await harness.reload();
+				await waitFor(
+					() => workbench.prepareUnloadCalls === 1,
+					'expected the reload preparation'
+				);
+				await crashConnectedInstance(
+					service,
+					workbench,
+					browser.windowId,
+					instanceId
+				);
+				const reopened = await service.openWorkspace(
+					browser.windowId,
+					worktreePath,
+					'project'
+				);
+				await preparation.complete(true);
+				await observeWithinTurns(() => workbench.commitUnloadCalls > 0);
+
+				assert.deepStrictEqual({
+					replaced: reopened.activeInstanceId !== instanceId,
+					commitCalls: workbench.commitUnloadCalls,
+					questions: harness.questions.objections,
+					states: await harness.getStates(),
+				}, {
+					replaced: true,
+					commitCalls: 0,
+					questions: [],
+					states: ['loading'],
+				});
+			});
+
+		test('applies a confirmed reload only after a running unload settled',
+			async () => {
+				const results = [];
+				for (const unloadAgrees of [true, false]) {
+					const harness = await openConnected();
+					const { workbench, surface, instanceId } = harness;
+					workbench.prepareUnloadResult = false;
+					await harness.reload();
+					const question = await waitForQuestion(harness);
+
+					const unloadPreparation = new DeferredPromise<boolean>();
+					workbench.prepareUnloadResult = unloadPreparation.p;
+					const closing = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 2,
+						'expected the unload preparation'
+					);
+					await question.answer.complete(true);
+					await harness.getStates();
+					const keptWhileUnloading = harness.isKept();
+					await unloadPreparation.complete(unloadAgrees);
+					await closing;
+					await waitForSwap(harness);
+
+					results.push({
+						unloadAgrees,
+						keptWhileUnloading,
+						states: await harness.getStates(),
+						iframeConnected: isIframeConnected(surface, instanceId),
+					});
+				}
+
+				assert.deepStrictEqual(results, [{
+					unloadAgrees: true,
+					keptWhileUnloading: true,
+					states: [],
+					iframeConnected: false,
+				}, {
+					unloadAgrees: false,
+					keptWhileUnloading: true,
+					states: ['loading'],
+					iframeConnected: true,
+				}]);
+			});
+
+		test('withdraws the question when the workbench is removed', async () => {
+			const harness = await openConnected();
+			const { workbench } = harness;
+			workbench.prepareUnloadResult = false;
+			await harness.reload();
+			const question = await waitForQuestion(harness);
+
+			workbench.prepareUnloadResult = true;
+			await harness.close();
+			const withdrawn = question.token.isCancellationRequested;
+			await question.answer.complete(true);
+
+			assert.deepStrictEqual({
+				withdrawn,
+				states: await harness.getStates(),
+				iframeConnected: isIframeConnected(
+					harness.surface,
+					harness.instanceId
+				),
+			}, {
+				withdrawn: true,
+				states: [],
+				iframeConnected: false,
+			});
+		});
+
+		test('asks a single-phase workbench only when it answered with a veto',
+			async () => {
+				const results = [];
+				for (const answer of ['ready', 'timeout', 'veto'] as const) {
+					const harness = await openHarness();
+					const { browser, surface, instanceId } = harness;
+					const { workbench } = connectLegacyChild(
+						browser,
+						surface,
+						instanceId
+					);
+					const gate = new DeferredPromise<void>();
+					workbench.prepareUnloadGate = gate.p;
+					workbench.vetoesUnload = answer === 'veto';
+
+					await harness.reload();
+					await workbench.prepareUnloadStarted.p;
+					if (answer === 'timeout') {
+						browser.expireTimeouts(5000);
+					} else {
+						await gate.complete();
+					}
+					if (answer === 'veto') {
+						await waitForQuestion(harness);
+					} else {
+						await waitForSwap(harness);
+					}
+					// A late answer must not remove the replacement.
+					await gate.complete();
+					await observeWithinTurns(
+						() => !isIframeConnected(surface, instanceId)
+					);
+
+					results.push({
+						answer,
+						kept: harness.isKept(),
+						iframeConnected: isIframeConnected(surface, instanceId),
+						questions: harness.questions.objections,
+					});
+				}
+
+				assert.deepStrictEqual(results, [{
+					answer: 'ready',
+					kept: false,
+					iframeConnected: true,
+					questions: [],
+				}, {
+					answer: 'timeout',
+					kept: false,
+					iframeConnected: true,
+					questions: [],
+				}, {
+					answer: 'veto',
+					kept: true,
+					iframeConnected: true,
+					questions: ['vetoed'],
+				}]);
+			});
+	});
 
 	test('does not surface or revive crashed iframe instances', async () => {
 		const { service, surface, browser } = createService();
@@ -7367,6 +8049,21 @@ suite('WebHucodeShellService', () => {
 			return { ...harness, instanceId };
 		}
 
+		/** Reloads a workbench that agrees, up to its unconnected replacement. */
+		async function reloadConnected(
+			browser: FakeBrowserAdapter,
+			service: WebHucodeShellController,
+			surface: HTMLElement,
+			instanceId: string
+		): Promise<void> {
+			const original = getIframe(surface, instanceId);
+			await service.reloadWorkspace(browser.windowId);
+			await waitFor(
+				() => getIframe(surface, instanceId) !== original,
+				'expected the reload to replace the iframe'
+			);
+		}
+
 		test('replaces a stalled iframe with the same instance and document',
 			async () => {
 				const browser = new ManualTimeoutBrowserAdapter();
@@ -7557,11 +8254,12 @@ suite('WebHucodeShellService', () => {
 			});
 		});
 
-		test('does not replace a reloading workbench with a pending unload',
+		test('does not replace a workbench while its unload is pending',
 			async () => {
 				const browser = new ManualTimeoutBrowserAdapter();
 				const { service, surface, instanceId } =
 					await openStalledWorkspace(browser);
+				const original = getIframe(surface, instanceId);
 				const child = connectChild(browser, surface, instanceId);
 				await waitForInstanceState(
 					service,
@@ -7576,9 +8274,6 @@ suite('WebHucodeShellService', () => {
 				child.workbench.prepareUnloadResult = new Promise<boolean>(
 					() => { }
 				);
-				child.workbench.runCommandResult = new Promise<boolean>(
-					() => { }
-				);
 				const closing = service.closeWorkspace(
 					browser.windowId,
 					instanceId
@@ -7586,21 +8281,31 @@ suite('WebHucodeShellService', () => {
 				await prepareStarted.p;
 
 				await service.reloadWorkspace(browser.windowId);
-				browser.expireTimeouts(500);
-				const reloadReplacement = getIframe(surface, instanceId);
 				const armedAfterReload = browser.timeoutCount(loadDeadlineMs);
 				browser.expireTimeouts(loadDeadlineMs);
-				const iframeAfterExpiry = getIframe(surface, instanceId);
+				const keptWhilePending =
+					getIframe(surface, instanceId) === original;
 
-				// Preparation fails closed on timeout and keeps the workbench.
+				// Preparation fails closed on timeout and keeps the workbench,
+				// so the reload that waited for it asks for itself.
+				child.workbench.onPrepareUnload = undefined;
+				child.workbench.prepareUnloadResult = true;
 				browser.expireTimeouts(5000);
 				await closing;
+				await waitFor(
+					() => getIframe(surface, instanceId) !== original,
+					'expected the waiting reload to replace the iframe'
+				);
 				assert.deepStrictEqual({
 					armedAfterReload,
-					replacedByWatchdog: iframeAfterExpiry !== reloadReplacement,
+					keptWhilePending,
+					armedAfterSwap: browser.timeoutCount(loadDeadlineMs),
+					phases: child.workbench.unloadPhases,
 				}, {
-					armedAfterReload: 1,
-					replacedByWatchdog: false,
+					armedAfterReload: 0,
+					keptWhilePending: true,
+					armedAfterSwap: 1,
+					phases: ['prepare', 'prepare', 'commit'],
 				});
 			});
 
@@ -7638,7 +8343,7 @@ suite('WebHucodeShellService', () => {
 						);
 						const instanceId = opened.activeInstanceId;
 						assert.ok(instanceId);
-						const child = connectChild(browser, surface, instanceId);
+						connectChild(browser, surface, instanceId);
 						await waitForInstanceState(
 							service,
 							browser.windowId,
@@ -7646,11 +8351,7 @@ suite('WebHucodeShellService', () => {
 							'active'
 						);
 						markFocused(browser, surface, instanceId);
-						child.workbench.runCommandResult = new Promise<boolean>(
-							() => { }
-						);
-						await service.reloadWorkspace(browser.windowId);
-						browser.expireTimeouts(500);
+						await reloadConnected(browser, service, surface, instanceId);
 						// The user moves to Projects; the reload replacement
 						// never booted, so no Focus message clears the flag.
 						browser.activeIframe = undefined;
@@ -7717,91 +8418,56 @@ suite('WebHucodeShellService', () => {
 				}]);
 			});
 
-		test('resumes supervision when a pending unload keeps a loading workbench',
+		test('supervises a reload whose waiting unload is abandoned',
 			async () => {
-				const cases: readonly {
-					readonly name: string;
-					readonly settle: (
-						browser: ManualTimeoutBrowserAdapter,
-						preparation: DeferredPromise<boolean>,
-						workbench: FakeHostedWorkbench
-					) => Promise<void>;
-				}[] = [{
-					name: 'prepare veto',
-					settle: (_browser, preparation) =>
-						preparation.complete(false),
+				const browser = new ManualTimeoutBrowserAdapter();
+				const { service, surface, instanceId } =
+					await openStalledWorkspace(browser);
+				const original = getIframe(surface, instanceId);
+				const child = connectChild(browser, surface, instanceId);
+				await waitForInstanceState(
+					service,
+					browser.windowId,
+					instanceId,
+					'active'
+				);
+				const commit = new DeferredPromise<boolean>();
+				child.workbench.commitUnloadResult = commit.p;
+				await service.reloadWorkspace(browser.windowId);
+				await waitFor(
+					() => child.workbench.commitUnloadCalls === 1,
+					'expected a pending reload commit'
+				);
+				const closing = service.closeWorkspace(
+					browser.windowId,
+					instanceId
+				);
+				// Opening the folder again supersedes the close, which leaves
+				// the replacement of the reload loading.
+				await service.openWorkspace(
+					browser.windowId,
+					'/tmp/stalled-load',
+					'project'
+				);
+
+				await commit.complete(true);
+				const closed = await closing;
+				const replacement = getIframe(surface, instanceId);
+				const armedAfterClose = browser.timeoutCount(loadDeadlineMs);
+				browser.expireTimeouts(loadDeadlineMs);
+
+				assert.deepStrictEqual({
+					states: closed.instances.map(instance => instance.state),
+					reloaded: replacement !== original,
+					armedAfterClose,
+					replacedAfterExpiry:
+						getIframe(surface, instanceId) !== replacement,
 				}, {
-					name: 'prepare timeout',
-					settle: async browser => browser.expireTimeouts(5000),
-				}, {
-					name: 'prepare failure',
-					settle: (_browser, preparation) =>
-						preparation.error(new Error('connection lost')),
-				}, {
-					name: 'commit refusal',
-					settle: (_browser, preparation, workbench) => {
-						workbench.commitUnloadResult = false;
-						return preparation.complete(true);
-					},
-				}];
-
-				const results = [];
-				for (const testCase of cases) {
-					const browser = new ManualTimeoutBrowserAdapter();
-					const { service, surface, instanceId } =
-						await openStalledWorkspace(browser);
-					const child = connectChild(browser, surface, instanceId);
-					await waitForInstanceState(
-						service,
-						browser.windowId,
-						instanceId,
-						'active'
-					);
-					const prepareStarted = new DeferredPromise<void>();
-					const preparation = new DeferredPromise<boolean>();
-					child.workbench.onPrepareUnload = () => {
-						void prepareStarted.complete();
-					};
-					child.workbench.prepareUnloadResult = preparation.p;
-					child.workbench.runCommandResult = new Promise<boolean>(
-						() => { }
-					);
-					const closing = service.closeWorkspace(
-						browser.windowId,
-						instanceId
-					);
-					await prepareStarted.p;
-					await service.reloadWorkspace(browser.windowId);
-					browser.expireTimeouts(500);
-					// The deadline lapses while the claim holds the load.
-					browser.expireTimeouts(loadDeadlineMs);
-					const armedWhileClaimed = browser.timeoutCount(loadDeadlineMs);
-					const claimed = getIframe(surface, instanceId);
-
-					await testCase.settle(browser, preparation, child.workbench);
-					const closed = await closing;
-					const armedAfterSettle = browser.timeoutCount(loadDeadlineMs);
-					browser.expireTimeouts(loadDeadlineMs);
-
-					results.push({
-						name: testCase.name,
-						kept: closed.instances.some(
-							instance => instance.instanceId === instanceId
-						),
-						armedWhileClaimed,
-						armedAfterSettle,
-						replacedAfterSettle:
-							getIframe(surface, instanceId) !== claimed,
-					});
-				}
-
-				assert.deepStrictEqual(results, cases.map(testCase => ({
-					name: testCase.name,
-					kept: true,
-					armedWhileClaimed: 0,
-					armedAfterSettle: 1,
-					replacedAfterSettle: true,
-				})));
+					states: ['loading'],
+					reloaded: true,
+					armedAfterClose: 1,
+					replacedAfterExpiry: true,
+				});
 			});
 
 		test('resumes supervision of loads held by a recovered page shutdown',
@@ -7816,25 +8482,26 @@ suite('WebHucodeShellService', () => {
 					reloadedId,
 					'active'
 				);
-				const prepareStarted = new DeferredPromise<void>();
-				const preparation = new DeferredPromise<boolean>();
-				child.workbench.onPrepareUnload = () => {
-					void prepareStarted.complete();
-				};
-				child.workbench.prepareUnloadResult = preparation.p;
-				child.workbench.runCommandResult = new Promise<boolean>(
-					() => { }
+				const commit = new DeferredPromise<boolean>();
+				child.workbench.commitUnloadResult = commit.p;
+				await service.reloadWorkspace(browser.windowId);
+				await waitFor(
+					() => child.workbench.commitUnloadCalls === 1,
+					'expected a pending reload commit'
 				);
 				const shutdown = service.shutdownWindowWorkspaces(
 					browser.windowId,
 					1
 				);
-				await prepareStarted.p;
 
 				// A reload swap and a new attachment, both refused an arming
-				// while the shutdown holds the page.
-				await service.reloadWorkspace(browser.windowId);
-				browser.expireTimeouts(500);
+				// while the shutdown holds the page. Opening the reloading
+				// folder again keeps it, so that the shutdown is not complete.
+				await service.openWorkspace(
+					browser.windowId,
+					'/tmp/stalled-load',
+					'project'
+				);
 				const opened = await service.openWorkspace(
 					browser.windowId,
 					'/tmp/opened-during-shutdown',
@@ -7854,11 +8521,11 @@ suite('WebHucodeShellService', () => {
 						{ loadWatchdogReplacements: number }
 					>;
 				};
-				const reloaded = internals.instancesById.get(reloadedId);
-				assert.ok(reloaded);
-				reloaded.loadWatchdogReplacements = 1;
+				const openedInstance = internals.instancesById.get(openedId);
+				assert.ok(openedInstance);
+				openedInstance.loadWatchdogReplacements = 1;
 
-				await preparation.complete(false);
+				await commit.complete(true);
 				await shutdown;
 				const armedAfterRecovery = browser.timeoutCount(loadDeadlineMs);
 				const warningsBefore = logService.warnings.length;
@@ -7882,12 +8549,12 @@ suite('WebHucodeShellService', () => {
 					firstExpiryWarnings: [
 						'[hucode] Hosted workbench for /tmp/stalled-load did not ' +
 						'connect within 30000 ms; replacing its iframe ' +
-						'(attempt 2 of 2).',
+						'(attempt 1 of 2).',
 						'[hucode] Hosted workbench for /tmp/opened-during-shutdown ' +
 						'did not connect within 30000 ms; replacing its iframe ' +
-						'(attempt 1 of 2).',
+						'(attempt 2 of 2).',
 					],
-					states: { reloaded: 'crashed', opened: 'loading' },
+					states: { reloaded: 'loading', opened: 'crashed' },
 				});
 			});
 
@@ -7900,10 +8567,6 @@ suite('WebHucodeShellService', () => {
 				const claimed = getIframe(surface, instanceId);
 
 				await service.reloadWorkspace(browser.windowId);
-				const armedAfterClaim = browser.timeoutCount(loadDeadlineMs);
-				browser.expireTimeouts(loadDeadlineMs);
-				const claimedKept = getIframe(surface, instanceId) === claimed;
-				browser.expireTimeouts(500);
 				const reloadReplacement = getIframe(surface, instanceId);
 				const armedAfterSwap = browser.timeoutCount(loadDeadlineMs);
 				browser.expireTimeouts(loadDeadlineMs);
@@ -7917,15 +8580,11 @@ suite('WebHucodeShellService', () => {
 				);
 
 				assert.deepStrictEqual({
-					armedAfterClaim,
-					claimedKept,
 					reloadSwapped: reloadReplacement !== claimed,
 					armedAfterSwap,
 					afterTwoReplacements: afterTwoReplacements.instances[0].state,
 					afterBudget: afterBudget.instances[0].state,
 				}, {
-					armedAfterClaim: 0,
-					claimedKept: true,
 					reloadSwapped: true,
 					armedAfterSwap: 1,
 					afterTwoReplacements: 'loading',
@@ -7938,18 +8597,14 @@ suite('WebHucodeShellService', () => {
 				const browser = new ManualTimeoutBrowserAdapter();
 				const { service, surface, instanceId } =
 					await openStalledWorkspace(browser);
-				const child = connectChild(browser, surface, instanceId);
+				connectChild(browser, surface, instanceId);
 				await waitForInstanceState(
 					service,
 					browser.windowId,
 					instanceId,
 					'active'
 				);
-				child.workbench.runCommandResult = new Promise<boolean>(
-					() => { }
-				);
-				await service.reloadWorkspace(browser.windowId);
-				browser.expireTimeouts(500);
+				await reloadConnected(browser, service, surface, instanceId);
 				const stalledReload = getIframe(surface, instanceId);
 				const stalledWindow = stalledReload.contentWindow;
 				const reloadGeneration = getReloadMarkers(service, instanceId)
@@ -8282,6 +8937,8 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 	openFilesResult = true;
 	prepareUnloadResult: boolean | Promise<boolean> = true;
 	prepareUnloadCalls = 0;
+	readonly prepareUnloadReasons: ('reload' | undefined)[] = [];
+	readonly unloadDeadlines: (number | undefined)[] = [];
 	legacyPrepareUnloadCalls = 0;
 	prepareUnloadRejects = false;
 	onPrepareUnload: (() => void) | undefined;
@@ -8318,8 +8975,13 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 		return this.prepareUnloadResult;
 	}
 
-	async prepareUnloadForCommit(): Promise<boolean> {
+	async prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline?: number
+	): Promise<boolean> {
 		this.prepareUnloadCalls++;
+		this.prepareUnloadReasons.push(reason);
+		this.unloadDeadlines.push(deadline);
 		this.unloadPhases.push('prepare');
 		this.onPrepareUnload?.();
 		if (this.prepareUnloadRejects) {
@@ -8328,9 +8990,10 @@ class FakeHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 		return this.prepareUnloadResult;
 	}
 
-	async commitUnload(): Promise<boolean> {
+	async commitUnload(deadline?: number): Promise<boolean> {
 		this.commitUnloadCalls++;
 		this.unloadPhases.push('commit');
+		this.unloadDeadlines.push(deadline);
 		if (this.commitUnloadRejects) {
 			throw new Error('hosted workbench connection lost');
 		}
@@ -8347,6 +9010,7 @@ class LegacyHostedWorkbench {
 	prepareUnloadCalls = 0;
 	shutDown = false;
 	prepareUnloadGate: Promise<unknown> | undefined;
+	vetoesUnload = false;
 	readonly prepareUnloadStarted = new DeferredPromise<void>();
 
 	async runCommand(): Promise<boolean> {
@@ -8363,6 +9027,9 @@ class LegacyHostedWorkbench {
 			await this.prepareUnloadStarted.complete();
 		}
 		await this.prepareUnloadGate;
+		if (this.vetoesUnload) {
+			return false;
+		}
 		// A workbench of this vintage shuts down inside its preparation:
 		// there is no second call and no way back from this point.
 		this.shutDown = true;
@@ -8413,7 +9080,8 @@ class LifecycleBackedHostedWorkbench implements IHucodeOmniWebWorkbenchClient {
 	) {
 		this.coordinator = new HucodeHostedOmniWebUnloadCoordinator(
 			lifecycleService,
-			new NullLogService()
+			new NullLogService(),
+			async () => true
 		);
 	}
 
@@ -8488,6 +9156,7 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 	readonly portMessages: IPostedPortMessage[] = [];
 	readonly iframeFocusCalls: string[] = [];
 	readonly focusedIframes: HTMLIFrameElement[] = [];
+	readonly restoredIframeFocus: HTMLIFrameElement[] = [];
 	readonly contentFocusedIframes: HTMLIFrameElement[] = [];
 	/**
 	 * Iframe that owns focus in the shell document. Focusing an iframe sets
@@ -8554,6 +9223,10 @@ class FakeBrowserAdapter implements IWebHucodeShellBrowserAdapter {
 
 	setPageFocusedSilently(focused: boolean): void {
 		this.pageFocused = focused;
+	}
+
+	captureIframeFocus(iframe: HTMLIFrameElement): () => void {
+		return () => this.restoredIframeFocus.push(iframe);
 	}
 
 	focusIframeContent(iframe: HTMLIFrameElement): void {

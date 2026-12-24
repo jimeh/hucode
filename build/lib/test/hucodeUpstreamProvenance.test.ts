@@ -251,6 +251,8 @@ suite('Hucode upstream provenance', () => {
 					+ 'overlayManager.test.ts',
 				'src/vs/workbench/services/extensionManagement/test/browser/'
 					+ 'extensionEnablementService.test.ts',
+				'src/vs/workbench/services/workingCopy/test/browser/'
+					+ 'workingCopyBackupTracker.test.ts',
 				'src/vs/workbench/services/workingCopy/test/electron-browser/'
 					+ 'workingCopyBackupTracker.test.ts',
 			]
@@ -269,9 +271,12 @@ suite('Hucode upstream provenance', () => {
 			'src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts',
 			'src/vs/workbench/electron-browser/desktop.main.ts',
 			'src/vs/workbench/electron-browser/window.ts',
+			'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts',
 			'src/vs/workbench/services/lifecycle/common/lifecycle.ts',
 			'src/vs/workbench/services/lifecycle/electron-browser/'
 				+ 'lifecycleService.ts',
+			'src/vs/workbench/services/workingCopy/browser/'
+				+ 'workingCopyBackupTracker.ts',
 			'src/vs/workbench/services/workingCopy/common/'
 				+ 'workingCopyBackupTracker.ts',
 			'src/vs/workbench/services/workingCopy/electron-browser/'

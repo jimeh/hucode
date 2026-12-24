@@ -502,8 +502,9 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `onBeforeShutdownError`, and leave the web preflight side-effect free.
 - A hosted web unload commit is already irreversible from the shell's
   perspective. Internal commit failures must reject so the shell takes its
-  remove-anyway path; `false` is reserved for an explicit protocol refusal
-  before the commit begins.
+  remove-anyway path; `false` is reserved for an explicit refusal while nothing
+  has shut down yet: no agreed preparation, pending edits that cannot be
+  protected, or a storage flush that exceeds the phase budget.
 - A late protocol-v1 hosted unload success means that legacy workbench already
   shut down. Remove it only when the exact instance still uses the connection
   captured by the timed-out request, so an old reply cannot remove a reloaded

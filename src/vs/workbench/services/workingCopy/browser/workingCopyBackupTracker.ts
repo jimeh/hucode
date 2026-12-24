@@ -6,6 +6,7 @@
 import { IWorkingCopyBackupService } from '../common/workingCopyBackup.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IFilesConfigurationService } from '../../filesConfiguration/common/filesConfigurationService.js';
+import { IWorkingCopy } from '../common/workingCopy.js';
 import { IWorkingCopyService } from '../common/workingCopyService.js';
 import { ILifecycleService, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -36,23 +37,68 @@ export class BrowserWorkingCopyBackupTracker extends WorkingCopyBackupTracker im
 		// copies that have not been backed up yet and then prevent the
 		// shutdown if that is the case.
 
-		const modifiedWorkingCopies = this.workingCopyService.modifiedWorkingCopies;
-		if (!modifiedWorkingCopies.length) {
-			return false; // nothing modified: no veto
+		if (!this.hasUnprotectedChanges()) {
+			return false; // nothing modified, or modified and backed up: no veto
 		}
 
-		if (!this.filesConfigurationService.isHotExitEnabled) {
-			return true; // modified without backup: veto
+		if (this.filesConfigurationService.isHotExitEnabled) {
+			this.logService.warn('Unload veto: pending backups');
 		}
 
-		for (const modifiedWorkingCopy of modifiedWorkingCopies) {
-			if (!this.workingCopyBackupService.hasBackupSync(modifiedWorkingCopy, this.getContentVersion(modifiedWorkingCopy))) {
-				this.logService.warn('Unload veto: pending backups');
+		return true; // modified without backup: veto
+	}
 
-				return true; // modified without backup: veto
-			}
+	/**
+	 * Hucode: whether a shutdown right now would lose changes. With hot exit
+	 * disabled that is any modified working copy, otherwise any without a backup
+	 * of its current content.
+	 */
+	hasUnprotectedChanges(): boolean {
+		return this.getUnprotectedWorkingCopies().length > 0;
+	}
+
+	/**
+	 * Hucode: whether a backup is still being discarded. A shutdown would cancel
+	 * that and leave the backup behind.
+	 */
+	hasPendingDiscards(): boolean {
+		return [...this.pendingBackupOperations.values()].some(operation => !!operation.discarded);
+	}
+
+	/**
+	 * Hucode: backs up unprotected changes at once instead of after the usual
+	 * delay, and waits for backups that are being discarded. Resolves to `false`
+	 * when a change cannot be protected. After `true`, check
+	 * `hasUnprotectedChanges()` and `hasPendingDiscards()` again: a working copy
+	 * can have changed meanwhile.
+	 */
+	async backUpPendingChanges(): Promise<boolean> {
+		let failed = false;
+
+		if (this.filesConfigurationService.isHotExitEnabled) {
+			await Promise.all(this.getUnprotectedWorkingCopies().map(async workingCopy => {
+				const contentVersion = this.getContentVersion(workingCopy);
+				if (await this.scheduleBackup(workingCopy, 0) && contentVersion === this.getContentVersion(workingCopy) && this.isUnprotected(workingCopy)) {
+					failed = true;
+				}
+			}));
+		} else {
+			failed = this.hasUnprotectedChanges();
 		}
 
-		return false; // modified and backed up: no veto
+		await Promise.all([...this.pendingBackupOperations.values()].map(operation => operation.discarded));
+
+		return !failed;
+	}
+
+	private getUnprotectedWorkingCopies(): IWorkingCopy[] {
+		return this.workingCopyService.modifiedWorkingCopies.filter(workingCopy => this.isUnprotected(workingCopy));
+	}
+
+	private isUnprotected(workingCopy: IWorkingCopy): boolean {
+		return workingCopy.isModified() && (
+			!this.filesConfigurationService.isHotExitEnabled ||
+			!this.workingCopyBackupService.hasBackupSync(workingCopy, this.getContentVersion(workingCopy))
+		);
 	}
 }

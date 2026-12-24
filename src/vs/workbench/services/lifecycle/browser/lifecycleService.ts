@@ -121,12 +121,25 @@ export class BrowserLifecycleService extends AbstractLifecycleService {
 	 * Hosted Omni workbenches are unloaded by a shell that only knows whether
 	 * the workbench is really going away after it has seen the veto answer, so
 	 * the two halves of {@link doShutdown} have to be callable separately.
+	 *
+	 * `settle` gets the chance to protect pending edits before the veto is
+	 * collected. It also waits for the storage flush, so that a caller with a
+	 * deadline can give up on both. If it resolves to `false`, that is a veto in
+	 * itself and `onBeforeShutdown` does not fire.
 	 */
-	async prepareShutdown(): Promise<boolean> {
+	async prepareShutdown(settle?: (flushed: Promise<void>) => Promise<boolean>): Promise<boolean> {
 		this.logService.info('[lifecycle] prepareShutdown triggered');
 
 		// Ensure UI state is persisted
-		await this.storageService.flush(WillSaveStateReason.SHUTDOWN);
+		const flushed = this.storageService.flush(WillSaveStateReason.SHUTDOWN);
+
+		if (settle) {
+			if (!await settle(flushed)) {
+				return true;
+			}
+		} else {
+			await flushed;
+		}
 
 		return this.fireBeforeShutdown(true);
 	}
@@ -135,19 +148,41 @@ export class BrowserLifecycleService extends AbstractLifecycleService {
 	 * Hucode: completes an unload that {@link prepareShutdown} reported no
 	 * veto for. This is the irreversible half: it fires `onWillShutdown` and
 	 * then `onDidShutdown` and cannot be undone.
+	 *
+	 * The workbench stays editable until then, so `settle` runs again, before
+	 * the flush and once it finished. If it resolves to `false`, nothing is shut
+	 * down and this resolves to `false`. `reason` is what the next startup sees as the reason
+	 * of this shutdown.
 	 */
-	async commitShutdown(): Promise<void> {
+	async commitShutdown(settle?: (flushed?: Promise<void>) => Promise<boolean>, reason?: ShutdownReason): Promise<boolean> {
 		this.logService.info('[lifecycle] commitShutdown triggered');
+
+		if (settle && !await settle()) {
+			return false;
+		}
+
+		const previousReason = this.shutdownReason;
+		this.shutdownReason = reason ?? previousReason;
+
+		// Ensure UI state is persisted
+		const flushed = this.storageService.flush(WillSaveStateReason.SHUTDOWN);
+
+		if (settle) {
+			if (!await settle(flushed)) {
+				this.shutdownReason = previousReason;
+				return false;
+			}
+		} else {
+			await flushed;
+		}
 
 		// A committed shutdown renders our unload
 		// event handlers disabled, so dispose them.
 		this.beforeUnloadListener?.dispose();
 		this.unloadListener?.dispose();
 
-		// Ensure UI state is persisted
-		await this.storageService.flush(WillSaveStateReason.SHUTDOWN);
-
 		this.onUnload();
+		return true;
 	}
 
 	private doShutdown(vetoShutdown?: () => void): void {

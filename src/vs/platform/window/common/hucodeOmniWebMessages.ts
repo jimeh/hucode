@@ -170,20 +170,35 @@ export interface IHucodeOmniWebWorkbenchClient {
 	 * false when preparation was vetoed or failed, telling the shell to keep
 	 * the hosted workbench alive. The workbench does not shut down either way
 	 * — that only happens once {@link commitUnload} follows — though its
-	 * shutdown listeners do run.
+	 * shutdown listeners do run. Pending edits are backed up first; an edit
+	 * that cannot be is a veto.
+	 *
+	 * `reason` tells a reload from an unload that removes the workbench, so
+	 * that the next load of the folder starts as a reloaded window. It is
+	 * additive: a version 2 workbench that does not know it ignores it, and
+	 * only that startup kind is lost.
+	 *
+	 * `deadline` is the time, as from `Date.now()`, by which the workbench has
+	 * to answer, because the shell stops waiting soon after. The shell sets it
+	 * when it sends the request, so that a slow delivery counts too. It is
+	 * additive as well.
 	 */
-	prepareUnloadForCommit(): Promise<boolean>;
+	prepareUnloadForCommit(
+		reason?: 'reload',
+		deadline?: number
+	): Promise<boolean>;
 
 	/**
 	 * Shuts the hosted workbench down after a successful
 	 * {@link prepareUnloadForCommit} and the shell's decision that the
 	 * workbench is really going away. This is the irreversible half of the
-	 * handshake. Resolves false when no prepared unload was outstanding,
-	 * leaving the workbench alive.
+	 * handshake. Resolves false when no prepared unload was outstanding, or
+	 * when an edit made since then cannot be backed up by `deadline`, leaving
+	 * the workbench alive.
 	 *
 	 * Only workbenches announcing {@link HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION}
 	 * 2 or later have this. A shell must read the version a workbench sent
 	 * with its ready message before it decides how to unload it.
 	 */
-	commitUnload(): Promise<boolean>;
+	commitUnload(deadline?: number): Promise<boolean>;
 }
