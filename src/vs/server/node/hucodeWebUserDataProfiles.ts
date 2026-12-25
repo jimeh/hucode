@@ -14,6 +14,7 @@ import { IEnvironmentService } from '../../platform/environment/common/environme
 import { IFileService } from '../../platform/files/common/files.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import {
+	AGENTS_WINDOW_PROFILE_ID,
 	DidChangeProfilesEvent,
 	IUserDataProfile,
 	StoredProfileAssociations,
@@ -21,7 +22,12 @@ import {
 	UserDataProfilesService,
 } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
+import { inspectEntry } from './hucodeWebUserDataSetupFiles.js';
 import { isSafeProfileId } from './hucodeWebUserDataStorage.js';
+
+const DEFAULT_PROFILE_ID = '__default__profile__';
+/** The folder in the profiles home that `cleanUp()` never deletes. */
+const SYSTEM_PROFILES_FOLDER = 'builtin';
 
 export interface StoredWebProfile {
 	readonly id: string;
@@ -93,7 +99,71 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	}
 
 	/**
-	 * Reloads catalog state after a staging generation has committed. The
+	 * Settles the catalog file of user data that was already on the server, so
+	 * that every folder in the profiles home belongs to a profile. The
+	 * workbench calls `cleanUp()` soon after startup, which deletes profile
+	 * folders that the catalog does not list. Callers follow up with
+	 * {@link reload}.
+	 */
+	async adoptCatalog(
+		/** Moves a path, relative to the WebUser directory, out of the way. */
+		moveToBackup: (relativePath: string) => Promise<void>,
+	): Promise<void> {
+		let stored: StoredWebProfileCatalog | undefined;
+		try {
+			stored = await this.readCatalogFile();
+		} catch (error) {
+			if (error instanceof CorruptCatalogError) {
+				this.logService.warn('The serve-web profile catalog is corrupt. Starting from an empty catalog.', error);
+				await moveToBackup('profiles.json');
+			} else if (await inspectEntry(this.catalogPath) !== 'absent') {
+				throw error;
+			}
+		}
+
+		const profiles: StoredWebProfile[] = [...stored?.profiles ?? []];
+		for (const name of await this.listProfileFolders()) {
+			// Matches folders to profiles exactly as cleanUp() does.
+			const location = this.uriIdentityService.extUri.joinPath(this.profilesHome, name);
+			if (profiles.some(profile => this.uriIdentityService.extUri.isEqual(this.uriIdentityService.extUri.joinPath(this.profilesHome, profile.id), location))) {
+				continue;
+			}
+			if (!isSafeProfileId(name) || name === DEFAULT_PROFILE_ID || name === AGENTS_WINDOW_PROFILE_ID || profiles.some(profile => profile.id.toLowerCase() === name.toLowerCase())) {
+				this.logService.warn(`The serve-web profile folder '${name}' cannot be used as a profile.`);
+				await moveToBackup(join('User', 'profiles', name));
+				continue;
+			}
+			this.logService.info(`Recovered the serve-web profile folder '${name}' that the profile catalog did not list.`);
+			profiles.push({ id: name, name: `Recovered profile (${name})` });
+		}
+
+		if (!stored || profiles.length !== stored.profiles.length) {
+			await this.writeCatalogFile({ profiles, associations: stored?.associations ?? {} });
+		}
+	}
+
+	/** Lists the folders that `cleanUp()` considers, including links to folders. */
+	private async listProfileFolders(): Promise<string[]> {
+		let children: fs.Dirent[];
+		try {
+			children = await fs.promises.readdir(this.profilesHome.fsPath, { withFileTypes: true });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				return [];
+			}
+			throw error;
+		}
+		const folders: string[] = [];
+		for (const child of children) {
+			if (child.name !== SYSTEM_PROFILES_FOLDER && (child.isDirectory() || child.isSymbolicLink() && await isLinkToDirectory(join(this.profilesHome.fsPath, child.name)))) {
+				folders.push(child.name);
+			}
+		}
+		return folders.sort();
+	}
+
+	/**
+	 * Reloads catalog state after setup has committed or adopted a generation. The
 	 * previous catalog stays visible to synchronous readers until the new one
 	 * is read and validated. A failed read clears the cache so that later
 	 * callers report the failure instead of serving the replaced catalog.
@@ -274,7 +344,7 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		try {
 			return validateWebProfileCatalog(JSON.parse(contents), 'stored');
 		} catch (error) {
-			throw new Error('Serve-web profile catalog is corrupt.', { cause: error });
+			throw new CorruptCatalogError('Serve-web profile catalog is corrupt.', { cause: error });
 		}
 	}
 
@@ -387,6 +457,21 @@ export class HucodeWebUserDataProfilesChannel<TContext = unknown> implements ISe
 	}
 }
 
+/** Reports a catalog file that was read but does not hold a valid catalog. */
+class CorruptCatalogError extends Error { }
+
+async function isLinkToDirectory(path: string): Promise<boolean> {
+	try {
+		return (await fs.promises.stat(path)).isDirectory();
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ELOOP') {
+			return false;
+		}
+		throw error;
+	}
+}
+
 /** Validates and normalizes a persisted or migrating web profile catalog. */
 export function validateWebProfileCatalog(value: unknown, source: 'stored' | 'migrated'): StoredWebProfileCatalog {
 	const invalid = (subject: string): never => {
@@ -398,7 +483,7 @@ export function validateWebProfileCatalog(value: unknown, source: 'stored' | 'mi
 	const ids = new Set<string>();
 	const caseFoldedIds = new Set<string>();
 	const profiles = value.profiles.map(profile => {
-		if (!isRecord(profile) || !isSafeProfileId(profile.id) || profile.id === '__default__profile__' || ids.has(profile.id) || caseFoldedIds.has(profile.id.toLowerCase())) {
+		if (!isRecord(profile) || !isSafeProfileId(profile.id) || profile.id === DEFAULT_PROFILE_ID || ids.has(profile.id) || caseFoldedIds.has(profile.id.toLowerCase())) {
 			return invalid('profile identifier');
 		}
 		ids.add(profile.id);
@@ -430,7 +515,7 @@ export function validateWebProfileCatalog(value: unknown, source: 'stored' | 'mi
 		}
 		const normalized: Record<string, string> = {};
 		for (const [association, profileId] of Object.entries(dictionary)) {
-			if (!association || typeof profileId !== 'string' || (profileId !== '__default__profile__' && !ids.has(profileId))) {
+			if (!association || typeof profileId !== 'string' || (profileId !== DEFAULT_PROFILE_ID && !ids.has(profileId))) {
 				return invalid('profile associations');
 			}
 			normalized[association] = profileId;

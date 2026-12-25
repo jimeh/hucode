@@ -9,6 +9,7 @@ import { tmpdir } from 'os';
 import sinon from 'sinon';
 import { join } from '../../../base/common/path.js';
 import { Event } from '../../../base/common/event.js';
+import { SQLiteStorageDatabase } from '../../../base/parts/storage/node/storage.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import { IBaseSerializableStorageRequest, ISerializableItemsChangeEvent } from '../../../platform/storage/common/storageIpc.js';
@@ -175,6 +176,25 @@ suite('HucodeWebUserDataStorage', () => {
 			{ changed: [['theme', 'light']] },
 			{ deleted: ['theme'] },
 		]);
+	});
+
+	test('keeps the state directory when a database cannot be closed', async () => {
+		const request = applicationRequest();
+		const events: ISerializableItemsChangeEvent[] = [];
+		await host.updateItems({ ...request, insert: [['theme', 'dark']] });
+		const listener = disposables.add(host.getChangeEvent(request)(event => events.push(event)));
+		const close = sinon.stub(SQLiteStorageDatabase.prototype, 'close').callsFake(async function (this: SQLiteStorageDatabase) {
+			close.restore();
+			await this.close();
+			throw Object.assign(new Error('close failed'), { code: 'SQLITE_BUSY' });
+		});
+
+		await assert.rejects(host.reset(), /Unable to close serve-web state databases/);
+		const kept = await host.getItems(request);
+		await host.reset();
+		listener.dispose();
+
+		assert.deepStrictEqual({ kept, events }, { kept: [['theme', 'dark']], events: [{ deleted: ['theme'] }] });
 	});
 
 	test('rejects unknown profiles and invalid workspace identifiers', async () => {

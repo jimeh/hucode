@@ -25,6 +25,7 @@ import {
 interface HucodeWebStorageEntry {
 	readonly key: string;
 	readonly storage: Storage;
+	readonly database: SQLiteStorageDatabase;
 	readonly writes: Queue<unknown>;
 }
 
@@ -120,17 +121,35 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 
 	/** Clears every server-backed state database after admitted operations settle. */
 	async reset(): Promise<void> {
+		await this.replaceState(() => fs.rm(this.stateHome, { recursive: true, force: true }));
+	}
+
+	/**
+	 * Runs an operation that replaces the state directory while every database
+	 * is closed, then reports the values of the closed databases as deleted.
+	 * A database that cannot be closed or a failed operation rejects this
+	 * without reporting anything.
+	 */
+	async replaceState(operation: () => Promise<void>): Promise<void> {
 		await this.queueOperation(async () => {
-			for (const [key, entry] of [...this.entries.entries()]) {
-				const resolved = await entry;
-				const deleted = [...resolved.storage.items.keys()];
-				await this.closeEntry(resolved);
+			const closed = await this.closeAllEntries();
+			await operation();
+			for (const [key, deleted] of closed) {
 				if (deleted.length) {
 					this.emitters.get(key)?.fire({ deleted });
 				}
 			}
-			this.entries.clear();
-			await fs.rm(this.stateHome, { recursive: true, force: true });
+		});
+	}
+
+	/**
+	 * Runs an operation that keeps the state directory while every database is
+	 * closed, so that later requests read what is on disk by then.
+	 */
+	async runWithStateClosed(operation: () => Promise<void>): Promise<void> {
+		await this.queueOperation(async () => {
+			await this.closeAllEntries();
+			await operation();
 		});
 	}
 
@@ -202,7 +221,7 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 			}));
 
 			this.entryDisposables.set(key, disposables);
-			return { key, storage, writes: new Queue<unknown>() };
+			return { key, storage, database, writes: new Queue<unknown>() };
 		} catch (error) {
 			try {
 				await database.close();
@@ -219,6 +238,56 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 		await entry.writes.whenIdle();
 		try {
 			await entry.storage.close();
+		} finally {
+			this.entryDisposables.deleteAndDispose(entry.key);
+		}
+	}
+
+	/**
+	 * Closes every open database and returns the keys each one held. Every
+	 * entry is forgotten even when its close fails, so a retry starts clean.
+	 */
+	private async closeAllEntries(): Promise<Map<string, string[]>> {
+		const entries = [...this.entries.entries()];
+		this.entries.clear();
+		const closed = new Map<string, string[]>();
+		const errors: unknown[] = [];
+		for (const [key, pending] of entries) {
+			const entry = await pending.catch(() => undefined);
+			if (!entry) {
+				continue; // It never opened.
+			}
+			closed.set(key, [...entry.storage.items.keys()]);
+			try {
+				await this.closeEntryWithoutRecovery(entry);
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		if (errors.length > 0) {
+			throw new AggregateError(errors, 'Unable to close serve-web state databases.');
+		}
+		return closed;
+	}
+
+	/**
+	 * Closes a database whose file may have been replaced since it was opened.
+	 * `Storage.close()` recovers from earlier database errors by deleting the
+	 * file at the database path and writing its cache there, which would
+	 * destroy a file that was restored in the meantime. All admitted writes
+	 * have settled, so closing the database directly loses nothing.
+	 */
+	private async closeEntryWithoutRecovery(entry: HucodeWebStorageEntry): Promise<void> {
+		await entry.writes.whenIdle();
+		try {
+			await entry.database.close();
+		} catch (error) {
+			// Without a SQLite error code the connection did close, and the
+			// rejection only reports that the database had errors earlier.
+			if ((error as { code?: unknown }).code !== undefined) {
+				throw error;
+			}
+			this.logService.warn(`[WebUser storage ${entry.key}] Closed a database that had errors.`, error);
 		} finally {
 			this.entryDisposables.deleteAndDispose(entry.key);
 		}

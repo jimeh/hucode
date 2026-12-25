@@ -48,7 +48,7 @@ export async function bootstrapHucodeWebUserData(
 
 			const migration = await collectBrowserMigration(config);
 			if (!hasMeaningfulData(migration)) {
-				status = await requestJson<BootstrapStatus>(`${api}/initialize-empty`, { method: 'POST', body: '{}' }, true);
+				status = await requestJson<BootstrapStatus>(`${api}/initialize`, { method: 'POST', body: '{}' }, true);
 				if (status.profiles) {
 					setResult(status.profiles, userHome);
 					return true;
@@ -60,20 +60,12 @@ export async function bootstrapHucodeWebUserData(
 			if (choice === 'cancel') {
 				return false;
 			}
-			if (choice === 'fresh') {
-				status = await requestJson<BootstrapStatus>(`${api}/initialize-empty`, { method: 'POST', body: '{}' }, true);
-				if (status.profiles) {
-					setResult(status.profiles, userHome);
-					return true;
-				}
-				continue;
-			}
 
 			const claim = await requestJson<ClaimResult>(`${api}/claim`, { method: 'POST', body: '{}' }, true);
 			if (!claim.claimed || !claim.owner) {
 				continue;
 			}
-			await uploadWithLeaseRenewal(api, claim.owner, claim.generation, migration);
+			await uploadWithLeaseRenewal(api, claim.owner, claim.generation, choice === 'fresh' ? EMPTY_MIGRATION : migration);
 			const committed = await requestJson<BootstrapStatus>(`${api}/commit`, {
 				method: 'POST',
 				body: JSON.stringify({ owner: claim.owner, generation: claim.generation }),
@@ -126,6 +118,9 @@ interface BrowserMigration {
 	readonly state: readonly { readonly id: string; readonly items: readonly [string, string][] }[];
 	readonly workspaceInventoryComplete: boolean;
 }
+
+/** Uploaded when the user starts fresh, so that the server ends up without user data. */
+const EMPTY_MIGRATION: BrowserMigration = { files: [], profiles: [], associations: {}, state: [], workspaceInventoryComplete: true };
 
 async function collectBrowserMigration(config: IHucodeWebWorkbenchConfiguration): Promise<BrowserMigration> {
 	const [files, stateResult] = await Promise.all([collectUserDataFiles(), collectStateDatabases(currentWorkspaceStorageId(config))]);
