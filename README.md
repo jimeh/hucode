@@ -142,21 +142,12 @@ restore the data that was replaced:
 If you use symbolic links for these entries, note that a relative link points
 elsewhere while it is inside a backup folder.
 
-Setup also uses these folders for single items that it cannot keep in place: an
-invalid `profiles.json`, a `profiles.json` link that it had to replace with a
-file, or a folder in `User/profiles` whose name cannot be used. Do not follow the
-steps above for a folder that holds only such items, because they would leave the
-server without the rest of your data. To use an item again:
-
-1. Stop the server.
-2. Correct the file, or rename the folder. For a link, add the profiles that the
-   current `profiles.json` lists to the file that the link points to. Otherwise
-   setup replaces the link again.
-3. In `data/WebUser`, move `manifest.json` aside, and also whatever is now in the
-   place where the item belongs. For example, the current `profiles.json` can
-   list profiles that the old one does not.
-4. Put the item in its place, start the server, and choose **Use Server Data** if
-   Hucode asks.
+A backup folder can also hold only single items that setup could not keep in
+place: an invalid `profiles.json`, a `profiles.json` link that it had to replace
+with a file, or a folder in `User/profiles` whose name cannot be used. Do not
+follow the steps above for such a folder, because they would leave the server
+without the rest of your data. Keep the items as a reference, for example to look
+up a profile name or to copy settings into a current profile.
 
 If the server stopped during a replacement and could not finish it afterwards, it
 puts the old data back. A dated folder then holds the data that would have
