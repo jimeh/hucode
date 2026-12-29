@@ -22,7 +22,7 @@ import {
 	UserDataProfilesService,
 } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
-import { inspectEntry } from './hucodeWebUserDataSetupFiles.js';
+import { inspectEntry, replaceFile } from './hucodeWebUserDataSetupFiles.js';
 import { isSafeProfileId } from './hucodeWebUserDataStorage.js';
 
 const DEFAULT_PROFILE_ID = '__default__profile__';
@@ -108,6 +108,8 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	async adoptCatalog(
 		/** Moves a path, relative to the WebUser directory, out of the way. */
 		moveToBackup: (relativePath: string) => Promise<void>,
+		/** Copies a link, relative to the WebUser directory, to a backup folder. */
+		copyLinkToBackup: (relativePath: string) => Promise<void>,
 	): Promise<void> {
 		let stored: StoredWebProfileCatalog | undefined;
 		try {
@@ -141,7 +143,9 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 			await this.writeCatalogFile({ profiles, associations: stored?.associations ?? {} }, async () => {
 				if (stored && (await fs.promises.lstat(this.catalogPath)).isSymbolicLink()) {
 					this.logService.info('The serve-web profile catalog is a link. Replacing it with a file that lists every profile folder.');
-					await moveToBackup('profiles.json');
+					// Copied rather than moved, so that a failure before the
+					// new catalog is in place leaves the profiles it lists.
+					await copyLinkToBackup('profiles.json');
 				}
 			});
 		}
@@ -367,15 +371,11 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 
 	private async writeCatalogFile(
 		catalog: StoredWebProfileCatalog,
-		/** Awaited once the new contents are on disk, before they replace the catalog. */
 		beforeReplace?: () => Promise<void>,
 	): Promise<void> {
 		await this.beforeCatalogWrite?.();
 		await fs.promises.mkdir(join(this.catalogPath, '..'), { recursive: true, mode: 0o700 });
-		const temporaryPath = `${this.catalogPath}.tmp`;
-		await fs.promises.writeFile(temporaryPath, JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
-		await beforeReplace?.();
-		await fs.promises.rename(temporaryPath, this.catalogPath);
+		await replaceFile(this.catalogPath, JSON.stringify(catalog, undefined, 2), beforeReplace);
 	}
 }
 

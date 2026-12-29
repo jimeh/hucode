@@ -24,7 +24,7 @@ import type { RemoteAgentConnectionContext } from '../../platform/remote/common/
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
 import type { IUserDataProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { HucodeWebUserDataProfilesChannel, HucodeWebUserDataProfilesService, validateWebProfileCatalog } from './hucodeWebUserDataProfiles.js';
-import { backupPath, holdsUserData, installStagedData, isInBackup, isStageComplete, moveToBackup, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
+import { backupPath, copyLinkToBackup, holdsUserData, installStagedData, isInBackup, isStageComplete, moveToBackup, replaceFile, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
 import { HucodeWebUserDataStorageHost, isSafeProfileId as isSafePathSegment } from './hucodeWebUserDataStorage.js';
 
 export const HUCODE_WEB_USER_DATA_API_PATH = '/_hucode/user-data';
@@ -481,6 +481,10 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		}
 		const profileIds = new Set(catalog.profiles.map(profile => profile.id));
 		const stage = join(this.stagingHome, manifest.lease!.owner);
+		const catalogPath = join(stage, 'profiles.json');
+		// Removed first, because its presence proves that an upload is complete
+		// and removing the rest of an earlier one can fail halfway.
+		await fs.promises.rm(catalogPath, { force: true });
 		await fs.promises.rm(stage, { recursive: true, force: true });
 		await fs.promises.mkdir(join(stage, 'User'), { recursive: true, mode: 0o700 });
 		await fs.promises.mkdir(join(stage, 'State'), { recursive: true, mode: 0o700 });
@@ -514,9 +518,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 
 		// Put in place last and in one step, because its presence proves that
 		// the upload is complete.
-		const catalogPath = join(stage, 'profiles.json');
-		await fs.promises.writeFile(`${catalogPath}.tmp`, JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
-		await fs.promises.rename(`${catalogPath}.tmp`, catalogPath);
+		await replaceFile(catalogPath, JSON.stringify(catalog, undefined, 2));
 
 		await this.options.beforeUploadLeaseRefresh?.();
 		const current = await this.readManifest();
@@ -724,6 +726,10 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 				backup ??= await this.reserveBackupFolder();
 				await moveToBackup(this.webUserHome, backup, relativePath);
 				this.logService.warn(`Moved serve-web user data that setup could not keep in place to ${backupPath(this.webUserHome, backup, relativePath)}.`);
+			}, async relativePath => {
+				backup ??= await this.reserveBackupFolder();
+				await copyLinkToBackup(this.webUserHome, backup, relativePath);
+				this.logService.info(`Copied a serve-web user data link that setup replaces to ${backupPath(this.webUserHome, backup, relativePath)}.`);
 			});
 			await this.writeManifest({
 				version: MANIFEST_VERSION,
@@ -825,9 +831,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 
 	private async writeManifest(manifest: HucodeWebUserDataManifest): Promise<void> {
 		await fs.promises.mkdir(this.webUserHome, { recursive: true, mode: 0o700 });
-		const temporary = `${this.manifestPath}.tmp`;
-		await fs.promises.writeFile(temporary, JSON.stringify(manifest, undefined, 2), { mode: 0o600 });
-		await fs.promises.rename(temporary, this.manifestPath);
+		await replaceFile(this.manifestPath, JSON.stringify(manifest, undefined, 2));
 	}
 
 	private now(): number {

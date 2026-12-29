@@ -180,8 +180,9 @@ offers the server's data as the first choice when there is some. Adoption also
 adds a catalog entry for every folder in `User/profiles` that `profiles.json`
 does not list, because the workbench's `cleanUp()` deletes unlisted folders soon
 after startup. An invalid `profiles.json`, or a profile folder whose name cannot
-be a profile identifier, moves to a backup folder. So does a `profiles.json`
-that is a symbolic link when adoption has to add entries to it.
+be a profile identifier, moves to a backup folder. When adoption has to add
+entries to a `profiles.json` that is a symbolic link, it copies the link to a
+backup folder and replaces it with a file. The link's target never changes.
 
 Using browser data or starting fresh replaces the server's data. The old entries
 move by rename to `WebUser/backups/<UTC time>/`, which has the same layout as

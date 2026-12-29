@@ -5,6 +5,7 @@
 
 import { promises as fs } from 'fs';
 import { dirname, join } from '../../base/common/path.js';
+import { generateUuid } from '../../base/common/uuid.js';
 
 /** The entries of the WebUser directory that hold user data. */
 const USER_DATA_ENTRIES = ['User', 'State', 'profiles.json'] as const;
@@ -72,6 +73,35 @@ export async function moveToBackup(webUserHome: string, backup: string, relative
 	const target = backupPath(webUserHome, backup, relativePath);
 	await fs.mkdir(dirname(target), { recursive: true, mode: 0o700 });
 	await moveEntry(join(webUserHome, relativePath), target);
+}
+
+/** Copies a link of the WebUser directory, not what it points to, to the same relative path in a backup folder. */
+export async function copyLinkToBackup(webUserHome: string, backup: string, relativePath: string): Promise<void> {
+	const target = backupPath(webUserHome, backup, relativePath);
+	await fs.mkdir(dirname(target), { recursive: true, mode: 0o700 });
+	await fs.symlink(await fs.readlink(join(webUserHome, relativePath)), target);
+}
+
+/**
+ * Writes a file in one step, so that a failure leaves the previous one in
+ * place. The temporary file is always a new one: a fixed name could belong to
+ * a link that the user placed, and writing would then change its target.
+ */
+export async function replaceFile(
+	path: string,
+	contents: string,
+	/** Awaited once the new contents are on disk, before they replace the file. */
+	beforeReplace?: () => Promise<void>,
+): Promise<void> {
+	const temporaryPath = `${path}.${generateUuid()}.tmp`;
+	try {
+		await fs.writeFile(temporaryPath, contents, { mode: 0o600, flag: 'wx' });
+		await beforeReplace?.();
+		await fs.rename(temporaryPath, path);
+	} catch (error) {
+		await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
+		throw error;
+	}
 }
 
 /**
