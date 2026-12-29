@@ -377,18 +377,20 @@ suite('HucodeWebUserDataServer', () => {
 		});
 	}
 
-	for (const failure of ['validation', 'write'] as const) {
-		test(`a profile creation that fails its catalog ${failure} does not affect later changes`, async () => {
+	const failedCreations: { failure: string; options?: object; failWrite?: boolean; expected: (error: Error) => boolean }[] = [
+		{ failure: 'before it is saved', options: { workspaces: [null] }, expected: error => error instanceof TypeError },
+		{ failure: 'when its catalog is validated', options: { icon: 1 }, expected: error => error.message === 'Invalid stored profile icon.' },
+		{ failure: 'when its catalog is written', failWrite: true, expected: error => (error as NodeJS.ErrnoException).code === 'EBUSY' },
+	];
+	for (const { failure, options, failWrite, expected } of failedCreations) {
+		test(`a profile creation that fails ${failure} does not affect later changes`, async () => {
 			await invoke(server, 'POST', '/initialize', {});
 			const channel = server.createProfilesChannel(() => DefaultURITransformer);
 			const folder = URI.file(join(testHome, 'workspace'));
-			const restore = failure === 'write' ? failCatalogReplacement() : () => { };
+			const restore = failWrite ? failCatalogReplacement() : () => { };
 
 			try {
-				await assert.rejects(
-					channel.call(null, 'createNamedProfile', ['Work', failure === 'validation' ? { icon: 1 } : undefined, { id: 'window' }]),
-					failure === 'validation' ? /Invalid stored profile icon/ : error => (error as NodeJS.ErrnoException).code === 'EBUSY',
-				);
+				await assert.rejects(channel.call(null, 'createNamedProfile', ['Work', options, { id: 'window' }]), expected);
 			} finally {
 				restore();
 			}
@@ -404,6 +406,48 @@ suite('HucodeWebUserDataServer', () => {
 			});
 		});
 	}
+
+	test('a temporary profile that could not be saved keeps its files and window, and can be saved again', async () => {
+		await invoke(server, 'POST', '/initialize', {});
+		const channel = server.createProfilesChannel(() => DefaultURITransformer);
+		const service = server.profilesService!;
+		const created = await channel.call<{ id: string }>(null, 'createTransientProfile', [{ id: 'window' }]);
+		const settingsPath = join(testHome, 'WebUser', 'User', 'profiles', created.id, 'settings.json');
+		await fs.writeFile(settingsPath, '{}');
+		const saveProfile = () => channel.call(null, 'updateProfile', [{ id: created.id }, { transient: false }]);
+		const readState = () => ({
+			profiles: service.profiles.filter(profile => !profile.isDefault).map(({ id, isTransient }) => ({ id, isTransient: !!isTransient })),
+			associated: service.getProfileForWorkspace({ id: 'window' })?.id,
+		});
+		const events: DidChangeProfilesEvent[] = [];
+		const listener = channel.listen<DidChangeProfilesEvent>(null, 'onDidChangeProfiles')(event => events.push(event));
+		const restore = failCatalogReplacement();
+
+		try {
+			await assert.rejects(saveProfile(), error => (error as NodeJS.ErrnoException).code === 'EBUSY');
+		} finally {
+			listener.dispose();
+			restore();
+		}
+		const afterFailure = readState();
+		await channel.call(null, 'cleanUp');
+		const settingsAfterCleanUp = await fs.readFile(settingsPath, 'utf8');
+		await saveProfile();
+
+		assert.deepStrictEqual({
+			afterFailure,
+			published: events.map(event => event.updated.map(({ id, isTransient }) => ({ id, isTransient: !!isTransient }))),
+			settingsAfterCleanUp,
+			afterRetry: readState(),
+			catalog: JSON.parse(await fs.readFile(join(testHome, 'WebUser', 'profiles.json'), 'utf8')),
+		}, {
+			afterFailure: { profiles: [{ id: created.id, isTransient: true }], associated: created.id },
+			published: [[{ id: created.id, isTransient: false }], [{ id: created.id, isTransient: true }]],
+			settingsAfterCleanUp: '{}',
+			afterRetry: { profiles: [{ id: created.id, isTransient: false }], associated: created.id },
+			catalog: { profiles: [{ id: created.id, name: 'Temp 1' }], associations: { workspaces: {}, emptyWindows: { window: created.id } } },
+		});
+	});
 
 	test('rejects case-folded migrated profile collisions before staging files', async () => {
 		const claim = await invoke(server, 'POST', '/claim', {});
