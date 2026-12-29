@@ -7,6 +7,12 @@ issue: https://github.com/jimeh/hucode/issues/158
 
 # Serve-Web User-Data Handle Cleanup Plan
 
+> **Partly superseded.** Managed handles now have numbers of their own, which
+> are never reused and are never file descriptors. Where this plan returns the
+> provider's handle to the client, or passes a stale or closed managed handle on
+> as an untracked one, the facade now translates the number or rejects it. See
+> [Numeric descriptor reuse](#numeric-descriptor-reuse).
+
 ## Document purpose
 
 This document is the implementation plan for
@@ -654,6 +660,10 @@ A duplicate explicit operation that arrives after entry detachment remains an
 accepted generic boundary: without a live stable entry the facade cannot tell a
 stale WebUser handle from an unmanaged handle. Tombstones are not selected
 because they add lifetime, reuse, and memory-bounding policy beyond this issue.
+
+This boundary no longer applies. First-run setup closes handles that clients
+still hold, so clients now get a number that is never reused and that no file
+descriptor can have. The facade rejects such a number once its entry is gone.
 
 ### Shutdown skips or races cleanup
 

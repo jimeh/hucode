@@ -1,7 +1,7 @@
 ---
 title: Serve-Web Server User Data Plan
 status: implemented
-last_updated: 2026-08-02
+last_updated: 2026-12-29
 ---
 
 # Serve-Web Server User Data Plan
@@ -93,7 +93,8 @@ Proposed server layout:
     └── WebUser/              new server-authoritative web-client data
         ├── manifest.json     format, state, and committed generation
         ├── User/             default and named profile resources
-        └── State/            application/profile/workspace databases
+        ├── State/            application/profile/workspace databases
+        └── backups/          data that first-run setup replaced, by UTC time
 ```
 
 `WebUser` is deliberately separate from the existing `data/User` tree. The
@@ -257,15 +258,27 @@ Do not infer initialization from whether arbitrary directories contain files.
 Use a versioned server manifest with at least:
 
 - format version;
-- state: `uninitialized`, `staging`, or `ready`;
+- state: `uninitialized` (no manifest), `staging`, `committing`, or `ready`;
 - committed generation;
 - migration owner/lease and expiry while staging;
+- the backup folder for the replaced data while committing;
 - creation and last-migration timestamps, without browser-identifying data.
 
 The manifest and generation are the authority. A migration is prepared in a
 temporary generation and becomes visible only through an atomic server-side
 commit. Startup should recover or remove expired staging generations without
 touching the last committed generation.
+
+`committing` is written before the first live entry moves, and writing `ready`
+is the commit point. A failed commit moves the previous data back. The server
+settles a `committing` manifest left by a crash, forward if possible and
+otherwise back, before it admits any other operation. Lease expiry does not
+apply to it. Going back then keeps the staged data in a backup folder, because
+the user can have added files to the part that was in place.
+
+Files without a manifest do not make a server initialized, but first-run setup
+must never delete them. The bootstrap response reports them as
+`hasExistingData`.
 
 ### Meaningful browser-data detection
 
@@ -285,7 +298,7 @@ databases. This avoids prompting a browser that has merely opened the page once.
 | Server manifest | Meaningful browser data | Behavior |
 | --- | --- | --- |
 | `ready` | either | Start from server; do not prompt or merge browser data |
-| `uninitialized` | no | Atomically initialize an empty server generation, then start |
+| `uninitialized` | no | Adopt the user data already on the server, or initialize an empty generation when there is none, then start |
 | `uninitialized` | yes | Prompt before starting normal workbench services |
 | active `staging` lease | either | Wait briefly for completion, then retry/recover or offer retry |
 | backend unavailable/corrupt | either | Show actionable error and retry; never use browser fallback |
@@ -294,12 +307,26 @@ databases. This avoids prompting a browser that has merely opened the page once.
 
 The bootstrap prompt offers:
 
-1. **Use Browser Data** — import supported data into a staged server
+1. **Use Server Data**: adopt the user data already on the server and start
+   from it. This choice appears, first and focused, only when there is some.
+2. **Use Browser Data**: import supported data into a staged server
    generation, atomically commit it, and start from the server.
-2. **Start Fresh on Server** — atomically commit an empty server generation and
+3. **Start Fresh on Server**: atomically commit an empty server generation and
    start from it.
-3. **Cancel** — make no changes and do not start the workbench; the choice is
+4. **Cancel**: make no changes and do not start the workbench; the choice is
    offered again on the next server-mode load.
+
+Use Browser Data and Start Fresh on Server move existing server data to
+`WebUser/backups/<UTC time>/`. When there is such data, the prompt says that both
+the server and the browser have user data, where the server's data would move,
+and that the choice applies to every browser that uses the server.
+
+While the choice is carried out, or while the page waits for an unfinished setup
+or a retry, it shows a status without buttons. The status goes away when setup
+ends or another dialog opens. A failure opens a dialog with
+Retry and Cancel. A request that gets no response is reported as an unreachable
+server, without a claim about the server's data, because the server may still
+have carried the request out.
 
 The prompt must state that secrets and sign-ins stay in this browser and that
 the browser copy is retained. It must not depend on `IStorageService` or the
@@ -328,15 +355,28 @@ remote extension-profile associations continue to line up.
 
 ### Multi-browser race
 
-Two browsers can reach an empty server at the same time. The bootstrap channel
-must implement a lease plus generation compare-and-swap:
+Two browsers can reach an uninitialized server at the same time. The bootstrap
+channel must implement a lease plus generation compare-and-swap:
 
 1. a browser claims the uninitialized generation before upload;
 2. it uploads into a private staging generation;
 3. commit succeeds only if the manifest is still at the claimed generation;
 4. the first successful commit wins;
-5. a losing browser discards its staging data, reports that another browser
-   initialized the server, and starts from the committed server generation.
+5. a losing browser discards its staging data and starts from the committed
+   server generation. If its user had made a choice, it first reports that
+   another browser set up the server, and the user continues or cancels. After
+   a failed choice the report leaves open whose choice was used, because the
+   server may have finished it.
+
+Adoption takes no lease, because it runs as one queued server operation. It is
+refused while another browser holds a live lease, and a claim after adoption is
+refused because the server is ready. In both cases the refused browser reads the
+server's state again and starts from it, after the same report when its user had
+made a choice. A browser without data of its own, and one that arrives when the
+server is already set up, start without a report. If setup in the other browser
+ends without a result, the user is asked again instead. Commit backs up whatever
+is on disk at that moment, including files that appeared after the prompt was
+shown.
 
 No client may overwrite a ready generation through the first-run migration
 path. A later import/restore feature would need a separate explicit destructive
@@ -502,7 +542,8 @@ focused implementation suites collected before PR review are:
   initialization, staged commit, ready-generation and long-upload lease
   protection, strict catalog restart behavior, profile/reset serialization,
   lifetime ownership, remote WebUser file admission and setup-service draining,
-  empty initialization, and traversal rejection;
+  empty initialization, adoption and backup of existing data, undo and crash
+  recovery of a replacement, and traversal rejection;
 - `src/vs/server/test/node/hucodeWebUserDataStorage.test.ts` for durable reopen,
   all persisted scopes, serialized compare-and-swap, workspace external events,
   shutdown draining, and identifier rejection;
@@ -510,6 +551,10 @@ focused implementation suites collected before PR review are:
   browser default and trusted server route configuration;
 - `src/vs/hucode/test/common/webUserDataMigration.test.ts` for secret and
   machine-ID exclusion plus benign bootstrap-conflict classification;
+- `src/vs/code/test/browser/hucodeWebUserDataBootstrap.test.ts` for the requests
+  behind each prompt choice, the prompt with and without server data, the status
+  while a choice is carried out, failure reports, and the report of a choice that
+  lost to another browser;
 - `src/vs/hucode/test/browser/webUserDataClient.test.ts` for lease-renewal error
   precedence, transaction-safe IndexedDB reads, and reset-response fallback;
 - `src/vs/hucode/test/browser/webUserDataStorageService.test.ts` for exact-key
@@ -539,7 +584,8 @@ below, update this matrix with the exact collected paths before opening the PR.
 | Same-key conflicts are deterministic | Two-client last-successful-write-wins integration test | Implementer |
 | Secrets, authentication, and machine identity remain browser-local | File/state migration exclusion, exact-key storage routing, and first-run machine-ID fallback tests plus isolated-browser runtime checks | Implementer |
 | Empty server initializes without a prompt | Bootstrap state-machine test and fresh-browser runtime check | Implementer |
-| Existing browser data offers migrate, start-fresh, and cancel | Bootstrap UI/state tests covering all three results; runtime migration of representative resources | Implementer |
+| User data already on the server survives first-run setup | Server tests for adoption, catalog repair, backup, undo, and recovery from each interrupted step; smoke with user data placed before the first browser connects | Implementer |
+| Existing browser data offers migrate, start-fresh, and cancel, plus the server's data when there is some | Bootstrap UI/state tests covering every result; runtime migration of representative resources | Implementer |
 | Migration is atomic and first complete commit wins | Lease/generation tests for race, stale and long-upload renewal, upload failure, commit failure, benign initialization conflict, and idle recovery | Implementer |
 | Server paths and logical identifiers are confined | Traversal before folder creation, dot-segment profile IDs, strict catalog schema, unknown profile, invalid workspace, and staging-generation rejection tests | Implementer |
 | Server outage never falls back to browser | Bootstrap/backend failure test and runtime retry/error observation | Implementer |
@@ -680,8 +726,9 @@ and all Hucode web entrypoints satisfy the same contract.
 - State protocol: application, application-shared, profile, and workspace
   scopes; compare-and-swap; concurrent clients; external changes; shutdown
   flushing; invalid profile/workspace identifiers.
-- Migration: no-data fast path, successful import, start fresh, cancel, browser
-  data retained, secrets excluded, unsupported database enumeration fallback,
+- Migration: no-data fast path, adoption of existing server data, successful
+  import, start fresh, cancel, replaced server data backed up, browser data
+  retained, secrets excluded, unsupported database enumeration fallback,
   upload failure, commit failure, stale lease, crash recovery, and two-browser
   first-commit-wins race.
 - Regression: browser mode continues using IndexedDB and remains isolated
@@ -733,6 +780,8 @@ commands, results, upstream files, and rationales in the implementation PR.
   browser-local and are never included in migration payloads.
 - An uninitialized server plus meaningful browser data prompts before normal
   workbench storage starts.
+- First-run setup never deletes user data that it did not stage itself: it uses
+  the data already on the server or moves it to a dated backup folder.
 - Migration is atomic, keeps the browser source intact, and handles two-client
   races without overwrite or partial visibility.
 - A ready server always wins at startup; browser data is neither merged nor

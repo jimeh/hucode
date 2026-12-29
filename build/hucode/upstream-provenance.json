@@ -37,7 +37,7 @@
 		{
 			"path": "src/vs/base/parts/storage/node/storage.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode structurally detects SQLite fallback to memory so server-authoritative user data fails closed instead of losing writes",
+			"reason": "Hucode structurally detects SQLite fallback to memory so server-authoritative user data fails closed instead of losing writes, and can close a database without copying the file at its path over the backup, because serve-web setup closes databases whose files may have been replaced",
 			"upstream": {
 				"path": "src/vs/base/parts/storage/node/storage.ts",
 				"lastSyncedBaseline": "1.131.0",

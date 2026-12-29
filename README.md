@@ -118,12 +118,40 @@ options.
 
 Settings, keybindings, profiles, and UI/extension state are stored on the server
 by default, so browsers and devices using the same server share them. On first
-use, Hucode offers to migrate supported data from the current browser or start
-with an empty server profile. Pass `--user-data-storage=browser` to keep this
-data browser-local instead. Secrets, sign-ins, cookies, and connection
-credentials always remain in each browser. Server mode stores non-secret user
-data below the server data directory, so back up that directory with the rest
-of the server.
+use, Hucode keeps any user data that is already in `data/WebUser` below the
+server data directory, which is `~/.hucode-server` unless you pass
+`--server-data-dir`. If the current browser has data of its own, Hucode asks
+whether to use the server's data, copy the browser's data to the server, or
+start fresh. Pass `--user-data-storage=browser` to keep this data browser-local
+instead. Secrets, sign-ins, cookies, and connection credentials always remain in
+each browser. Server mode stores non-secret user data below the server data
+directory, so back up that directory with the rest of the server.
+
+If you replace the server's data during this setup, Hucode moves the old data to
+a dated folder in `data/WebUser/backups`. Hucode never removes these backups, and
+they may contain sensitive settings, so delete the ones you no longer need. To
+restore the data that was replaced:
+
+1. Stop the server.
+2. In `data/WebUser`, move `User`, `State`, `profiles.json`, and `manifest.json`
+   aside.
+3. Move everything from the backup folder into `data/WebUser`.
+4. Start the server, open it in a browser, and choose **Use Server Data** if
+   Hucode asks.
+
+If you use symbolic links for these entries, note that a relative link points
+elsewhere while it is inside a backup folder.
+
+A backup folder can also hold only single items that setup could not keep in
+place: an invalid `profiles.json`, a `profiles.json` link that it had to replace
+with a file, or a folder in `User/profiles` whose name cannot be used. Do not
+follow the steps above for such a folder, because they would leave the server
+without the rest of your data. Keep the items as a reference, for example to look
+up a profile name or to copy settings into a current profile.
+
+If the server stopped during a replacement and could not finish it afterwards, it
+puts the old data back. A dated folder then holds the data that would have
+replaced it.
 
 ## Build From Source
 

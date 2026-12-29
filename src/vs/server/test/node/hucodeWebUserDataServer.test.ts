@@ -5,9 +5,11 @@
 
 import assert from 'assert';
 import { promises as fs, readFileSync } from 'fs';
+import { createHash } from 'crypto';
 import type * as http from 'http';
 import { EventEmitter } from 'events';
 import { tmpdir } from 'os';
+import sinon from 'sinon';
 import { Readable } from 'stream';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
@@ -15,21 +17,31 @@ import { Event } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { Schemas } from '../../../base/common/network.js';
+import { isWindows } from '../../../base/common/platform.js';
 import { DefaultURITransformer } from '../../../base/common/uriIpc.js';
 import { createURITransformer } from '../../../base/common/uriTransformer.js';
 import { URI } from '../../../base/common/uri.js';
-import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
+import { BufferReader, BufferWriter, deserialize, IServerChannel, serialize } from '../../../base/parts/ipc/common/ipc.js';
+import { SQLiteStorageDatabase } from '../../../base/parts/storage/node/storage.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileService } from '../../../platform/files/common/fileService.js';
 import { FileSystemProviderErrorCode, toFileSystemProviderErrorCode } from '../../../platform/files/common/files.js';
 import { DiskFileSystemProvider } from '../../../platform/files/node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import product from '../../../platform/product/common/product.js';
+import type { RemoteAgentConnectionContext } from '../../../platform/remote/common/remoteAgentEnvironment.js';
 import { DidChangeProfilesEvent } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { UriIdentityService } from '../../../platform/uriIdentity/common/uriIdentityService.js';
 import { HucodeWebUserDataProfilesChannel, validateWebProfileCatalog } from '../../node/hucodeWebUserDataProfiles.js';
-import { HUCODE_WEB_USER_DATA_API_PATH, HucodeWebUserDataServer, HucodeWebUserDataServerOptions, isHucodeWebUserDataNonGetRequestAllowed } from '../../node/hucodeWebUserDataServer.js';
+import { HUCODE_WEB_USER_DATA_API_PATH, HucodeWebUserDataMigration, HucodeWebUserDataServer, HucodeWebUserDataServerOptions, isHucodeWebUserDataNonGetRequestAllowed } from '../../node/hucodeWebUserDataServer.js';
+import { RemoteAgentFileSystemProviderChannel } from '../../node/remoteFileSystemProviderServer.js';
 import { ServerEnvironmentService } from '../../node/serverEnvironmentService.js';
+
+/** Every step of a replacement when each entry on the server holds data. */
+const REPLACEMENT_STEPS = ['record', ...['User', 'State', 'profiles.json'].flatMap(entry => [`back up ${entry}`, `install ${entry}`]), 'publish'];
+
+const CONNECTION: RemoteAgentConnectionContext = { remoteAuthority: 'test', clientId: 'renderer' };
 
 suite('HucodeWebUserDataServer', () => {
 	let testHome: string;
@@ -59,13 +71,13 @@ suite('HucodeWebUserDataServer', () => {
 		server = createServer();
 	});
 
-	function createServer(options: HucodeWebUserDataServerOptions = {}, mode: 'browser' | 'server' = 'server'): HucodeWebUserDataServer {
+	function createServer(options: HucodeWebUserDataServerOptions = {}, mode: 'browser' | 'server' = 'server', home = testHome): HucodeWebUserDataServer {
 		return disposables.add(new HucodeWebUserDataServer(
-			testHome,
+			home,
 			mode,
 			new ServerEnvironmentService({
 				_: [],
-				'user-data-dir': testHome,
+				'user-data-dir': home,
 			} as never, { _serviceBrand: undefined, ...product }),
 			fileService,
 			uriIdentityService,
@@ -78,6 +90,64 @@ suite('HucodeWebUserDataServer', () => {
 		await server.close();
 		server.dispose();
 		server = createServer(options);
+	}
+
+	/** Leaves the server without a manifest beside user data that a ready server wrote earlier. */
+	async function createUserData(options: HucodeWebUserDataServerOptions = {}): Promise<void> {
+		await server.close();
+		server.dispose();
+		await fs.rm(join(testHome, 'WebUser'), { recursive: true, force: true });
+		server = createServer();
+		assert.strictEqual((await invoke(server, 'POST', '/initialize', {})).status, 200);
+		await fs.writeFile(join(server.userHome, 'settings.json'), 'old');
+		const profile = await server.profilesService!.createProfile('work', 'Work');
+		await server.profilesService!.setProfileForWorkspace({ id: 'workspace', uri: URI.file(join(testHome, 'workspace')) }, profile);
+		await fs.writeFile(join(server.userHome, 'profiles', 'work', 'settings.json'), 'old work');
+		const storage = server.storageChannel!;
+		await storage.call(null as never, 'updateItems', { profile: undefined, workspace: undefined, insert: [['theme', 'old']] });
+		await storage.call(null as never, 'updateItems', { profile: { id: 'work' }, workspace: undefined, insert: [['layout', 'old']] });
+		await storage.call(null as never, 'updateItems', { profile: undefined, workspace: { id: 'workspace' }, insert: [['editors', 'old']] });
+		await server.close();
+		server.dispose();
+		await fs.rm(join(testHome, 'WebUser', 'manifest.json'));
+		server = createServer(options);
+	}
+
+	/** Claims the server and uploads a migration, ready for a commit with the returned lease. */
+	async function stage(migration: HucodeWebUserDataMigration): Promise<{ owner: string; generation: number }> {
+		const lease = (await invoke(server, 'POST', '/claim', {})).value as { owner: string; generation: number };
+		assert.strictEqual((await invoke(server, 'POST', '/upload', { ...lease, migration })).status, 200);
+		return lease;
+	}
+
+	/** Makes every attempt to put a new profile catalog in place fail until the returned function is called. */
+	function failCatalogReplacement(): () => void {
+		const rename = fs.rename.bind(fs);
+		const stub = sinon.stub(fs, 'rename').callsFake(async (source, target) => {
+			if (target === join(testHome, 'WebUser', 'profiles.json')) {
+				throw Object.assign(new Error('catalog replacement failed'), { code: 'EBUSY' });
+			}
+			await rename(source, target);
+		});
+		return () => stub.restore();
+	}
+
+	/** Creates the file channel that serve-web uses, over the real disk provider. */
+	function createDiskChannel(): RecordingDiskChannel {
+		return new RecordingDiskChannel(disposables.add(new RemoteAgentFileSystemProviderChannel(
+			logService,
+			new ServerEnvironmentService({ _: [], 'user-data-dir': testHome } as never, { _serviceBrand: undefined, ...product }),
+			new TestConfigurationService(),
+		)));
+	}
+
+	async function readState(): Promise<Record<string, unknown>> {
+		const storage = server.storageChannel!;
+		return {
+			application: await storage.call(null as never, 'getItems', { profile: undefined, workspace: undefined }),
+			profile: await storage.call(null as never, 'getItems', { profile: { id: 'work' }, workspace: undefined }),
+			workspace: await storage.call(null as never, 'getItems', { profile: undefined, workspace: { id: 'workspace' } }),
+		};
 	}
 
 	test('first claimant commits one authoritative generation', async () => {
@@ -173,7 +243,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('rejects profile traversal before creating a folder', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = new HucodeWebUserDataProfilesChannel(server.profilesService!, () => DefaultURITransformer);
 
 		await assert.rejects(
@@ -187,7 +257,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('rejects case-folded profile collisions before creating a folder', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = new HucodeWebUserDataProfilesChannel(server.profilesService!, () => DefaultURITransformer);
 		await channel.call(null, 'createProfile', ['Foo', 'First']);
 
@@ -199,7 +269,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('revives workspace URIs before associating a profile', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = new HucodeWebUserDataProfilesChannel(
 			server.profilesService!,
 			() => createURITransformer('test')
@@ -334,7 +404,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('ready restart rejects corrupt catalog without replacing it', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const catalogPath = join(testHome, 'WebUser', 'profiles.json');
 		const corrupt = '{not json';
 		await fs.writeFile(catalogPath, corrupt);
@@ -344,14 +414,14 @@ suite('HucodeWebUserDataServer', () => {
 		const reset = await invoke(server, 'POST', '/reset', {});
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(reset.status, 500);
-		assert.strictEqual(reset.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(reset.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(await fs.readFile(catalogPath, 'utf8'), corrupt);
 	});
 
 	test('ready restart rejects malformed catalog without replacing it', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const catalogPath = join(testHome, 'WebUser', 'profiles.json');
 		const malformed = JSON.stringify({ profiles: [], associations: { workspaces: [] } });
 		await fs.writeFile(catalogPath, malformed);
@@ -360,12 +430,12 @@ suite('HucodeWebUserDataServer', () => {
 		const bootstrap = await invoke(server, 'GET', '/bootstrap');
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(await fs.readFile(catalogPath, 'utf8'), malformed);
 	});
 
 	test('ready restart rejects a missing catalog without recreating it', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const catalogPath = join(testHome, 'WebUser', 'profiles.json');
 		await fs.rm(catalogPath);
 		await reopenServer();
@@ -373,7 +443,7 @@ suite('HucodeWebUserDataServer', () => {
 		const bootstrap = await invoke(server, 'GET', '/bootstrap');
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		await assert.rejects(fs.stat(catalogPath), error => (error as NodeJS.ErrnoException).code === 'ENOENT');
 	});
 
@@ -390,21 +460,954 @@ suite('HucodeWebUserDataServer', () => {
 		assert.strictEqual(status.value.generation, lease.generation);
 	});
 
+	test('refuses to commit an upload whose catalog was cut off', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const lease = (await invoke(server, 'POST', '/claim', {})).value as { owner: string; generation: number };
+		const writeFile = fs.writeFile.bind(fs);
+		const cutOff = sinon.stub(fs, 'writeFile').callsFake(async (path, data, options) => {
+			if (String(path).startsWith(join(server.webUserHome, '.staging', lease.owner, 'profiles.json'))) {
+				await writeFile(path, String(data).slice(0, 5), options);
+				throw new Error('cut off');
+			}
+			await writeFile(path, data, options);
+		});
+		let upload: { status: number };
+		try {
+			upload = await invoke(server, 'POST', '/upload', { ...lease, migration: newMigration() });
+		} finally {
+			cutOff.restore();
+		}
+		const commit = await invoke(server, 'POST', '/commit', lease);
+
+		assert.deepStrictEqual({
+			upload: upload.status,
+			commit: { status: commit.status, error: commit.value.error },
+			userData: await readUserData(server.webUserHome),
+		}, {
+			upload: 500,
+			commit: { status: 400, error: 'Migration upload is incomplete.' },
+			userData: original,
+		});
+	});
+
+	test('refuses to commit when a repeated upload could not remove the first one', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const lease = await stage(newMigration());
+		const staged = join(server.webUserHome, '.staging', lease.owner);
+		const rm = fs.rm.bind(fs);
+		const partial = sinon.stub(fs, 'rm').callsFake(async (path, options) => {
+			if (path === staged) {
+				await rm(join(staged, 'User', 'settings.json'));
+				throw Object.assign(new Error('partly removed'), { code: 'EBUSY' });
+			}
+			await rm(path, options);
+		});
+		let repeated: { status: number };
+		try {
+			repeated = await invoke(server, 'POST', '/upload', { ...lease, migration: newMigration() });
+		} finally {
+			partial.restore();
+		}
+		const commit = await invoke(server, 'POST', '/commit', lease);
+
+		assert.deepStrictEqual({
+			repeated: repeated.status,
+			commit: { status: commit.status, error: commit.value.error },
+			userData: await readUserData(server.webUserHome),
+		}, {
+			repeated: 500,
+			commit: { status: 400, error: 'Migration upload is incomplete.' },
+			userData: original,
+		});
+	});
+
+	test('refuses to commit a stage with a missing or unusable entry', async () => {
+		const outcomes: Record<string, unknown> = {};
+		const entries = ['User', 'State', 'profiles.json'];
+		for (const entry of entries) {
+			for (const kind of ['missing', 'unusable']) {
+				await createUserData();
+				const original = await readUserData(server.webUserHome);
+				const lease = await stage(newMigration());
+				const staged = join(server.webUserHome, '.staging', lease.owner, entry);
+				await fs.rm(staged, { recursive: true });
+				if (kind === 'unusable') {
+					await (entry === 'profiles.json' ? fs.mkdir(staged) : fs.writeFile(staged, ''));
+				}
+				const commit = await invoke(server, 'POST', '/commit', lease);
+				outcomes[`${kind} ${entry}`] = {
+					status: commit.status,
+					error: commit.value.error,
+					state: (await invoke(server, 'GET', '/bootstrap')).value.state,
+					preserved: JSON.stringify(await readUserData(server.webUserHome)) === JSON.stringify(original),
+					backups: await listBackups(server.webUserHome),
+				};
+			}
+		}
+
+		const refused = { status: 400, error: 'Migration upload is incomplete.', state: 'staging', preserved: true, backups: [] };
+		assert.deepStrictEqual(outcomes, Object.fromEntries(entries.flatMap(entry => [[`missing ${entry}`, refused], [`unusable ${entry}`, refused]])));
+	});
+
 	test('initializes an empty server once', async () => {
-		const nonJson = await invoke(server, 'POST', '/initialize-empty', {}, 'text/plain');
+		const nonJson = await invoke(server, 'POST', '/initialize', {}, 'text/plain');
 		assert.strictEqual(nonJson.status, 415);
 
-		const initialized = await invoke(server, 'POST', '/initialize-empty', {});
-		assert.strictEqual(initialized.status, 200);
-		assert.strictEqual(initialized.value.committed, true);
+		const before = await invoke(server, 'GET', '/bootstrap');
+		const initialized = await invoke(server, 'POST', '/initialize', {});
+		const repeated = await invoke(server, 'POST', '/initialize', {});
 
-		const repeated = await invoke(server, 'POST', '/initialize-empty', {});
-		assert.strictEqual(repeated.status, 409);
-		assert.strictEqual(repeated.value.committed, false);
+		assert.deepStrictEqual({
+			before: { state: before.value.state, hasExistingData: before.value.hasExistingData },
+			initialized: { status: initialized.status, committed: initialized.value.committed, profiles: profileIds(initialized) },
+			repeated: { status: repeated.status, committed: repeated.value.committed, profiles: profileIds(repeated) },
+			entries: (await fs.readdir(server.webUserHome)).sort(),
+			userData: await readUserData(server.webUserHome),
+		}, {
+			before: { state: 'uninitialized', hasExistingData: false },
+			initialized: { status: 200, committed: true, profiles: ['__default__profile__'] },
+			repeated: { status: 409, committed: false, profiles: ['__default__profile__'] },
+			entries: ['State', 'User', 'manifest.json', 'profiles.json'],
+			userData: { 'profiles.json': JSON.stringify({ profiles: [], associations: {} }, undefined, 2) },
+		});
+	});
+
+	test('setup keeps files that were placed on the server', async () => {
+		await fs.mkdir(server.userHome, { recursive: true });
+		await fs.writeFile(join(server.userHome, 'settings.json'), '{"editor.fontSize":14}');
+
+		const before = await invoke(server, 'GET', '/bootstrap');
+		const initialized = await invoke(server, 'POST', '/initialize', {});
+		const after = await invoke(server, 'GET', '/bootstrap');
+
+		assert.deepStrictEqual({
+			before: { state: before.value.state, hasExistingData: before.value.hasExistingData },
+			initialized: initialized.status,
+			after: { state: after.value.state, hasExistingData: after.value.hasExistingData },
+			settings: (await readUserData(server.webUserHome))['User/settings.json'],
+			backups: await listBackups(server.webUserHome),
+		}, {
+			before: { state: 'uninitialized', hasExistingData: true },
+			initialized: 200,
+			after: { state: 'ready', hasExistingData: undefined },
+			settings: '{"editor.fontSize":14}',
+			backups: [],
+		});
+	});
+
+	test('counts everything except missing entries and empty folders as existing data', async function () {
+		if (isWindows) {
+			this.skip(); // Creating links needs elevated rights.
+		}
+		const home = server.webUserHome;
+		const hasExistingData = async () => (await invoke(server, 'GET', '/bootstrap')).value.hasExistingData;
+		await fs.mkdir(join(home, 'User'), { recursive: true });
+		await fs.mkdir(join(home, 'State'));
+		const emptyFolders = await hasExistingData();
+		await fs.rmdir(join(home, 'State'));
+		await fs.symlink(join(testHome, 'missing'), join(home, 'State'));
+		const danglingLink = await hasExistingData();
+		const rejected = await invoke(server, 'POST', '/initialize', {});
+
+		assert.deepStrictEqual({
+			emptyFolders,
+			danglingLink,
+			rejected: rejected.status,
+			link: await fs.readlink(join(home, 'State')),
+			state: (await invoke(server, 'GET', '/bootstrap')).value.state,
+		}, {
+			emptyFolders: false,
+			danglingLink: true,
+			rejected: 500,
+			link: join(testHome, 'missing'),
+			state: 'uninitialized',
+		});
+	});
+
+	test('setup adopts complete user data whose manifest is gone', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const workspace = URI.file(join(testHome, 'workspace'));
+		const observe = async () => ({
+			user: userFiles(await readUserData(server.webUserHome)),
+			catalog: (await readUserData(server.webUserHome))['profiles.json'],
+			profiles: server.profilesService!.profiles.map(profile => profile.name),
+			associated: server.profilesService!.getProfileForWorkspace({ id: 'workspace', uri: workspace })?.id,
+			state: await readState(),
+		});
+		const expected = {
+			user: userFiles(original),
+			catalog: original['profiles.json'],
+			profiles: ['Default', 'Work'],
+			associated: 'work',
+			state: { application: [['theme', 'old']], profile: [['layout', 'old']], workspace: [['editors', 'old']] },
+		};
+
+		assert.strictEqual((await invoke(server, 'POST', '/initialize', {})).status, 200);
+		await server.profilesService!.cleanUp();
+		const adopted = await observe();
+		await reopenServer();
+		await invoke(server, 'GET', '/bootstrap');
+		await server.profilesService!.cleanUp();
+
+		assert.deepStrictEqual({ adopted, restarted: await observe() }, { adopted: expected, restarted: expected });
+	});
+
+	test('setup gives every profile folder a catalog entry', async () => {
+		const now = Date.UTC(2026, 11, 25, 14, 3, 12, 531);
+		const backup = '2026-12-25T14-03-12-531Z';
+		const listed = { id: 'listed', name: 'Listed' };
+		const recovered = (id: string) => ({ id, name: `Recovered profile (${id})` });
+		const adopt = async (catalog: string | undefined) => {
+			await server.close();
+			server.dispose();
+			const home = join(testHome, 'WebUser');
+			await fs.rm(home, { recursive: true, force: true });
+			for (const folder of ['listed', 'other', 'not a profile', 'agents', 'builtin']) {
+				await fs.mkdir(join(home, 'User', 'profiles', folder), { recursive: true });
+				await fs.writeFile(join(home, 'User', 'profiles', folder, 'settings.json'), folder);
+			}
+			await fs.mkdir(join(home, 'State', 'profiles', 'removed'), { recursive: true });
+			if (catalog !== undefined) {
+				await fs.writeFile(join(home, 'profiles.json'), catalog);
+			}
+			server = createServer({ now: () => now });
+			const { status } = await invoke(server, 'POST', '/initialize', {});
+			await server.profilesService!.cleanUp();
+			const data = await readUserData(home);
+			return {
+				status,
+				catalog: JSON.parse(data['profiles.json']),
+				folders: userFiles(data),
+				backups: await listBackups(home),
+				backup: await readUserData(join(home, 'backups', backup)),
+			};
+		};
+		const folders = (...names: string[]) => Object.fromEntries(names.map(name => [`User/profiles/${name}/settings.json`, name]));
+		const result = {
+			status: 200,
+			folders: folders('builtin', 'listed', 'other'),
+			backups: [backup],
+			backup: folders('agents', 'not a profile'),
+		};
+
+		assert.deepStrictEqual({
+			missing: await adopt(undefined),
+			invalid: await adopt('{not json'),
+			incomplete: await adopt(JSON.stringify({ profiles: [listed], associations: { workspaces: { 'file:///a': 'listed' } } })),
+		}, {
+			missing: { ...result, catalog: { profiles: [recovered('listed'), recovered('other')], associations: {} } },
+			invalid: {
+				...result,
+				catalog: { profiles: [recovered('listed'), recovered('other')], associations: {} },
+				backup: { ...result.backup, 'profiles.json': '{not json' },
+			},
+			incomplete: { ...result, catalog: { profiles: [listed, recovered('other')], associations: { workspaces: { 'file:///a': 'listed' } } } },
+		});
+	});
+
+	test('setup keeps a linked catalog, or its link when the catalog has to change', async function () {
+		if (isWindows) {
+			this.skip(); // Creating links needs elevated rights.
+		}
+		const linked = join(testHome, 'linked.json');
+		const catalog = JSON.stringify({ profiles: [{ id: 'listed', name: 'Listed' }], associations: {} });
+		const adopt = async (folders: readonly string[], options: HucodeWebUserDataServerOptions = {}) => {
+			await server.close();
+			server.dispose();
+			const home = join(testHome, 'WebUser');
+			await fs.rm(home, { recursive: true, force: true });
+			for (const folder of folders) {
+				await fs.mkdir(join(home, 'User', 'profiles', folder), { recursive: true });
+			}
+			await fs.writeFile(linked, catalog);
+			await fs.symlink(linked, join(home, 'profiles.json'));
+			server = createServer(options);
+			const { status } = await invoke(server, 'POST', '/initialize', {});
+			const readLink = (path: string) => fs.readlink(path).catch(() => undefined);
+			return {
+				status,
+				link: await readLink(join(home, 'profiles.json')),
+				profiles: JSON.parse(await fs.readFile(join(home, 'profiles.json'), 'utf8')).profiles.map((profile: { id: string }) => profile.id),
+				backups: await Promise.all((await listBackups(home)).map(backup => readLink(join(home, 'backups', backup, 'profiles.json')))),
+				target: await fs.readFile(linked, 'utf8'),
+			};
+		};
+
+		assert.deepStrictEqual({
+			complete: await adopt(['listed']),
+			incomplete: await adopt(['listed', 'other']),
+			failedWrite: await adopt(['listed', 'other'], { beforeProfileCatalogWrite: async () => { throw new Error('write failed'); } }),
+		}, {
+			complete: { status: 200, link: linked, profiles: ['listed'], backups: [], target: catalog },
+			incomplete: { status: 200, link: undefined, profiles: ['listed', 'other'], backups: [linked], target: catalog },
+			failedWrite: { status: 500, link: linked, profiles: ['listed'], backups: [], target: catalog },
+		});
+	});
+
+	test('setup that fails to replace a linked catalog keeps its profiles for the next attempt', async function () {
+		if (isWindows) {
+			this.skip(); // Creating links needs elevated rights.
+		}
+		const linked = join(testHome, 'linked.json');
+		const catalog = { profiles: [{ id: 'listed', name: 'Listed' }], associations: { workspaces: { 'file:///a': 'listed' } } };
+		const home = join(testHome, 'WebUser');
+		for (const folder of ['listed', 'other']) {
+			await fs.mkdir(join(home, 'User', 'profiles', folder), { recursive: true });
+		}
+		await fs.writeFile(linked, JSON.stringify(catalog));
+		await fs.symlink(linked, join(home, 'profiles.json'));
+
+		const restore = failCatalogReplacement();
+		let failed: { status: number };
+		let linkAfterFailure: string;
+		try {
+			failed = await invoke(server, 'POST', '/initialize', {});
+			linkAfterFailure = await fs.readlink(join(home, 'profiles.json'));
+		} finally {
+			restore();
+		}
+		const retried = await invoke(server, 'POST', '/initialize', {});
+
+		assert.deepStrictEqual({
+			failed: failed.status,
+			linkAfterFailure,
+			retried: retried.status,
+			catalog: JSON.parse(await fs.readFile(join(home, 'profiles.json'), 'utf8')),
+			backups: await Promise.all((await listBackups(home)).map(backup => fs.readlink(join(home, 'backups', backup, 'profiles.json')))),
+			target: await fs.readFile(linked, 'utf8'),
+			entries: (await fs.readdir(home)).sort(),
+		}, {
+			failed: 500,
+			linkAfterFailure: linked,
+			retried: 200,
+			catalog: { ...catalog, profiles: [...catalog.profiles, { id: 'other', name: 'Recovered profile (other)' }] },
+			backups: [linked, linked],
+			target: JSON.stringify(catalog),
+			entries: ['State', 'User', 'backups', 'manifest.json', 'profiles.json'],
+		});
+	});
+
+	test('setup does not write through a link beside the files that it replaces', async function () {
+		if (isWindows) {
+			this.skip(); // Creating links needs elevated rights.
+		}
+		const home = join(testHome, 'WebUser');
+		const settings = join(home, 'User', 'settings.json');
+		await fs.mkdir(join(home, 'User'), { recursive: true });
+		await fs.writeFile(settings, 'mine');
+		for (const name of ['profiles.json.tmp', 'manifest.json.tmp']) {
+			await fs.symlink(settings, join(home, name));
+		}
+
+		const { status } = await invoke(server, 'POST', '/initialize', {});
+
+		const isLink = async (name: string) => (await fs.lstat(join(home, name))).isSymbolicLink();
+		assert.deepStrictEqual({
+			status,
+			settings: await fs.readFile(settings, 'utf8'),
+			links: [await isLink('profiles.json'), await isLink('manifest.json')],
+		}, { status: 200, settings: 'mine', links: [false, false] });
+	});
+
+	for (const [name, migration, settings] of [
+		['an empty', emptyMigration(), undefined],
+		['a populated', newMigration(), 'new'],
+	] as const) {
+		test(`replacing server data with ${name} migration moves it to one dated backup`, async () => {
+			const now = Date.UTC(2026, 11, 25, 14, 3, 12, 531);
+			await createUserData({ now: () => now });
+			const original = await readUserData(server.webUserHome);
+			// A folder with the same name must not be reused.
+			await fs.mkdir(join(server.webUserHome, 'backups', '2026-12-25T14-03-12-531Z'), { recursive: true });
+
+			const lease = await stage(migration);
+			const committed = await invoke(server, 'POST', '/commit', lease);
+
+			assert.deepStrictEqual({
+				committed: { status: committed.status, profiles: profileIds(committed) },
+				backups: await listBackups(server.webUserHome),
+				backup: await readUserData(join(server.webUserHome, 'backups', '2026-12-25T14-03-12-531Z-2')),
+				user: userFiles(await readUserData(server.webUserHome)),
+				application: await server.storageChannel!.call(null as never, 'getItems', { profile: undefined, workspace: undefined }),
+				entries: (await fs.readdir(server.webUserHome)).sort(),
+			}, {
+				committed: { status: 200, profiles: ['__default__profile__'] },
+				backups: ['2026-12-25T14-03-12-531Z', '2026-12-25T14-03-12-531Z-2'],
+				backup: original,
+				user: settings ? { 'User/settings.json': settings } : {},
+				application: settings ? [['theme', settings]] : [],
+				entries: ['State', 'User', 'backups', 'manifest.json', 'profiles.json'],
+			});
+		});
+	}
+
+	test('a failed replacement puts the previous data back and can be repeated', async () => {
+		let failAt: string | undefined;
+		await createUserData({
+			beforeReplacementStep: async step => {
+				if (step === failAt) {
+					throw Object.assign(new Error(`${step} failed`), { code: 'EBUSY' });
+				}
+			},
+		});
+		const original = await readUserData(server.webUserHome);
+		const outcomes: Record<string, unknown> = {};
+		for (failAt of REPLACEMENT_STEPS) {
+			const lease = await stage(newMigration());
+			const failed = await invoke(server, 'POST', '/commit', lease);
+			outcomes[failAt] = {
+				status: failed.status,
+				error: failed.value.error,
+				state: (await invoke(server, 'GET', '/bootstrap')).value.state,
+				preserved: JSON.stringify(await readUserData(server.webUserHome)) === JSON.stringify(original),
+				backups: await listBackups(server.webUserHome),
+				entries: (await fs.readdir(server.webUserHome)).sort(),
+			};
+		}
+		failAt = undefined;
+		const repeated = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+
+		assert.deepStrictEqual({ outcomes, repeated: repeated.status }, {
+			outcomes: Object.fromEntries(REPLACEMENT_STEPS.map(step => [step, {
+				status: 500,
+				error: `Unable to replace the server's user data (EBUSY). The server's data was not changed. The server log has the details.`,
+				state: 'uninitialized',
+				preserved: true,
+				backups: [],
+				entries: ['State', 'User', 'backups', 'profiles.json'],
+			}])),
+			repeated: 200,
+		});
+	});
+
+	test('an unfinished replacement is settled before any other operation runs', async () => {
+		const failures = new Set(['install State', 'restore User']);
+		let queued: Promise<unknown[]> | undefined;
+		const readApplication = () => server.storageChannel!.call(null as never, 'getItems', { profile: undefined, workspace: undefined })
+			.then(items => items, error => (error as Error).message);
+		await createUserData({
+			beforeReplacementStep: async step => {
+				if (failures.has(step)) {
+					// Both queues are held here, so these wait for the commit.
+					queued ??= Promise.all([readApplication(), invoke(server, 'GET', '/bootstrap')]);
+					throw Object.assign(new Error(`${step} failed`), { code: 'EBUSY' });
+				}
+			},
+		});
+		const original = await readUserData(server.webUserHome);
+		const message = `Unable to finish replacing the server's user data (EBUSY). Nothing was deleted. The server log has the details. Fix the problem on the server, then retry.`;
+
+		const failed = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+		const [blockedState, blockedBootstrap] = await queued! as [unknown, { status: number; value: { error: string } }];
+		failures.clear();
+		const [application, bootstrap] = await Promise.all([readApplication(), invoke(server, 'GET', '/bootstrap')]);
+		const backups = await listBackups(server.webUserHome);
+
+		assert.deepStrictEqual({
+			failed: { status: failed.status, error: failed.value.error },
+			blockedState,
+			blockedBootstrap: { status: blockedBootstrap.status, error: blockedBootstrap.value.error },
+			application,
+			state: bootstrap.value.state,
+			backups: backups.length,
+			backup: await readUserData(join(server.webUserHome, 'backups', backups[0])),
+		}, {
+			failed: { status: 500, error: message },
+			blockedState: message,
+			blockedBootstrap: { status: 500, error: message },
+			application: [['theme', 'new']],
+			state: 'ready',
+			backups: 1,
+			backup: original,
+		});
+	});
+
+	test('recovers from a crash at every step of a replacement and its undo', async () => {
+		// Copies of the directory just before each step, as a crash would leave it.
+		const images = new Map<string, string>();
+		const capture = async (step: string) => {
+			if (step !== 'record') { // Before that, it is an ordinary live lease.
+				const image = join(testHome, 'images', `${images.size}`);
+				await fs.cp(join(testHome, 'WebUser'), join(image, 'WebUser'), { recursive: true });
+				images.set(step, image);
+			}
+			if (step === 'publish') {
+				throw new Error(`${step} failed`);
+			}
+		};
+		await createUserData({ beforeReplacementStep: capture });
+		const original = await readUserData(server.webUserHome);
+		assert.strictEqual((await invoke(server, 'POST', '/commit', await stage(newMigration()))).status, 500);
+
+		const recover = async (image: string, options: HucodeWebUserDataServerOptions) => {
+			const home = `${image}-${options.beforeReplacementStep ? 'undone' : 'finished'}`;
+			await fs.cp(image, home, { recursive: true });
+			const recovered = createServer(options, 'server', home);
+			const { value } = await invoke(recovered, 'GET', '/bootstrap');
+			await recovered.close();
+			const live = await readUserData(recovered.webUserHome);
+			const backups = await listBackups(recovered.webUserHome);
+			const isOriginal = (data: Record<string, string>) => JSON.stringify(data) === JSON.stringify(original);
+			return {
+				state: value.state,
+				settings: live['User/settings.json'],
+				application: await readDatabase(join(recovered.stateHome, 'application', 'state.vscdb')),
+				catalog: JSON.parse(live['profiles.json']).profiles.map((profile: { id: string }) => profile.id),
+				originalIsLive: isOriginal(live),
+				originalInBackups: await Promise.all(backups.map(async backup => isOriginal(await readUserData(join(recovered.webUserHome, 'backups', backup))))),
+				staged: (await fs.readdir(recovered.webUserHome)).includes('.staging'),
+			};
+		};
+		const failToPublish = async (step: string) => {
+			if (step === 'publish') {
+				throw new Error('publish failed');
+			}
+		};
+		const outcomes: Record<string, unknown> = {};
+		for (const [step, image] of images) {
+			outcomes[step] = {
+				finished: await recover(image, {}),
+				undone: await recover(image, { beforeReplacementStep: failToPublish }),
+			};
+		}
+		// The undo removes the manifest first, so a crash can leave the stage behind.
+		const orphaned = images.get('discard')!;
+		await fs.rm(join(orphaned, 'WebUser', 'manifest.json'));
+		const orphanServer = createServer({}, 'server', orphaned);
+		const orphan = await invoke(orphanServer, 'GET', '/bootstrap');
+		const claim = await invoke(orphanServer, 'POST', '/claim', {});
+		await orphanServer.close();
+
+		assert.deepStrictEqual({
+			outcomes,
+			orphan: {
+				state: orphan.value.state,
+				preserved: JSON.stringify(await readUserData(orphanServer.webUserHome)) === JSON.stringify(original),
+				staged: await fs.readdir(join(orphanServer.webUserHome, '.staging')),
+			},
+		}, {
+			outcomes: Object.fromEntries([
+				...REPLACEMENT_STEPS.slice(1),
+				...['User', 'State', 'profiles.json'].flatMap(entry => [`uninstall ${entry}`, `restore ${entry}`]),
+				'discard',
+			].map(step => [step, {
+				finished: { state: 'ready', settings: 'new', application: [['theme', 'new']], catalog: [], originalIsLive: false, originalInBackups: [true], staged: false },
+				undone: { state: 'uninitialized', settings: 'old', application: [['theme', 'old']], catalog: ['work'], originalIsLive: true, originalInBackups: [false], staged: false },
+			}])),
+			orphan: { state: 'uninitialized', preserved: true, staged: [claim.value.owner] },
+		});
+	});
+
+	test('backs up data that appeared after a crash', async () => {
+		const now = Date.UTC(2026, 11, 25, 14, 3, 12, 531);
+		const appeared = '2026-12-25T14-03-12-531Z';
+		const settle = async (name: string, backup: string | undefined, failAt?: string) => {
+			// A crash before `User` was installed, then a new `User` at its path.
+			const home = join(testHome, name, 'WebUser');
+			const files = {
+				'manifest.json': JSON.stringify({ version: 1, state: 'committing', generation: 1, createdAt: '', lease: { owner: 'owner', expiresAt: 0 }, backup }),
+				'User/settings.json': 'late',
+				'.staging/owner/User/settings.json': 'new',
+				'.staging/owner/State/file': 'new',
+				'.staging/owner/profiles.json': JSON.stringify({ profiles: [], associations: {} }),
+				...backup ? { [`backups/${backup}/User/settings.json`]: 'old' } : {},
+			};
+			for (const [path, contents] of Object.entries(files)) {
+				await fs.mkdir(join(home, path, '..'), { recursive: true });
+				await fs.writeFile(join(home, path), contents);
+			}
+			logService.infos.length = 0;
+			const recovered = createServer({
+				now: () => now,
+				beforeReplacementStep: async step => {
+					if (step === failAt) {
+						throw new Error(`${step} failed`);
+					}
+				},
+			}, 'server', join(testHome, name));
+			const { value } = await invoke(recovered, 'GET', '/bootstrap');
+			await recovered.close();
+			const backups: Record<string, string> = {};
+			for (const folder of await listBackups(home)) {
+				backups[folder] = (await readUserData(join(home, 'backups', folder)))['User/settings.json'];
+			}
+			return {
+				state: value.state,
+				settings: (await readUserData(home))['User/settings.json'],
+				backups,
+				logged: Object.keys(backups).filter(folder => logService.infos.some(info => info.includes(join(home, 'backups', folder)))),
+			};
+		};
+
+		assert.deepStrictEqual({
+			recorded: await settle('recorded', 'first'),
+			recordedUndone: await settle('recorded-undone', 'first', 'publish'),
+			unrecorded: await settle('unrecorded', undefined),
+			unrecordedUndone: await settle('unrecorded-undone', undefined, 'publish'),
+		}, {
+			recorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late', first: 'old' }, logged: [appeared, 'first'] },
+			recordedUndone: { state: 'uninitialized', settings: 'old', backups: { [appeared]: 'late', [`${appeared}-2`]: 'new' }, logged: [appeared, `${appeared}-2`] },
+			unrecorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late' }, logged: [appeared] },
+			unrecordedUndone: { state: 'uninitialized', settings: 'late', backups: { [`${appeared}-2`]: 'new' }, logged: [`${appeared}-2`] },
+		});
+	});
+
+	test('undoing an interrupted replacement keeps files that were added to the new data', async () => {
+		const outcomes: Record<string, unknown> = {};
+		// The second failure, if any, interrupts the undo as well.
+		for (const undoFailure of [undefined, 'uninstall User', 'restore User', 'keep', 'discard']) {
+			let failing = new Set(['back up State', 'uninstall User']);
+			const beforeReplacementStep = async (step: string) => {
+				if (failing.has(step)) {
+					throw new Error(`${step} failed`);
+				}
+			};
+			await createUserData({ beforeReplacementStep });
+			const original = await readUserData(server.webUserHome);
+			await invoke(server, 'POST', '/commit', await stage(newMigration()));
+			await fs.writeFile(join(server.userHome, 'added.json'), 'added');
+
+			failing = new Set(['install State', ...undoFailure ? [undoFailure] : []]);
+			await reopenServer({ beforeReplacementStep });
+			await invoke(server, 'GET', '/bootstrap');
+			failing = new Set(['back up User', 'install State']);
+			await reopenServer({ beforeReplacementStep });
+			const { value } = await invoke(server, 'GET', '/bootstrap');
+			// Removes whatever is still staged.
+			await invoke(server, 'POST', '/claim', {});
+
+			outcomes[undoFailure ?? 'none'] = {
+				state: value.state,
+				preserved: JSON.stringify(await readUserData(server.webUserHome)) === JSON.stringify(original),
+				backups: await Promise.all((await listBackups(server.webUserHome)).map(async backup =>
+					userFiles(await readUserData(join(server.webUserHome, 'backups', backup))))),
+			};
+		}
+
+		const kept = { state: 'uninitialized', preserved: true, backups: [{ 'User/added.json': 'added', 'User/settings.json': 'new' }] };
+		assert.deepStrictEqual(outcomes, { none: kept, 'uninstall User': kept, 'restore User': kept, keep: kept, discard: kept });
+	});
+
+	test('rejects a replacement manifest with unsafe folder names', async () => {
+		const manifestPath = join(server.webUserHome, 'manifest.json');
+		await invoke(server, 'GET', '/bootstrap');
+		const results: unknown[] = [];
+		for (const [owner, backup] of [['..', 'backup'], ['owner', '../User']]) {
+			const manifest = JSON.stringify({ version: 1, state: 'committing', generation: 1, createdAt: '', lease: { owner, expiresAt: 0 }, backup });
+			await fs.writeFile(manifestPath, manifest);
+			await reopenServer();
+			const bootstrap = await invoke(server, 'GET', '/bootstrap');
+			results.push({ status: bootstrap.status, unchanged: await fs.readFile(manifestPath, 'utf8') === manifest });
+		}
+		assert.deepStrictEqual(results, [{ status: 500, unchanged: true }, { status: 500, unchanged: true }]);
+	});
+
+	test('one setup decision wins when browsers compete', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const lease = await stage(newMigration());
+		const duringClaim = await invoke(server, 'POST', '/initialize', {});
+		await fs.writeFile(join(server.userHome, 'late.json'), 'late');
+		const committed = await invoke(server, 'POST', '/commit', lease);
+		const afterCommit = await invoke(server, 'POST', '/initialize', {});
+		const [backup] = await listBackups(server.webUserHome);
+		const backedUp = await readUserData(join(server.webUserHome, 'backups', backup));
+
+		await createUserData();
+		const adoptions = await Promise.all([invoke(server, 'POST', '/initialize', {}), invoke(server, 'POST', '/initialize', {})]);
+		const claimAfterAdoption = await invoke(server, 'POST', '/claim', {});
+
+		assert.deepStrictEqual({
+			duringClaim: { status: duringClaim.status, profiles: duringClaim.value.profiles },
+			committed: committed.status,
+			afterCommit: { status: afterCommit.status, profiles: profileIds(afterCommit) },
+			backedUp,
+			adoptions: adoptions.map(adoption => ({ status: adoption.status, profiles: profileIds(adoption) })),
+			claimAfterAdoption: claimAfterAdoption.status,
+			settings: (await readUserData(server.webUserHome))['User/settings.json'],
+		}, {
+			duringClaim: { status: 409, profiles: undefined },
+			committed: 200,
+			afterCommit: { status: 409, profiles: ['__default__profile__'] },
+			backedUp: { ...original, 'User/late.json': 'late' },
+			adoptions: [{ status: 200, profiles: ['__default__profile__', 'work'] }, { status: 409, profiles: ['__default__profile__', 'work'] }],
+			claimAfterAdoption: 409,
+			settings: 'old',
+		});
+	});
+
+	test('a state database that is open during a replacement moves with its values', async () => {
+		const request = { profile: undefined, workspace: undefined };
+		const events: unknown[] = [];
+		disposables.add(server.storageChannel!.listen(null as never, 'onDidChangeStorage', request)(event => events.push(event)));
+		await server.storageChannel!.call(null as never, 'updateItems', { ...request, insert: [['theme', 'old']] });
+
+		assert.strictEqual((await invoke(server, 'POST', '/commit', await stage(emptyMigration()))).status, 200);
+		await server.storageChannel!.call(null as never, 'updateItems', { ...request, insert: [['layout', 'new']] });
+		await server.close();
+		const [backup] = await listBackups(server.webUserHome);
+
+		assert.deepStrictEqual({
+			events,
+			backup: await readDatabase(join(server.webUserHome, 'backups', backup, 'State', 'application', 'state.vscdb')),
+			live: await readDatabase(join(server.stateHome, 'application', 'state.vscdb')),
+		}, {
+			events: [{ changed: [['theme', 'old']] }, { deleted: ['theme'] }, { changed: [['layout', 'new']] }],
+			backup: [['theme', 'old']],
+			live: [['layout', 'new']],
+		});
+	});
+
+	test('a recovered replacement reports the closed state only when it installed the new state', async () => {
+		const request = { profile: undefined, workspace: undefined };
+		const failures = new Set<string>();
+		const events: unknown[] = [];
+		const recover = async (recoveryFailure?: string) => {
+			events.length = 0;
+			await createUserData({
+				beforeReplacementStep: async step => {
+					if (failures.has(step)) {
+						throw new Error(`${step} failed`);
+					}
+				},
+			});
+			disposables.add(server.storageChannel!.listen(null as never, 'onDidChangeStorage', request)(event => events.push(event)));
+			await server.storageChannel!.call(null as never, 'getItems', request);
+			failures.add('install State').add('restore User');
+			const failed = await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+			const afterFailure = [...events];
+			failures.clear();
+			if (recoveryFailure) {
+				failures.add(recoveryFailure);
+			}
+			const recovered = await invoke(server, 'GET', '/bootstrap');
+			failures.clear();
+			return { failed: failed.status, afterFailure, state: recovered.value.state, afterRecovery: [...events] };
+		};
+
+		const finished = await recover();
+		const undone = await recover('install State');
+		await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+
+		assert.deepStrictEqual({ finished, undone, afterNextCommit: events }, {
+			finished: { failed: 500, afterFailure: [], state: 'ready', afterRecovery: [{ deleted: ['theme'] }] },
+			undone: { failed: 500, afterFailure: [], state: 'uninitialized', afterRecovery: [] },
+			afterNextCommit: [{ deleted: ['theme'] }],
+		});
+	});
+
+	test('a state database that cannot be closed stops a replacement before anything moves', async () => {
+		await createUserData();
+		await readState();
+		const original = await readUserData(server.webUserHome);
+		const lease = await stage(newMigration());
+		const close = sinon.stub(SQLiteStorageDatabase.prototype, 'close').callsFake(async function (this: SQLiteStorageDatabase, ...args) {
+			close.restore();
+			await this.close(...args);
+			throw Object.assign(new Error('close failed'), { code: 'SQLITE_BUSY' });
+		});
+
+		const failed = await invoke(server, 'POST', '/commit', lease);
+		const bootstrap = await invoke(server, 'GET', '/bootstrap');
+		const userData = await readUserData(server.webUserHome);
+		const repeated = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+
+		assert.deepStrictEqual({
+			failed: { status: failed.status, error: failed.value.error },
+			state: bootstrap.value.state,
+			userData,
+			repeated: repeated.status,
+		}, {
+			failed: { status: 500, error: `Unable to replace the server's user data. The server's data was not changed. The server log has the details.` },
+			state: 'uninitialized',
+			userData: original,
+			repeated: 200,
+		});
+	});
+
+	test('an atomic rename that arrives during a replacement waits for its outcome', async () => {
+		const disk = createDiskChannel();
+		const source = join(testHome, 'source.json');
+		await fs.writeFile(source, 'acknowledged');
+		let renamed: Promise<unknown> | undefined;
+		await createUserData({
+			beforeReplacementStep: async step => {
+				if (step === 'install State') {
+					renamed = channel.call(CONNECTION, 'renameFileAtomic', [remoteUri(source), remoteUri(join(server.userHome, 'settings.json')), { overwrite: true }]);
+					// Pending only when the rename did not wait for the replacement.
+					await disk.lastCall;
+					throw new Error('install failed');
+				}
+			},
+		});
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+
+		const failed = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+		await renamed;
+
+		assert.deepStrictEqual(
+			{ failed: failed.status, settings: (await readUserData(server.webUserHome))['User/settings.json'] },
+			{ failed: 500, settings: 'acknowledged' },
+		);
+	});
+
+	test('a handle from before a replacement cannot reach the new data', async () => {
+		await createUserData();
+		const disk = createDiskChannel();
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+		const open = (name: string) => channel.call<number>(CONNECTION, 'open', [remoteUri(join(server.userHome, name)), { create: true }]);
+		const use = (command: string, ...args: unknown[]) => channel.call(CONNECTION, command, args).then(() => 'accepted', error => (error as Error).message);
+		const stale = await open('stale.txt');
+		const [descriptor] = disk.descriptors;
+		const committed = await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+		// The operating system hands out the lowest free number, so this gets to the old one.
+		const files: string[] = [];
+		while (files.length <= descriptor && !disk.descriptors.includes(descriptor, 1)) {
+			files.push(`${files.length}.txt`);
+			await open(files.at(-1)!);
+		}
+
+		assert.deepStrictEqual({
+			committed: committed.status,
+			reused: disk.descriptors.includes(descriptor, 1),
+			write: await use('write', stale, 0, VSBuffer.fromString('stale'), 0, 5),
+			read: await use('read', stale, 0, 5),
+			close: await use('close', stale),
+			contents: (await Promise.all(files.map(file => fs.readFile(join(server.userHome, file), 'utf8')))).join(''),
+		}, {
+			committed: 200,
+			reused: true,
+			write: 'WebUser file handle is unavailable.',
+			read: 'WebUser file handle is unavailable.',
+			close: 'WebUser file handle is unavailable.',
+			contents: '',
+		});
+	});
+
+	test('a managed handle has a number of its own and hides the real one', async () => {
+		const disk = createDiskChannel();
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+		const managedPath = join(server.userHome, 'settings.json');
+		const outsidePath = join(testHome, 'outside.json');
+		await invoke(server, 'POST', '/initialize', {});
+		const write = (handle: number, text: string) => channel.call(CONNECTION, 'write', [handle, 0, VSBuffer.fromString(text), 0, text.length])
+			.then(() => 'accepted', error => (error as Error).message);
+		const managed = await channel.call<number>(CONNECTION, 'open', [remoteUri(managedPath), { create: true }]);
+		const outside = await channel.call<number>(CONNECTION, 'open', [remoteUri(outsidePath), { create: true }]);
+		const [managedDescriptor, outsideDescriptor] = disk.descriptors;
+		const writer = new BufferWriter();
+		serialize(writer, managed);
+
+		assert.deepStrictEqual({
+			outsideIsUnchanged: outside === outsideDescriptor,
+			managedIsUnchanged: managed === managedDescriptor,
+			afterIpc: deserialize(new BufferReader(writer.buffer)),
+			descriptor: await write(managedDescriptor, 'guess'),
+			managed: await write(deserialize(new BufferReader(writer.buffer)), 'managed'),
+			outside: await write(outside, 'outside'),
+			closed: await Promise.all([managed, outside].map(handle => channel.call(CONNECTION, 'close', [handle]))),
+			contents: [await fs.readFile(managedPath, 'utf8'), await fs.readFile(outsidePath, 'utf8')],
+		}, {
+			outsideIsUnchanged: true,
+			managedIsUnchanged: false,
+			afterIpc: managed,
+			descriptor: 'WebUser file handle is unavailable.',
+			managed: 'accepted',
+			outside: 'accepted',
+			closed: [undefined, undefined],
+			contents: ['managed', 'outside'],
+		});
+	});
+
+	test('a file handle that cannot be closed stops a replacement before anything moves', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const delegate = new RecordingFileSystemChannel<object>(95);
+		delegate.handlers.set('close', () => { throw new Error('close failed'); });
+		const channel = server.createFileSystemChannel(delegate, () => createURITransformer('test'));
+		const settings = URI.from({ scheme: Schemas.vscodeRemote, authority: 'test', path: URI.file(join(server.userHome, 'settings.json')).path });
+		await channel.call({ remoteAuthority: 'test' }, 'open', [settings, {}]);
+
+		const failed = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+		const bootstrap = await invoke(server, 'GET', '/bootstrap');
+		const userData = await readUserData(server.webUserHome);
+		const repeated = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+
+		assert.deepStrictEqual({
+			failed: { status: failed.status, error: failed.value.error },
+			state: bootstrap.value.state,
+			userData,
+			closed: delegate.closeHandles,
+			repeated: repeated.status,
+		}, {
+			failed: { status: 500, error: `Unable to replace the server's user data. The server's data was not changed. The server log has the details.` },
+			state: 'uninitialized',
+			userData: original,
+			closed: [95],
+			repeated: 200,
+		});
+	});
+
+	test('setup serves restored state although an earlier database is still open', async function () {
+		if (isWindows) {
+			this.skip(); // An open database cannot be deleted there.
+		}
+		const request = { profile: undefined, workspace: undefined };
+		const restored = join(testHome, 'restored');
+		await createUserData();
+		await fs.cp(server.webUserHome, restored, { recursive: true });
+		await invoke(server, 'POST', '/initialize', {});
+		await server.storageChannel!.call(null as never, 'updateItems', { ...request, insert: [['theme', 'stale']] });
+
+		await fs.rm(server.webUserHome, { recursive: true });
+		await fs.cp(restored, server.webUserHome, { recursive: true });
+		// SQLite refuses to write to a replaced file, which marks the open database as erroneous.
+		await server.storageChannel!.call(null as never, 'updateItems', { ...request, insert: [['theme', 'lost']] });
+		const initialized = await invoke(server, 'POST', '/initialize', {});
+
+		assert.deepStrictEqual(
+			{ status: initialized.status, state: await readState() },
+			{ status: 200, state: { application: [['theme', 'old']], profile: [['layout', 'old']], workspace: [['editors', 'old']] } },
+		);
+	});
+
+	test('a backup can be restored by moving its entries back', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const home = server.webUserHome;
+		await invoke(server, 'POST', '/commit', await stage(newMigration()));
+		await server.close();
+		server.dispose();
+		const [backup] = await listBackups(home);
+		await fs.mkdir(join(testHome, 'aside'));
+		for (const entry of ['User', 'State', 'profiles.json', 'manifest.json']) {
+			await fs.rename(join(home, entry), join(testHome, 'aside', entry));
+		}
+		for (const entry of await fs.readdir(join(home, 'backups', backup))) {
+			await fs.rename(join(home, 'backups', backup, entry), join(home, entry));
+		}
+		server = createServer();
+
+		const before = await invoke(server, 'GET', '/bootstrap');
+		const initialized = await invoke(server, 'POST', '/initialize', {});
+		await server.profilesService!.cleanUp();
+
+		assert.deepStrictEqual({
+			hasExistingData: before.value.hasExistingData,
+			profiles: profileIds(initialized),
+			userData: await readUserData(home),
+		}, {
+			hasExistingData: true,
+			profiles: ['__default__profile__', 'work'],
+			userData: original,
+		});
 	});
 
 	test('resets shared server data without returning to uninitialized state', async () => {
-		const initialized = await invoke(server, 'POST', '/initialize-empty', {});
+		const initialized = await invoke(server, 'POST', '/initialize', {});
 		const initialGeneration = initialized.value.generation as number;
 		await fs.writeFile(join(testHome, 'WebUser', 'User', 'settings.json'), '{}');
 		await server.storageChannel!.call(null as never, 'updateItems', {
@@ -435,7 +1438,7 @@ suite('HucodeWebUserDataServer', () => {
 			return toDisposable(() => activeLeases--);
 		};
 		await reopenServer({ acquireOperationLease });
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = server.createProfilesChannel(() => DefaultURITransformer);
 		const createStarted = new DeferredPromise<void>();
 		const allowCreate = new DeferredPromise<void>();
@@ -524,7 +1527,7 @@ suite('HucodeWebUserDataServer', () => {
 				leaseWaiters.shift()?.();
 				return toDisposable(() => undefined);
 			},
-			beforeCommitRemoval: async () => {
+			beforeCommit: async () => {
 				commitPaused.complete();
 				await releaseCommit.p;
 			},
@@ -599,7 +1602,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('serves profile hooks from the catalog loaded before first use', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		await server.createProfilesChannel(() => DefaultURITransformer).call(null, 'createProfile', ['work', 'Work']);
 		await reopenServer();
 		assert.strictEqual((await invoke(server, 'GET', '/bootstrap')).value.state, 'ready');
@@ -616,7 +1619,7 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('resolves a profile change only after its catalog write is durable', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = server.createProfilesChannel(() => DefaultURITransformer);
 		const catalogPath = join(testHome, 'WebUser', 'profiles.json');
 		let catalogAtResolution: { profiles: { id: string }[] } | undefined;
@@ -630,20 +1633,22 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('rejects and reverts a profile change whose catalog write fails', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = server.createProfilesChannel(() => DefaultURITransformer);
 		const catalogPath = join(testHome, 'WebUser', 'profiles.json');
-		const temporaryPath = `${catalogPath}.tmp`;
 		const events: DidChangeProfilesEvent[] = [];
 		const listener = channel.listen<DidChangeProfilesEvent>(null, 'onDidChangeProfiles')(event => events.push(event));
-		await fs.mkdir(temporaryPath);
+		const restore = failCatalogReplacement();
 
-		await assert.rejects(
-			channel.call(null, 'createProfile', ['work', 'Work']),
-			error => (error as NodeJS.ErrnoException).code === 'EISDIR',
-		);
-		listener.dispose();
-		await fs.rm(temporaryPath, { recursive: true });
+		try {
+			await assert.rejects(
+				channel.call(null, 'createProfile', ['work', 'Work']),
+				error => (error as NodeJS.ErrnoException).code === 'EBUSY',
+			);
+		} finally {
+			listener.dispose();
+			restore();
+		}
 
 		const ids = (profiles: readonly { id: string }[] | undefined) => profiles?.map(profile => profile.id);
 		assert.deepStrictEqual({
@@ -673,7 +1678,7 @@ suite('HucodeWebUserDataServer', () => {
 				}
 			},
 		});
-		await invoke(server, 'POST', '/initialize-empty', {});
+		await invoke(server, 'POST', '/initialize', {});
 		const channel = server.createProfilesChannel(() => DefaultURITransformer);
 		const events: DidChangeProfilesEvent[] = [];
 		const listener = channel.listen<DidChangeProfilesEvent>(null, 'onDidChangeProfiles')(event => events.push(event));
@@ -703,21 +1708,23 @@ suite('HucodeWebUserDataServer', () => {
 	});
 
 	test('close waits for a pending catalog write and reports its failure', async () => {
-		await invoke(server, 'POST', '/initialize-empty', {});
-		const temporaryPath = join(testHome, 'WebUser', 'profiles.json.tmp');
-		await fs.mkdir(temporaryPath);
-		// A direct service call is not flushed by a channel call, so its write
-		// is still pending when close starts.
-		await server.profilesService!.createNamedProfile('Work');
+		await invoke(server, 'POST', '/initialize', {});
+		const restore = failCatalogReplacement();
+		try {
+			// A direct service call is not flushed by a channel call, so its write
+			// is still pending when close starts.
+			await server.profilesService!.createNamedProfile('Work');
 
-		await assert.rejects(
-			server.close(),
-			error => error instanceof AggregateError &&
-				error.errors.some(cause => (cause as NodeJS.ErrnoException).code === 'EISDIR'),
-		);
+			await assert.rejects(
+				server.close(),
+				error => error instanceof AggregateError &&
+					error.errors.some(cause => (cause as NodeJS.ErrnoException).code === 'EBUSY'),
+			);
+		} finally {
+			restore();
+		}
 		assert.deepStrictEqual(server.profilesService!.profiles.map(profile => profile.id), ['__default__profile__']);
 		server.dispose();
-		await fs.rm(temporaryPath, { recursive: true });
 		server = createServer();
 	});
 
@@ -733,7 +1740,7 @@ suite('HucodeWebUserDataServer', () => {
 		});
 
 		assert.strictEqual(upload.status, 500);
-		assert.strictEqual(upload.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(upload.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.ok(!JSON.stringify(upload.value).includes(testHome));
 		assert.ok(logService.errors.some(args => args.includes(failure)), 'the original failure must be logged server-side');
 	});
@@ -848,7 +1855,7 @@ suite('HucodeWebUserDataServer', () => {
 
 		assert.deepStrictEqual(
 			delegate.calls.filter(call => call.command === 'close').map(call => ({ context: call.context, handle: (call.arg as [number])[0] })),
-			[{ context: firstContext, handle: firstHandle }],
+			[{ context: firstContext, handle: 41 }],
 		);
 		await channel.call(secondContext, 'read', [secondHandle, 0, 1]);
 	});
@@ -871,7 +1878,7 @@ suite('HucodeWebUserDataServer', () => {
 		const cleanup = channel.releaseConnection(context);
 		releaseOpen.complete();
 
-		assert.strictEqual(await opening, 51);
+		await opening;
 		await cleanup;
 		assert.deepStrictEqual(delegate.closeHandles, [51]);
 	});
@@ -971,7 +1978,7 @@ suite('HucodeWebUserDataServer', () => {
 		const closing = server.close();
 		releaseOpen.complete();
 
-		assert.strictEqual(await opening, 81);
+		await opening;
 		await closing;
 		await channel.releaseConnection(context);
 		assert.deepStrictEqual(delegate.closeHandles, [81]);
@@ -1039,9 +2046,35 @@ suite('HucodeWebUserDataServer', () => {
 
 class RecordingLogService extends NullLogService {
 	readonly errors: unknown[][] = [];
+	readonly infos: string[] = [];
 
 	override error(message: string | Error, ...args: unknown[]): void {
 		this.errors.push([message, ...args]);
+	}
+
+	override info(message: string): void {
+		this.infos.push(message);
+	}
+}
+
+/** Records the file descriptors that the real provider hands out. */
+class RecordingDiskChannel implements IServerChannel<RemoteAgentConnectionContext> {
+	readonly descriptors: number[] = [];
+	lastCall: Promise<unknown> | undefined;
+
+	constructor(private readonly channel: RemoteAgentFileSystemProviderChannel) { }
+
+	async call<T>(context: RemoteAgentConnectionContext, command: string, arg?: unknown): Promise<T> {
+		const result = this.channel.call<T>(context, command, arg as unknown[]);
+		this.lastCall = result;
+		if (command === 'open') {
+			this.descriptors.push(await result as number);
+		}
+		return result;
+	}
+
+	listen<T>(context: RemoteAgentConnectionContext, event: string, arg?: unknown): Event<T> {
+		return this.channel.listen<T>(context, event, arg as unknown[]);
 	}
 }
 
@@ -1073,6 +2106,65 @@ class RecordingFileSystemChannel<TContext> implements IServerChannel<TContext> {
 	listen<T>(): Event<T> {
 		return Event.None;
 	}
+}
+
+/** Returns the URI that a client connected to the authority `test` uses for a path on the server. */
+function remoteUri(path: string): URI {
+	return URI.from({ scheme: Schemas.vscodeRemote, authority: 'test', path: URI.file(path).path });
+}
+
+function emptyMigration(): HucodeWebUserDataMigration {
+	return { files: [], profiles: [], associations: {}, state: [] };
+}
+
+function newMigration(): HucodeWebUserDataMigration {
+	return {
+		...emptyMigration(),
+		files: [{ path: '/User/settings.json', contents: Buffer.from('new').toString('base64') }],
+		state: [{ id: 'global', items: [['theme', 'new']] }],
+	};
+}
+
+/** Reads every file of `User`, `State` and `profiles.json` below a folder. Databases are represented by a hash. */
+async function readUserData(root: string): Promise<Record<string, string>> {
+	const result: Record<string, string> = {};
+	const read = async (relativePath: string): Promise<void> => {
+		const path = join(root, relativePath);
+		const stat = await fs.stat(path).catch(() => undefined);
+		if (stat?.isDirectory()) {
+			for (const child of (await fs.readdir(path)).sort()) {
+				await read(`${relativePath}/${child}`);
+			}
+		} else if (stat) {
+			const contents = await fs.readFile(path);
+			result[relativePath] = relativePath.startsWith('State/') ? createHash('sha256').update(contents).digest('hex') : contents.toString();
+		}
+	};
+	for (const entry of ['User', 'State', 'profiles.json']) {
+		await read(entry);
+	}
+	return result;
+}
+
+function userFiles(data: Record<string, string>): Record<string, string> {
+	return Object.fromEntries(Object.entries(data).filter(([path]) => path.startsWith('User/')));
+}
+
+async function listBackups(webUserHome: string): Promise<string[]> {
+	return (await fs.readdir(join(webUserHome, 'backups')).catch(() => [])).sort();
+}
+
+async function readDatabase(path: string): Promise<[string, string][]> {
+	const database = new SQLiteStorageDatabase(path);
+	try {
+		return [...await database.getItems()];
+	} finally {
+		await database.close();
+	}
+}
+
+function profileIds(response: { value: Record<string, unknown> }): string[] | undefined {
+	return (response.value.profiles as { id: string }[] | undefined)?.map(profile => profile.id);
 }
 
 async function invoke(

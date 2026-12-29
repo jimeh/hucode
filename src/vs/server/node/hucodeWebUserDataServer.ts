@@ -24,16 +24,24 @@ import type { RemoteAgentConnectionContext } from '../../platform/remote/common/
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
 import type { IUserDataProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { HucodeWebUserDataProfilesChannel, HucodeWebUserDataProfilesService, validateWebProfileCatalog } from './hucodeWebUserDataProfiles.js';
-import { HucodeWebUserDataStorageHost } from './hucodeWebUserDataStorage.js';
+import { backupPath, copyLinkToBackup, holdsUserData, inspectEntry, installStagedData, isInBackup, isStageComplete, moveStageToBackup, moveToBackup, replaceFile, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
+import { HucodeWebUserDataStorageHost, isSafeProfileId as isSafePathSegment } from './hucodeWebUserDataStorage.js';
 
 export const HUCODE_WEB_USER_DATA_API_PATH = '/_hucode/user-data';
 const MANIFEST_VERSION = 1;
 const DEFAULT_LEASE_MS = 60_000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** File descriptors are 32-bit integers, so no handle from here on can be one. */
+const FIRST_MANAGED_HANDLE = 2 ** 32;
 
 export interface HucodeWebUserDataManifest {
 	readonly version: number;
-	readonly state: 'staging' | 'ready';
+	/**
+	 * `committing` means that staged data is replacing the live data. The
+	 * layout on disk shows how far that got, and it is settled before any other
+	 * operation runs.
+	 */
+	readonly state: 'staging' | 'committing' | 'ready';
 	readonly generation: number;
 	readonly createdAt: string;
 	readonly lastMigrationAt?: string;
@@ -41,6 +49,8 @@ export interface HucodeWebUserDataManifest {
 		readonly owner: string;
 		readonly expiresAt: number;
 	};
+	/** While `committing`, the name of the backup folder for the replaced data. */
+	readonly backup?: string;
 }
 
 export interface HucodeWebUserDataMigration {
@@ -67,8 +77,10 @@ export interface HucodeWebUserDataServerOptions {
 	readonly leaseMs?: number;
 	/** Internal test hook for pausing a fully staged upload before its lease refresh. */
 	readonly beforeUploadLeaseRefresh?: () => Promise<void>;
-	/** Internal test hook for pausing a commit after its lease and upload checks, before its first removal. */
-	readonly beforeCommitRemoval?: () => Promise<void>;
+	/** Internal test hook for pausing a commit after its lease and upload checks, before it changes anything. */
+	readonly beforeCommit?: () => Promise<void>;
+	/** Internal test hook for failing or observing the disk before each step of a replacement. */
+	readonly beforeReplacementStep?: (step: string) => Promise<void>;
 	/** Internal test hook for pausing or failing WebUser directory initialization. */
 	readonly beforeInitialize?: () => Promise<void>;
 	/** Internal test hook for failing individual profile catalog writes. */
@@ -241,6 +253,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 							generation: manifest?.generation ?? 0,
 							leaseExpiresAt: manifest?.lease?.expiresAt,
 							profiles: manifest?.state === 'ready' ? this.profilesService!.profiles : undefined,
+							hasExistingData: manifest ? undefined : await holdsUserData(this.webUserHome),
 						};
 					});
 					respondJson(res, 200, result);
@@ -274,8 +287,8 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 					return true;
 				}
 
-				if (req.method === 'POST' && pathname === `${HUCODE_WEB_USER_DATA_API_PATH}/initialize-empty`) {
-					const result = await this.queueOperation(() => this.initializeEmpty());
+				if (req.method === 'POST' && pathname === `${HUCODE_WEB_USER_DATA_API_PATH}/initialize`) {
+					const result = await this.queueOperation(() => this.initialize());
 					respondJson(res, result.committed ? 200 : 409, result);
 					return true;
 				}
@@ -292,9 +305,12 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 					respondJson(res, 503, { error: error.message });
 				} else if (error instanceof HucodeWebUserDataRequestError) {
 					respondJson(res, 400, { error: error.message });
+				} else if (error instanceof HucodeWebUserDataReplacementError) {
+					this.logService.error(error.message, error.cause);
+					respondJson(res, 500, { error: error.message });
 				} else {
 					this.logService.error('Unexpected serve-web user-data request failure.', error);
-					respondJson(res, 500, { error: 'Unable to complete the serve-web user-data request.' });
+					respondJson(res, 500, { error: 'Unable to complete the serve-web user-data request. The server log has the details.' });
 				}
 			}
 			return true;
@@ -309,13 +325,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			this.closePromise = (async () => {
 				await this.operations.whenIdle();
 				await this.initialization?.catch(() => undefined);
-				const errors: unknown[] = [];
-				const handleResults = await Promise.allSettled(this.closeFileSystemChannels.map(close => close()));
-				for (const result of handleResults) {
-					if (result.status === 'rejected') {
-						errors.push(result.reason);
-					}
-				}
+				const errors = await this.closeTrackedFileHandles();
 				try {
 					await this.storageHost?.close();
 				} catch (error) {
@@ -353,6 +363,12 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		);
 	}
 
+	/** Closes every tracked WebUser file handle and returns the failures. */
+	private async closeTrackedFileHandles(): Promise<unknown[]> {
+		const results = await Promise.allSettled(this.closeFileSystemChannels.map(close => close()));
+		return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+	}
+
 	private queueOperation<T>(operation: () => Promise<T>): Promise<T> {
 		if (this.closing) {
 			return Promise.reject(new HucodeWebUserDataServerClosingError());
@@ -369,10 +385,10 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 	}
 
 	/**
-	 * Creates the WebUser directory and warms the profile catalog cache. A
-	 * failed directory creation rejects the waiting operation and is retried by
-	 * the next one; a missing or unreadable catalog is reported by the
-	 * operations that need it.
+	 * Creates the WebUser directory, settles an unfinished replacement and warms
+	 * the profile catalog cache. A failure of the first two rejects the waiting
+	 * operation and is retried by the next one; a missing or unreadable catalog
+	 * is reported by the operations that need it.
 	 */
 	private whenInitialized(): Promise<void> {
 		if (this.initialized) {
@@ -382,6 +398,9 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			try {
 				await this.options.beforeInitialize?.();
 				await fs.promises.mkdir(this.webUserHome, { recursive: true, mode: 0o700 });
+				if (this.enabled) {
+					await this.recoverReplacement();
+				}
 				this.initialized = true;
 			} finally {
 				if (!this.initialized) {
@@ -427,18 +446,20 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 	private async claim(): Promise<{ claimed: boolean; owner?: string; generation: number; expiresAt?: number }> {
 		await this.recoverExpiredLease();
 		const current = await this.readManifest();
-		if (current?.state === 'ready' || current?.state === 'staging') {
+		if (current) {
 			return { claimed: false, generation: current.generation, expiresAt: current.lease?.expiresAt };
 		}
 		const owner = generateUuid();
-		const generation = (current?.generation ?? 0) + 1;
+		const generation = 1;
 		const expiresAt = this.now() + this.leaseMs;
+		// Without a manifest, whatever is staged belongs to an abandoned setup.
+		await this.removeStage();
 		await fs.promises.mkdir(join(this.stagingHome, owner), { recursive: true, mode: 0o700 });
 		await this.writeManifest({
 			version: MANIFEST_VERSION,
 			state: 'staging',
 			generation,
-			createdAt: current?.createdAt ?? new Date().toISOString(),
+			createdAt: new Date().toISOString(),
 			lease: { owner, expiresAt },
 		});
 		return { claimed: true, owner, generation, expiresAt };
@@ -460,8 +481,13 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		}
 		const profileIds = new Set(catalog.profiles.map(profile => profile.id));
 		const stage = join(this.stagingHome, manifest.lease!.owner);
+		const catalogPath = join(stage, 'profiles.json');
+		// Removed first, because its presence proves that an upload is complete
+		// and removing the rest of an earlier one can fail halfway.
+		await fs.promises.rm(catalogPath, { force: true });
 		await fs.promises.rm(stage, { recursive: true, force: true });
-		await fs.promises.mkdir(stage, { recursive: true, mode: 0o700 });
+		await fs.promises.mkdir(join(stage, 'User'), { recursive: true, mode: 0o700 });
+		await fs.promises.mkdir(join(stage, 'State'), { recursive: true, mode: 0o700 });
 
 		for (const file of migration.files) {
 			const relative = validateMigratedFilePath(file.path);
@@ -469,8 +495,6 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			await fs.promises.mkdir(join(target, '..'), { recursive: true, mode: 0o700 });
 			await fs.promises.writeFile(target, Buffer.from(file.contents, 'base64'), { mode: 0o600 });
 		}
-
-		await fs.promises.writeFile(join(stage, 'profiles.json'), JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
 
 		for (const state of migration.state) {
 			const databasePath = resolveMigratedStatePath(join(stage, 'State'), state.id, profileIds);
@@ -492,6 +516,10 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			}
 		}
 
+		// Put in place last and in one step, because its presence proves that
+		// the upload is complete.
+		await replaceFile(catalogPath, JSON.stringify(catalog, undefined, 2));
+
 		await this.options.beforeUploadLeaseRefresh?.();
 		const current = await this.readManifest();
 		if (current?.state !== 'staging' || !current.lease || current.generation !== manifest.generation || current.lease.owner !== manifest.lease?.owner) {
@@ -510,57 +538,251 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		return { generation: manifest.generation, expiresAt };
 	}
 
+	/**
+	 * Replaces the server's user data with the staged upload. Data that is
+	 * already in place moves to a dated backup folder, so this never deletes it.
+	 */
 	private async commit(owner: unknown, generation: unknown): Promise<{ committed: boolean; generation: number; profiles?: readonly IUserDataProfile[] }> {
 		// Every caller runs inside queueOperation, so no other lease operation
-		// can interleave between the lease assertion and the removals below.
+		// can interleave between the lease assertion and the moves below.
 		const manifest = await this.readManifest();
 		if (manifest?.state === 'ready') {
 			await this.profilesService!.ensureCatalogReady();
 			return { committed: false, generation: manifest.generation, profiles: this.profilesService!.profiles };
 		}
 		const claimed = await this.assertLease(owner, generation);
-		const stage = join(this.stagingHome, claimed.lease!.owner);
-		if (!await pathExists(join(stage, 'profiles.json'))) {
+		if (!await isStageComplete(join(this.stagingHome, claimed.lease!.owner))) {
 			throw new HucodeWebUserDataRequestError('Migration upload is incomplete.');
 		}
-		await this.options.beforeCommitRemoval?.();
+		await this.options.beforeCommit?.();
 
-		await fs.promises.rm(this.userHome, { recursive: true, force: true });
-		await fs.promises.rm(this.stateHome, { recursive: true, force: true });
-		await fs.promises.rm(join(this.webUserHome, 'profiles.json'), { force: true });
-		await fs.promises.rename(join(stage, 'User'), this.userHome).catch(async error => {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			await fs.promises.mkdir(this.userHome, { recursive: true, mode: 0o700 });
-		});
-		await fs.promises.rename(join(stage, 'State'), this.stateHome).catch(async error => {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			await fs.promises.mkdir(this.stateHome, { recursive: true, mode: 0o700 });
-		});
-		await fs.promises.rename(join(stage, 'profiles.json'), join(this.webUserHome, 'profiles.json'));
-		await this.writeManifest({
-			version: MANIFEST_VERSION,
-			state: 'ready',
-			generation: claimed.generation,
-			createdAt: claimed.createdAt,
-			lastMigrationAt: new Date().toISOString(),
-		});
-		await fs.promises.rm(this.stagingHome, { recursive: true, force: true });
-		await this.profilesService!.reload();
+		try {
+			await this.storageHost!.replaceState(async () => {
+				const errors = await this.closeTrackedFileHandles();
+				if (errors.length > 0) {
+					throw new AggregateError(errors, 'Unable to close open WebUser files.');
+				}
+				try {
+					await this.settleReplacement(claimed);
+				} catch (error) {
+					if (error instanceof HucodeWebUserDataReplacementError && !error.undone) {
+						// Cleared while the storage queue is still held, so that
+						// recovery runs before any other operation.
+						this.initialized = false;
+						this.initialization = undefined;
+					}
+					throw error;
+				}
+				await this.reloadCatalog();
+			});
+		} catch (error) {
+			if (error instanceof HucodeWebUserDataReplacementError) {
+				throw error;
+			}
+			// An open file or database could not be closed, so nothing has moved.
+			await this.discardClaim();
+			throw new HucodeWebUserDataReplacementError(true, error);
+		}
+		await this.profilesService!.ensureCatalogReady();
 		return { committed: true, generation: claimed.generation, profiles: this.profilesService!.profiles };
 	}
 
-	private async initializeEmpty(): Promise<{ committed: boolean; generation: number; profiles?: readonly IUserDataProfile[] }> {
+	/**
+	 * Finishes a replacement, or puts everything back when that fails. Both
+	 * directions read only the disk and the recorded backup name, so this serves
+	 * a new commit as well as one that was interrupted at any point. Rejects
+	 * with a {@link HucodeWebUserDataReplacementError} unless the new data is in
+	 * place.
+	 */
+	private async settleReplacement(claimed: HucodeWebUserDataManifest): Promise<void> {
+		const stage = join(this.stagingHome, claimed.lease!.owner);
+		const interrupted = claimed.state === 'committing';
+		const beforeStep = async (step: string) => this.options.beforeReplacementStep?.(step);
+		let manifest = claimed;
+		let additionalBackup: string | undefined;
+		try {
+			if (manifest.state !== 'committing') {
+				manifest = {
+					...manifest,
+					state: 'committing',
+					backup: await holdsUserData(this.webUserHome) ? await this.reserveBackupFolder() : undefined,
+				};
+				await beforeStep('record');
+				await this.writeManifest(manifest);
+			}
+			await installStagedData(this.webUserHome, stage, async entry => {
+				if (!manifest.backup) {
+					// Recorded before the first move, because undoing looks there.
+					manifest = { ...manifest, backup: await this.reserveBackupFolder() };
+					await this.writeManifest(manifest);
+				} else if (await isInBackup(this.webUserHome, manifest.backup, entry)) {
+					// The entry appeared after its predecessor was backed up.
+					additionalBackup ??= await this.reserveBackupFolder();
+					return additionalBackup;
+				}
+				return manifest.backup!;
+			}, beforeStep);
+			await beforeStep('publish');
+			await this.writeManifest({
+				version: MANIFEST_VERSION,
+				state: 'ready',
+				generation: manifest.generation,
+				createdAt: manifest.createdAt,
+				lastMigrationAt: new Date().toISOString(),
+			});
+		} catch (error) {
+			throw await this.undoReplacement(stage, interrupted, manifest.backup, additionalBackup, error);
+		}
+		// The replacement is final from here on, so nothing below may undo it.
+		await this.removeStage();
+		for (const backup of [manifest.backup, additionalBackup]) {
+			if (backup) {
+				this.logBackup(backup);
+			}
+		}
+	}
+
+	private logBackup(backup: string): void {
+		this.logService.info(`Moved the previous serve-web user data to ${backupPath(this.webUserHome, backup)}.`);
+	}
+
+	/** Puts the previous data back in place and returns the error to report. */
+	private async undoReplacement(stage: string, interrupted: boolean, backup: string | undefined, additionalBackup: string | undefined, error: unknown): Promise<HucodeWebUserDataReplacementError> {
+		const beforeStep = async (step: string) => this.options.beforeReplacementStep?.(step);
+		if (additionalBackup) {
+			// Undoing restores only from the recorded folder, so data in this one
+			// stays there. The folder is empty when the move into it failed.
+			await fs.promises.rmdir(backupPath(this.webUserHome, additionalBackup)).catch(() => this.logBackup(additionalBackup));
+		}
+		try {
+			await restorePreviousData(this.webUserHome, stage, backup, beforeStep);
+			if (interrupted) {
+				// The staged data was live while nothing guarded it, so the user
+				// can have added files to it. This is the last move, so a missing
+				// stage tells recoverReplacement() that everything is back.
+				await beforeStep('keep');
+				const kept = await moveStageToBackup(this.webUserHome, stage, this.now());
+				this.logService.info(`Kept the data of an undone serve-web replacement in ${backupPath(this.webUserHome, kept)}.`);
+			}
+			await beforeStep('discard');
+			await this.discardClaim();
+		} catch (undoError) {
+			return new HucodeWebUserDataReplacementError(false, undoError, error);
+		}
+		await this.removeEmptiedBackup(backup);
+		return new HucodeWebUserDataReplacementError(true, error);
+	}
+
+	/** Removes the backup folder of an undone replacement. Anything that is still in there makes this fail. */
+	private async removeEmptiedBackup(backup: string | undefined): Promise<void> {
+		if (backup) {
+			await fs.promises.rmdir(backupPath(this.webUserHome, backup)).catch(error => this.logService.warn('Unable to remove an unused serve-web backup folder.', error));
+		}
+	}
+
+	/**
+	 * Settles a replacement that a crash or a failed undo left unfinished. Runs
+	 * during initialization, which every server and storage operation awaits, so
+	 * it needs neither queue and must not wait for one.
+	 */
+	private async recoverReplacement(): Promise<void> {
+		let manifest: HucodeWebUserDataManifest | undefined;
+		try {
+			manifest = await this.readManifest();
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code) {
+				// The file could not be read, so it may describe a replacement.
+				throw error;
+			}
+			return; // Corrupt, which the operations that need it report.
+		}
+		if (manifest?.state !== 'committing') {
+			return;
+		}
+		if (await inspectEntry(join(this.stagingHome, manifest.lease!.owner)) === 'absent') {
+			// An undo stopped after its last move. Only the manifest is left.
+			await this.discardClaim();
+			await this.removeEmptiedBackup(manifest.backup);
+			await this.reloadCatalog();
+			return;
+		}
+		let replaced = true;
+		try {
+			await this.settleReplacement(manifest);
+		} catch (error) {
+			if (!(error instanceof HucodeWebUserDataReplacementError) || !error.undone) {
+				throw error;
+			}
+			replaced = false;
+			this.logService.warn('Undid an interrupted replacement of the serve-web user data.', error.cause);
+		}
+		await this.reloadCatalog();
+		if (replaced) {
+			this.storageHost!.reportStateReplaced();
+		}
+	}
+
+	/**
+	 * Sets up a server for a browser without data of its own. User data that is
+	 * already on the server stays in place and becomes the active data.
+	 */
+	private async initialize(): Promise<{ committed: boolean; generation: number; profiles?: readonly IUserDataProfile[] }> {
 		await this.recoverExpiredLease();
 		const current = await this.readManifest();
-		if (current?.state === 'ready' || current?.state === 'staging') {
+		if (current) {
 			if (current.state === 'ready') {
 				await this.profilesService!.ensureCatalogReady();
 			}
 			return { committed: false, generation: current.generation, profiles: current.state === 'ready' ? this.profilesService!.profiles : undefined };
 		}
-		const claim = await this.claim();
-		await this.upload(claim.owner, claim.generation, { files: [], profiles: [], associations: {}, state: [] });
-		return this.commit(claim.owner, claim.generation);
+		const generation = 1;
+		// Every step can be repeated, so a crash before the manifest is
+		// published only means that setup runs again.
+		await this.storageHost!.runWithStateClosed(async () => {
+			await fs.promises.mkdir(this.userHome, { recursive: true, mode: 0o700 });
+			await fs.promises.mkdir(this.stateHome, { recursive: true, mode: 0o700 });
+			let backup: string | undefined;
+			await this.profilesService!.adoptCatalog(async relativePath => {
+				backup ??= await this.reserveBackupFolder();
+				await moveToBackup(this.webUserHome, backup, relativePath);
+				this.logService.warn(`Moved serve-web user data that setup could not keep in place to ${backupPath(this.webUserHome, backup, relativePath)}.`);
+			}, async relativePath => {
+				backup ??= await this.reserveBackupFolder();
+				await copyLinkToBackup(this.webUserHome, backup, relativePath);
+				this.logService.info(`Copied a serve-web user data link that setup replaces to ${backupPath(this.webUserHome, backup, relativePath)}.`);
+			});
+			await this.writeManifest({
+				version: MANIFEST_VERSION,
+				state: 'ready',
+				generation,
+				createdAt: new Date().toISOString(),
+			});
+			await this.removeStage();
+			await this.reloadCatalog();
+		});
+		await this.profilesService!.ensureCatalogReady();
+		return { committed: true, generation, profiles: this.profilesService!.profiles };
+	}
+
+	/** Reloads the catalog. A failure is reported by the next operation that needs the catalog. */
+	private async reloadCatalog(): Promise<void> {
+		await this.profilesService!.reload().catch(() => undefined);
+	}
+
+	private reserveBackupFolder(): Promise<string> {
+		return reserveBackupFolder(this.webUserHome, this.now());
+	}
+
+	/** Returns to the uninitialized state. Removing the manifest is the step that decides it. */
+	private async discardClaim(): Promise<void> {
+		await fs.promises.rm(this.manifestPath, { force: true });
+		await this.removeStage();
+	}
+
+	/** Removes staged uploads. Leftovers are harmless, because the next claim removes them. */
+	private async removeStage(): Promise<void> {
+		await fs.promises.rm(this.stagingHome, { recursive: true, force: true })
+			.catch(error => this.logService.warn('Unable to remove staged serve-web user data.', error));
 	}
 
 	private async reset(): Promise<{ reset: true; generation: number; profiles: readonly IUserDataProfile[] }> {
@@ -600,18 +822,22 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		if (manifest?.state !== 'staging' || (manifest.lease?.expiresAt ?? 0) > this.now()) {
 			return;
 		}
-		await fs.promises.rm(this.stagingHome, { recursive: true, force: true });
-		await fs.promises.rm(this.manifestPath, { force: true });
+		await this.discardClaim();
 	}
 
 	/**
 	 * Reads the manifest. Callers run inside queueOperation, which serializes
-	 * every manifest reader and writer.
+	 * every manifest reader and writer, or during the initialization that
+	 * queueOperation awaits.
 	 */
 	private async readManifest(): Promise<HucodeWebUserDataManifest | undefined> {
 		try {
 			const manifest = JSON.parse(await fs.promises.readFile(this.manifestPath, 'utf8')) as HucodeWebUserDataManifest;
-			if (manifest.version !== MANIFEST_VERSION || !['staging', 'ready'].includes(manifest.state) || !Number.isSafeInteger(manifest.generation)) {
+			if (manifest.version !== MANIFEST_VERSION || !['staging', 'committing', 'ready'].includes(manifest.state) || !Number.isSafeInteger(manifest.generation)) {
+				throw new Error('Unsupported or corrupt serve-web user-data manifest.');
+			}
+			// Settling moves data to and from the folders with these names.
+			if (manifest.state === 'committing' && (!isSafePathSegment(manifest.lease?.owner) || (manifest.backup !== undefined && !isSafePathSegment(manifest.backup)))) {
 				throw new Error('Unsupported or corrupt serve-web user-data manifest.');
 			}
 			return manifest;
@@ -625,9 +851,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 
 	private async writeManifest(manifest: HucodeWebUserDataManifest): Promise<void> {
 		await fs.promises.mkdir(this.webUserHome, { recursive: true, mode: 0o700 });
-		const temporary = `${this.manifestPath}.tmp`;
-		await fs.promises.writeFile(temporary, JSON.stringify(manifest, undefined, 2), { mode: 0o600 });
-		await fs.promises.rename(temporary, this.manifestPath);
+		await replaceFile(this.manifestPath, JSON.stringify(manifest, undefined, 2));
 	}
 
 	private now(): number {
@@ -640,15 +864,25 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 }
 
 interface OpenWebUserHandle<TContext> {
+	/** The number that the client uses for this handle. */
 	readonly handle: number;
+	/** The number that the provider uses, which is the file descriptor. */
+	readonly descriptor: number;
 	readonly resource: URI;
 	readonly owner: TContext;
 	closePromise: Promise<void> | undefined;
 }
 
+/** Shared by every channel, so that no managed handle is issued twice in this process. */
+let nextManagedHandle = FIRST_MANAGED_HANDLE;
+
 class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserDataFileSystemChannel<TContext> {
-	// The shared provider issues process-wide unique live handles, so clients cannot collide in this numeric index.
+	// Setup closes handles that clients still hold, and the operating system
+	// reuses the descriptor of a closed file. Clients therefore get a number
+	// that is never reused, so that a late request cannot reach another file.
 	private readonly handles = new Map<number, OpenWebUserHandle<TContext>>();
+	/** The managed handles whose descriptor is open. Clients never learn those numbers and must not use them. */
+	private readonly handlesByDescriptor = new Map<number, OpenWebUserHandle<TContext>>();
 	private readonly handlesByOwner = new Map<TContext, Set<OpenWebUserHandle<TContext>>>();
 
 	constructor(
@@ -685,25 +919,29 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 		if (command === 'open') {
 			const resource = this.transformIncoming(context, args[0] as UriComponents, true);
 			return this.runOperation([resource], async () => {
-				const handle = await this.channel.call<number>(context, command, arg, cancellationToken);
-				if (this.isManagedResource(resource)) {
-					const entry: OpenWebUserHandle<TContext> = { handle, resource, owner: context, closePromise: undefined };
-					this.handles.set(handle, entry);
-					let ownerHandles = this.handlesByOwner.get(context);
-					if (!ownerHandles) {
-						ownerHandles = new Set();
-						this.handlesByOwner.set(context, ownerHandles);
-					}
-					ownerHandles.add(entry);
+				const descriptor = await this.channel.call<number>(context, command, arg, cancellationToken);
+				if (!this.isManagedResource(resource)) {
+					// Whichever managed file had this descriptor is closed by now.
+					this.handlesByDescriptor.delete(descriptor);
+					return descriptor as T;
 				}
-				return handle as T;
+				const entry: OpenWebUserHandle<TContext> = { handle: nextManagedHandle++, descriptor, resource, owner: context, closePromise: undefined };
+				this.handles.set(entry.handle, entry);
+				this.handlesByDescriptor.set(descriptor, entry);
+				let ownerHandles = this.handlesByOwner.get(context);
+				if (!ownerHandles) {
+					ownerHandles = new Set();
+					this.handlesByOwner.set(context, ownerHandles);
+				}
+				ownerHandles.add(entry);
+				return entry.handle as T;
 			});
 		}
 		if (command === 'close') {
 			const handle = args[0] as number;
 			const entry = this.handles.get(handle);
 			if (!entry) {
-				return invoke();
+				return this.isUnmanagedHandle(handle) ? invoke() : Promise.reject(this.createUnavailableHandleError());
 			}
 			if (entry.owner !== context) {
 				return Promise.reject(this.createUnavailableHandleError());
@@ -711,9 +949,10 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 			return this.runOperation([entry.resource], () => this.closeEntry(entry)) as Promise<T>;
 		}
 		if (command === 'read' || command === 'write') {
-			const entry = this.handles.get(args[0] as number);
+			const handle = args[0] as number;
+			const entry = this.handles.get(handle);
 			if (!entry) {
-				return invoke();
+				return this.isUnmanagedHandle(handle) ? invoke() : Promise.reject(this.createUnavailableHandleError());
 			}
 			if (entry.owner !== context) {
 				return Promise.reject(this.createUnavailableHandleError());
@@ -722,7 +961,7 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 				if (entry.closePromise) {
 					return Promise.reject(this.createUnavailableHandleError());
 				}
-				return invoke();
+				return this.channel.call<T>(context, command, [entry.descriptor, ...args.slice(1)], cancellationToken);
 			});
 		}
 		return this.runOperation(this.getResources(context, command, args), invoke);
@@ -740,8 +979,18 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 		if (ownerHandles?.size === 0) {
 			this.handlesByOwner.delete(entry.owner);
 		}
-		entry.closePromise = Promise.resolve().then(() => this.channel.call<void>(entry.owner, 'close', [entry.handle]));
+		entry.closePromise = Promise.resolve().then(() => this.channel.call<void>(entry.owner, 'close', [entry.descriptor])).finally(() => {
+			// The descriptor can already belong to a file that was opened since.
+			if (this.handlesByDescriptor.get(entry.descriptor) === entry) {
+				this.handlesByDescriptor.delete(entry.descriptor);
+			}
+		});
 		return entry.closePromise;
+	}
+
+	/** Returns whether a number that is not in {@link handles} can belong to a file outside the WebUser directory. */
+	private isUnmanagedHandle(handle: number): boolean {
+		return handle < FIRST_MANAGED_HANDLE && !this.handlesByDescriptor.has(handle);
 	}
 
 	private async closeEntries(entries: readonly OpenWebUserHandle<TContext>[], message: string): Promise<void> {
@@ -773,6 +1022,7 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 			case 'mkdir':
 			case 'delete': return [transform(0)];
 			case 'rename':
+			case 'renameFileAtomic':
 			case 'copy':
 			case 'cloneFile': return [transform(0), transform(1)];
 			case 'watch': return [transform(2)];
@@ -796,6 +1046,26 @@ class HucodeWebUserDataServerClosingError extends Error {
 }
 
 class HucodeWebUserDataRequestError extends Error { }
+
+/** Reports a failed replacement of the server's user data. The message reaches the browser, so it names no path. */
+class HucodeWebUserDataReplacementError extends Error {
+	constructor(
+		/** Whether the previous data is back in place. */
+		readonly undone: boolean,
+		error: unknown,
+		/** The failure that the attempt to undo followed, when that failed too. */
+		originalError?: unknown,
+	) {
+		const code = (error as NodeJS.ErrnoException).code;
+		const detail = code ? ` (${code})` : '';
+		super(
+			undone
+				? `Unable to replace the server's user data${detail}. The server's data was not changed. The server log has the details.`
+				: `Unable to finish replacing the server's user data${detail}. Nothing was deleted. The server log has the details. Fix the problem on the server, then retry.`,
+			{ cause: originalError === undefined ? error : new AggregateError([error, originalError], 'Replacing and restoring serve-web user data both failed.') },
+		);
+	}
+}
 
 function validateMigratedFilePath(path: string): string {
 	if (typeof path !== 'string' || !path.startsWith('/User/')) {
@@ -841,20 +1111,6 @@ async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
 		return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
 	} catch {
 		throw new HucodeWebUserDataRequestError('Invalid JSON request body.');
-	}
-}
-
-/** Resolves whether a path exists, treating only a missing path as absent. */
-async function pathExists(path: string): Promise<boolean> {
-	try {
-		await fs.promises.stat(path);
-		return true;
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return false;
-		}
-		throw error;
 	}
 }
 

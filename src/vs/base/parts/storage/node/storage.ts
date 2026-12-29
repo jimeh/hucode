@@ -172,15 +172,15 @@ export class SQLiteStorageDatabase implements IStorageDatabase {
 		return this.exec(connection, 'VACUUM');
 	}
 
-	async close(recovery?: () => Map<string, string>): Promise<void> {
+	async close(recovery?: () => Map<string, string>, skipBackup?: boolean): Promise<void> {
 		this.logger.trace(`[storage ${this.name}] close()`);
 
 		const connection = await this.whenConnected;
 
-		return this.doClose(connection, recovery);
+		return this.doClose(connection, recovery, skipBackup);
 	}
 
-	private doClose(connection: IDatabaseConnection, recovery?: () => Map<string, string>): Promise<void> {
+	private doClose(connection: IDatabaseConnection, recovery?: () => Map<string, string>, skipBackup?: boolean): Promise<void> {
 		return new Promise((resolve, reject) => {
 			connection.db.close(closeError => {
 				if (closeError) {
@@ -198,6 +198,10 @@ export class SQLiteStorageDatabase implements IStorageDatabase {
 				// of the DB so that we can use it as fallback in case the actual
 				// DB becomes corrupt in the future.
 				if (!connection.isErroneous && !connection.isInMemory) {
+					if (skipBackup) {
+						return resolve(); // the file at our path may not be the one we had open
+					}
+
 					return this.backup().then(resolve, error => {
 						this.logger.error(`[storage ${this.name}] backup(): ${error}`);
 

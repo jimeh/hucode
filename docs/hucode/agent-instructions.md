@@ -980,6 +980,19 @@ human-facing guides rather than replacing them.
   snapshot inside the shared WebUser FIFO queue so an admitted delayed `open`
   cannot escape disconnect cleanup. Generic `IPCServer.dispose()` does not fire
   removal events, so awaited server disposal also needs a final close-all pass.
+  The number a client holds is not the provider's file descriptor: translate it
+  before calling the provider, and never pass an unknown managed number on.
+- A remote file command that names a resource must be listed in
+  `HucodeWebUserDataFileSystemChannel.getResources()`. An unlisted one skips the
+  WebUser queue without an error, so check the list when upstream adds a command
+  to `AbstractDiskFileSystemProviderChannel`.
+- Every folder in `WebUser/User/profiles` needs an entry in `profiles.json`
+  before a workbench starts, because `IUserDataProfilesService.cleanUp()`
+  deletes unlisted folders soon after startup. Code that puts user data in place
+  must settle the catalog first, as `adoptCatalog()` does.
+- Code that needs both WebUser queues takes the server's operation queue first
+  and the storage host's queue inside it. Initialization takes neither, because
+  storage operations wait for it while they hold the storage queue.
 
 - Do not null out or remove `defaultChatAgent` from the product configuration
   served to web clients. Upstream account and chat entitlement services

@@ -173,6 +173,36 @@ Before `BrowserMain` constructs profile or storage services, the Hucode web
 entrypoint initializes the versioned server manifest or offers to migrate
 known logical browser resources through a staged, generation-checked API.
 
+First-run setup never deletes user data that it did not stage itself. A browser
+without data of its own adopts whatever `User`, `State`, and `profiles.json`
+already hold, in place and without a prompt. A browser with data asks first, and
+offers the server's data as the first choice when there is some. Adoption also
+adds a catalog entry for every folder in `User/profiles` that `profiles.json`
+does not list, because the workbench's `cleanUp()` deletes unlisted folders soon
+after startup. An invalid `profiles.json`, or a profile folder whose name cannot
+be a profile identifier, moves to a backup folder. When adoption has to add
+entries to a `profiles.json` that is a symbolic link, it copies the link to a
+backup folder and replaces it with a file. The link's target never changes.
+
+Using browser data or starting fresh replaces the server's data. The old entries
+move by rename to `WebUser/backups/<UTC time>/`, which has the same layout as
+`WebUser`. Hucode neither prunes these folders nor removes them in Reset User
+Data, and they can hold sensitive settings. A symbolic link moves as a link, so
+a relative one points elsewhere while it is in a backup. Before the first move,
+the manifest records the state `committing` and the backup folder. Writing
+`ready` is the commit point. A failure before that point moves the old data back
+and returns the server to its uninitialized state. If a crash or a failed undo
+leaves a `committing` manifest behind, the server settles it, forward if
+possible and otherwise back, before it admits any other operation. When it goes
+back, it also moves the staged data to a backup folder instead of deleting it.
+Parts of that data were in place while no server guarded them, so the user can
+have added files.
+
+To restore replaced data, stop the server and move the live `User`, `State`,
+`profiles.json`, and `manifest.json` aside. Then move the backup's entries in,
+start the server, and choose Use Server Data if asked. The manifest has to go,
+because only a server without one runs adoption and repairs the catalog.
+
 The server exposes `WebUser/User` through the existing remote file provider,
 a dedicated web-profile channel, and Node-hosted SQLite databases under
 `WebUser/State` through the common storage protocol. This namespace is not the
@@ -190,7 +220,11 @@ context's remaining handles, and shares claim-once close state with explicit
 close. Server shutdown drains the same queue and closes every remaining tracked
 handle before disposing the underlying filesystem provider. Reconnection grace
 retains the original logical context, so temporary transport loss does not
-release handles that the returning client still owns.
+release handles that the returning client still owns. Clients get a handle
+number that is never reused in the server process and is too large for a file
+descriptor, because first-run setup closes handles that clients still hold and
+the operating system reuses their descriptors. A closed or unknown handle is
+rejected. Handles outside `WebUser` remain plain descriptors.
 
 Secret storage, authentication sessions, cookies, and connection credentials
 remain browser-local in both modes and are excluded from migration. Settings

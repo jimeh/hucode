@@ -9,6 +9,7 @@ import { tmpdir } from 'os';
 import sinon from 'sinon';
 import { join } from '../../../base/common/path.js';
 import { Event } from '../../../base/common/event.js';
+import { SQLiteStorageDatabase } from '../../../base/parts/storage/node/storage.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import { IBaseSerializableStorageRequest, ISerializableItemsChangeEvent } from '../../../platform/storage/common/storageIpc.js';
@@ -175,6 +176,69 @@ suite('HucodeWebUserDataStorage', () => {
 			{ changed: [['theme', 'light']] },
 			{ deleted: ['theme'] },
 		]);
+	});
+
+	test('keeps the state directory when a database cannot be closed', async () => {
+		const request = applicationRequest();
+		const events: ISerializableItemsChangeEvent[] = [];
+		await host.updateItems({ ...request, insert: [['theme', 'dark']] });
+		const listener = disposables.add(host.getChangeEvent(request)(event => events.push(event)));
+		const close = sinon.stub(SQLiteStorageDatabase.prototype, 'close').callsFake(async function (this: SQLiteStorageDatabase) {
+			close.restore();
+			await this.close();
+			throw Object.assign(new Error('close failed'), { code: 'SQLITE_BUSY' });
+		});
+
+		await assert.rejects(host.reset(), /Unable to close serve-web state databases/);
+		const kept = await host.getItems(request);
+		await host.reset();
+		listener.dispose();
+
+		assert.deepStrictEqual({ kept, events }, { kept: [['theme', 'dark']], events: [{ deleted: ['theme'] }] });
+	});
+
+	test('reports the values of closed databases once their replacement succeeds', async () => {
+		const request = applicationRequest();
+		const events: ISerializableItemsChangeEvent[] = [];
+		await host.updateItems({ ...request, insert: [['theme', 'dark']] });
+		const listener = disposables.add(host.getChangeEvent(request)(event => events.push(event)));
+		const close = sinon.stub(SQLiteStorageDatabase.prototype, 'close').callsFake(async function (this: SQLiteStorageDatabase, ...args) {
+			close.restore();
+			await this.close(...args);
+			throw Object.assign(new Error('close failed'), { code: 'SQLITE_BUSY' });
+		});
+
+		await assert.rejects(host.reset(), /Unable to close serve-web state databases/);
+		await assert.rejects(host.replaceState(async () => { throw new Error('replacement failed'); }), /replacement failed/);
+		await host.runWithStateClosed(async () => { });
+		const beforeSuccess = [...events];
+		await host.reset();
+		await host.reset();
+		listener.dispose();
+
+		assert.deepStrictEqual({ beforeSuccess, events }, { beforeSuccess: [], events: [{ deleted: ['theme'] }] });
+	});
+
+	test('only an ordinary close updates the backup of a database', async () => {
+		const request = applicationRequest();
+		const databasePath = join(testHome, 'application', 'state.vscdb');
+		const backupPath = `${databasePath}.backup`;
+		await host.updateItems({ ...request, insert: [['theme', 'dark']] });
+		// Stands for a file that was restored while the database was open.
+		await fs.writeFile(backupPath, 'restored');
+
+		await host.runWithStateClosed(async () => { });
+		const adopted = await fs.readFile(backupPath, 'utf8');
+		await host.getItems(request);
+		await assert.rejects(host.replaceState(async () => { throw new Error('replacement failed'); }), /replacement failed/);
+		const undone = await fs.readFile(backupPath, 'utf8');
+		await host.getItems(request);
+		await host.close();
+
+		assert.deepStrictEqual(
+			{ adopted, undone, copiedOnClose: (await fs.readFile(backupPath)).equals(await fs.readFile(databasePath)) },
+			{ adopted: 'restored', undone: 'restored', copiedOnClose: true },
+		);
 	});
 
 	test('rejects unknown profiles and invalid workspace identifiers', async () => {
