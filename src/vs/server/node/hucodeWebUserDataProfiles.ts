@@ -48,10 +48,12 @@ export interface StoredWebProfileCatalog {
  * catalog is loaded asynchronously into memory first, like upstream's
  * electron-main `StateService`. The read hooks serve that cache, and the save
  * hooks update it synchronously and queue a serialized write of the latest
- * snapshot. Callers that trigger saves await {@link flushCatalogWrites} so a
- * failed write still rejects them. A failed write also restores the cache to
- * the catalog on disk and publishes the reverted profiles, so subscribers
- * never keep a change that was not persisted.
+ * snapshot. Upstream saves the associations of a change before its profiles,
+ * so the associations wait for the profiles that they can refer to, and both
+ * are validated and written together. Callers that trigger saves await
+ * {@link flushCatalogWrites} so a failed write still rejects them. A failed
+ * write also restores the cache to the catalog on disk and publishes the
+ * reverted profiles, so subscribers never keep a change that was not persisted.
  */
 export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	private readonly catalogPath: string;
@@ -64,6 +66,8 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	private persistedCatalog: StoredWebProfileCatalog | undefined;
 	private readonly catalogWrites = new Queue<void>();
 	private pendingCatalogWrites: Promise<void>[] = [];
+	/** Saved associations that wait for the profiles of the same change. */
+	private unsavedAssociations: StoredProfileAssociations | undefined;
 
 	constructor(
 		webUserHome: string,
@@ -280,17 +284,26 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	}
 
 	protected override saveStoredProfiles(profiles: StoredUserDataProfile[]): void {
-		const existing = this.requireCatalog();
-		this.setCatalog(validateWebProfileCatalog({
-			profiles: profiles.map(profile => {
-				const id = this.uriIdentityService.extUri.basename(profile.location);
-				if (!isSafeProfileId(id)) {
-					throw new Error('Invalid web user-data profile identifier.');
-				}
-				return { id, name: profile.name, icon: profile.icon, useDefaultFlags: profile.useDefaultFlags };
-			}),
-			associations: existing.associations,
-		}, 'stored'));
+		const associations = this.unsavedAssociations;
+		this.unsavedAssociations = undefined;
+		try {
+			const existing = this.requireCatalog();
+			this.setCatalog(validateWebProfileCatalog({
+				profiles: profiles.map(profile => {
+					const id = this.uriIdentityService.extUri.basename(profile.location);
+					if (!isSafeProfileId(id)) {
+						throw new Error('Invalid web user-data profile identifier.');
+					}
+					return { id, name: profile.name, icon: profile.icon, useDefaultFlags: profile.useDefaultFlags };
+				}),
+				associations: associations ?? existing.associations,
+			}, 'stored'));
+		} catch (error) {
+			// Upstream applies a change to its profile objects before saving it.
+			// Drop them, or every later save would include the rejected change.
+			this.init();
+			throw error;
+		}
 		this.queueCatalogWrite();
 	}
 
@@ -298,10 +311,9 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		return this.requireCatalog().associations;
 	}
 
+	/** Takes effect with the {@link saveStoredProfiles} call that upstream makes next. */
 	protected override saveStoredProfileAssociations(associations: StoredProfileAssociations): void {
-		const existing = this.requireCatalog();
-		this.setCatalog(validateWebProfileCatalog({ profiles: existing.profiles, associations }, 'stored'));
-		this.queueCatalogWrite();
+		this.unsavedAssociations = associations;
 	}
 
 	private restorePersistedCatalog(): void {
