@@ -146,10 +146,17 @@ Setup also uses these folders for single items that it cannot keep in place: an
 invalid `profiles.json`, a `profiles.json` link that it had to replace with a
 file, or a folder in `User/profiles` whose name cannot be used. Do not follow the
 steps above for a folder that holds only such items, because they would leave the
-server without the rest of your data. To use an item again, stop the server,
-correct the file or rename the folder, and put it back in the same place in
-`data/WebUser`. Then move `manifest.json` aside, start the server, and choose
-**Use Server Data** if Hucode asks.
+server without the rest of your data. To use an item again:
+
+1. Stop the server.
+2. Correct the file, or rename the folder. For a link, add the profiles that the
+   current `profiles.json` lists to the file that the link points to. Otherwise
+   setup replaces the link again.
+3. In `data/WebUser`, move `manifest.json` aside, and also whatever is now in the
+   place where the item belongs. For example, the current `profiles.json` can
+   list profiles that the old one does not.
+4. Put the item in its place, start the server, and choose **Use Server Data** if
+   Hucode asks.
 
 If the server stopped during a replacement and could not finish it afterwards, it
 puts the old data back. A dated folder then holds the data that would have
