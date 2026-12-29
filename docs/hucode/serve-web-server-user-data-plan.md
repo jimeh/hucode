@@ -320,8 +320,9 @@ Use Browser Data and Start Fresh on Server move existing server data to
 the server and the browser have user data, where the server's data would move,
 and that the choice applies to every browser that uses the server.
 
-While the choice is carried out, the page shows a status without buttons. It
-goes away when setup ends or another dialog opens. A failure opens a dialog with
+While the choice is carried out, or while the page waits for an unfinished setup
+or a retry, it shows a status without buttons. The status goes away when setup
+ends or another dialog opens. A failure opens a dialog with
 Retry and Cancel. A request that gets no response is reported as an unreachable
 server, without a claim about the server's data, because the server may still
 have carried the request out.
@@ -362,7 +363,9 @@ channel must implement a lease plus generation compare-and-swap:
 4. the first successful commit wins;
 5. a losing browser discards its staging data and starts from the committed
    server generation. If its user had made a choice, it first reports that
-   another browser set up the server, and the user continues or cancels.
+   another browser set up the server, and the user continues or cancels. After
+   a failed choice the report leaves open whose choice was used, because the
+   server may have finished it.
 
 Adoption takes no lease, because it runs as one queued server operation. It is
 refused while another browser holds a live lease, and a claim after adoption is

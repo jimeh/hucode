@@ -42,7 +42,7 @@ export async function bootstrapHucodeWebUserData(
 		collectMigration: () => collectBrowserMigration(config),
 		showPrompt: showHucodeWebUserDataPrompt,
 		showStatus: showHucodeWebUserDataStatus,
-		showLostRace: showHucodeWebUserDataLostRace,
+		showAlreadySetUp: showHucodeWebUserDataAlreadySetUp,
 		showError: showHucodeWebUserDataError,
 	});
 	if (!result) {
@@ -57,10 +57,13 @@ export interface HucodeWebUserDataSetupHost {
 	fetch(url: string, init: RequestInit): Promise<Response>;
 	collectMigration(): Promise<HucodeBrowserMigration>;
 	showPrompt(hasServerData: boolean, workspaceInventoryComplete: boolean): Promise<HucodeWebUserDataChoice>;
-	/** Says that the user's choice is being carried out, until the result is disposed. */
-	showStatus(): IDisposable;
-	/** Says that another browser's choice replaced the user's. Resolves to whether to continue with it. */
-	showLostRace(): Promise<boolean>;
+	/** Says what setup is doing, until the result is disposed. */
+	showStatus(status: HucodeWebUserDataStatus): IDisposable;
+	/**
+	 * Says that the server is set up although the user's choice was refused, or
+	 * failed so that its outcome is unknown. Resolves to whether to continue.
+	 */
+	showAlreadySetUp(outcome: 'refused' | 'failed'): Promise<boolean>;
 	/** Resolves to whether the user wants to retry. */
 	showError(error: unknown): Promise<boolean>;
 }
@@ -68,11 +71,14 @@ export interface HucodeWebUserDataSetupHost {
 /** The user data to start with, or `cancel` to leave the server as it is and not start. */
 export type HucodeWebUserDataChoice = 'server' | 'migrate' | 'fresh' | 'cancel';
 
+/** `saving` while the user's choice is carried out, `waiting` for the server or another browser's setup. */
+export type HucodeWebUserDataStatus = 'saving' | 'waiting';
+
 /**
  * Settles which user data the server uses, asking the user only when this
  * browser has data of its own. The server decides which browser wins: a refused
  * request reads the server's state again and starts from that, after telling the
- * user when it was their choice that lost. Resolves to `undefined` when the user
+ * user when they had made a choice. Resolves to `undefined` when the user
  * cancels.
  */
 export async function setUpHucodeWebUserData(
@@ -84,25 +90,38 @@ export async function setUpHucodeWebUserData(
 		requestJson<T>(host, `${api}/${operation}`, { method: 'POST', body: JSON.stringify(body), signal }, allowConflict);
 
 	const statusDisplay = new MutableDisposable<IDisposable>();
-	/** Whether the server refused what the user chose at the most recent prompt. */
-	let choiceRefused = false;
+	let shownStatus: HucodeWebUserDataStatus | undefined;
+	const showStatus = (status: HucodeWebUserDataStatus | undefined) => {
+		if (shownStatus !== status) {
+			shownStatus = status;
+			statusDisplay.value = status && host.showStatus(status);
+		}
+	};
+	/**
+	 * What became of the user's latest choice while it has not succeeded. A
+	 * failed one may still have taken effect: the reply can get lost, and the
+	 * server can finish an interrupted replacement later.
+	 */
+	let choiceOutcome: 'refused' | 'failed' | undefined;
 	try {
 		for (; ;) {
 			try {
 				const status = await requestJson<BootstrapStatus>(host, `${api}/bootstrap`);
 				if (status.state === 'ready') {
-					if (!choiceRefused) {
+					if (!choiceOutcome) {
 						return toBootstrapResult(status.profiles ?? [], userHome);
 					}
-					statusDisplay.clear();
-					if (!await host.showLostRace()) {
+					showStatus(undefined);
+					if (!await host.showAlreadySetUp(choiceOutcome)) {
 						return undefined;
 					}
-					// The other browser may have changed the profiles in the meantime.
-					choiceRefused = false;
+					// Another browser may have changed the profiles in the meantime.
+					choiceOutcome = undefined;
+					showStatus('waiting');
 					continue;
 				}
 				if (status.state === 'staging') {
+					showStatus('waiting');
 					await new Promise(resolve => setTimeout(resolve, 750));
 					continue;
 				}
@@ -111,26 +130,27 @@ export async function setUpHucodeWebUserData(
 				const askUser = hasMeaningfulData(migration);
 				let choice: HucodeWebUserDataChoice = 'server';
 				if (askUser) {
-					statusDisplay.clear();
-					choiceRefused = false;
+					showStatus(undefined);
+					choiceOutcome = undefined;
 					choice = await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete);
 					if (choice === 'cancel') {
 						return undefined;
 					}
-					statusDisplay.value = host.showStatus();
+					choiceOutcome = 'failed';
+					showStatus('saving');
 				}
 				if (choice === 'server') {
 					const initialized = await post<CommitResult>('initialize', {}, true);
 					if (initialized.committed && initialized.profiles) {
 						return toBootstrapResult(initialized.profiles, userHome);
 					}
-					choiceRefused = askUser;
+					choiceOutcome = askUser ? 'refused' : undefined;
 					continue;
 				}
 
 				const claim = await post<ClaimResult>('claim', {}, true);
 				if (!claim.claimed || !claim.owner) {
-					choiceRefused = askUser;
+					choiceOutcome = askUser ? 'refused' : undefined;
 					continue;
 				}
 				const lease = { owner: claim.owner, generation: claim.generation };
@@ -144,12 +164,13 @@ export async function setUpHucodeWebUserData(
 				if (committed.committed && committed.profiles) {
 					return toBootstrapResult(committed.profiles, userHome);
 				}
-				choiceRefused = askUser;
+				choiceOutcome = askUser ? 'refused' : undefined;
 			} catch (error) {
-				statusDisplay.clear();
+				showStatus(undefined);
 				if (!await host.showError(error)) {
 					return undefined;
 				}
+				showStatus('waiting');
 			}
 		}
 	} finally {
@@ -446,20 +467,30 @@ export function showHucodeWebUserDataPrompt(hasServerData: boolean, workspaceInv
 	);
 }
 
-/** Says that setup is being carried out. It has no buttons, so only disposing the result removes it. */
-export function showHucodeWebUserDataStatus(): IDisposable {
+/** Says what setup is doing. It has no buttons, so only disposing the result removes it. */
+export function showHucodeWebUserDataStatus(status: HucodeWebUserDataStatus): IDisposable {
 	const { overlay } = createBootstrapOverlay('status', [
-		localize('hucode web user data status message', "Setting up user data on the server. Keep this page open."),
+		status === 'saving'
+			? localize('hucode web user data saving status', "Setting up user data on the server. Keep this page open.")
+			: localize('hucode web user data waiting status', "Waiting for user data on the server. This can take a minute."),
 	]);
+	// Focus reads the text out, and does not drop to the page when a dialog closes.
+	overlay.tabIndex = -1;
+	overlay.style.outline = 'none';
 	mainWindow.document.body.append(overlay);
+	overlay.focus();
 	return toDisposable(() => overlay.remove());
 }
 
-/** Says that the user's choice was not used. Resolves to whether to continue with the server's data. */
-export function showHucodeWebUserDataLostRace(): Promise<boolean> {
+/** Says that the server was set up, perhaps not with the user's choice. Resolves to whether to continue with its data. */
+export function showHucodeWebUserDataAlreadySetUp(outcome: 'refused' | 'failed'): Promise<boolean> {
 	return showBootstrapDialog(
-		localize('hucode web user data lost race title', "Another browser already set up this server"),
-		[localize('hucode web user data lost race message', "Setup finished in another browser first, so Hucode will use the user data chosen there. If that choice replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")],
+		outcome === 'refused'
+			? localize('hucode web user data lost race title', "Another browser or tab already set up this server")
+			: localize('hucode web user data set up after failure title', "This server is already set up"),
+		[outcome === 'refused'
+			? localize('hucode web user data lost race message', "Setup finished there first, so Hucode will use the user data chosen there. If that choice replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")
+			: localize('hucode web user data set up after failure message', "Setup finished after the error, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")],
 		[
 			[localize('hucode web user data continue action', "Continue"), true],
 			[localize('hucode web user data cancel lost race action', "Cancel"), false],

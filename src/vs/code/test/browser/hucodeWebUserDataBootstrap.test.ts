@@ -9,7 +9,7 @@ import { toDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { toUserDataProfile } from '../../../platform/userDataProfile/common/userDataProfile.js';
-import { HucodeBrowserMigration, HucodeWebUserDataChoice, setUpHucodeWebUserData, showHucodeWebUserDataError, showHucodeWebUserDataLostRace, showHucodeWebUserDataPrompt, showHucodeWebUserDataStatus } from '../../browser/workbench/hucodeWebUserDataBootstrap.js';
+import { HucodeBrowserMigration, HucodeWebUserDataChoice, HucodeWebUserDataStatus, setUpHucodeWebUserData, showHucodeWebUserDataAlreadySetUp, showHucodeWebUserDataError, showHucodeWebUserDataPrompt, showHucodeWebUserDataStatus } from '../../browser/workbench/hucodeWebUserDataBootstrap.js';
 
 suite('HucodeWebUserDataBootstrap', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,12 +55,12 @@ suite('HucodeWebUserDataBootstrap', () => {
 				log.push({ prompt: { hasServerData, workspaceInventoryComplete } });
 				return choices.shift() ?? 'cancel';
 			},
-			showStatus: () => {
-				log.push('show status');
-				return toDisposable(() => log.push('hide status'));
+			showStatus: status => {
+				log.push(`show ${status}`);
+				return toDisposable(() => log.push(`hide ${status}`));
 			},
-			showLostRace: async () => {
-				log.push('lost race');
+			showAlreadySetUp: async outcome => {
+				log.push(`already set up, choice ${outcome}`);
 				return options.continueAfterNotice ?? true;
 			},
 			showError: async error => {
@@ -86,14 +86,14 @@ suite('HucodeWebUserDataBootstrap', () => {
 			cancel: await run({ choices: ['cancel'], responses: [uninitialized] }),
 		}, {
 			nothingToMigrate: { log: ['/api/bootstrap', ['POST /api/initialize', {}]], profiles: ['adopted'], unusedResponses: 0 },
-			server: { log: ['/api/bootstrap', prompt, 'show status', ['POST /api/initialize', {}], 'hide status'], profiles: ['adopted'], unusedResponses: 0 },
+			server: { log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving'], profiles: ['adopted'], unusedResponses: 0 },
 			migrate: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], ['POST /api/upload', { ...lease, migration: browserMigration }], ['POST /api/commit', lease], 'hide status'],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], ['POST /api/upload', { ...lease, migration: browserMigration }], ['POST /api/commit', lease], 'hide saving'],
 				profiles: ['committed'],
 				unusedResponses: 0,
 			},
 			fresh: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], ['POST /api/upload', { ...lease, migration: emptyMigration }], ['POST /api/commit', lease], 'hide status'],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], ['POST /api/upload', { ...lease, migration: emptyMigration }], ['POST /api/commit', lease], 'hide saving'],
 				profiles: ['committed'],
 				unusedResponses: 0,
 			},
@@ -105,7 +105,8 @@ suite('HucodeWebUserDataBootstrap', () => {
 		const winner = { body: ready('winner') };
 		const latest = { body: ready('latest') };
 		const refusedByReadyServer = { status: 409, body: ready('winner', false) };
-		const lost = (...requests: unknown[]) => ['/api/bootstrap', prompt, 'show status', ...requests, '/api/bootstrap', 'hide status', 'lost race'];
+		const lost = (...requests: unknown[]) => ['/api/bootstrap', prompt, 'show saving', ...requests, '/api/bootstrap', 'hide saving', 'already set up, choice refused'];
+		const reread = ['show waiting', '/api/bootstrap', 'hide waiting'];
 		const initialize = ['POST /api/initialize', {}];
 		const claim = ['POST /api/claim', {}];
 		const lease = { owner: 'owner', generation: 1 };
@@ -117,11 +118,11 @@ suite('HucodeWebUserDataBootstrap', () => {
 			freshAtCommit: await run({ choices: ['fresh'], responses: [uninitialized, claimed, { body: { uploaded: true } }, refusedByReadyServer, winner, latest] }),
 			cancel: await run({ choices: ['migrate'], continueAfterNotice: false, responses: [uninitialized, refused, winner] }),
 		}, {
-			server: { log: [...lost(initialize), '/api/bootstrap'], profiles: ['latest'], unusedResponses: 0 },
-			serverWhileStaging: { log: [...lost(initialize), '/api/bootstrap'], profiles: ['latest'], unusedResponses: 0 },
-			migrate: { log: [...lost(claim), '/api/bootstrap'], profiles: ['latest'], unusedResponses: 0 },
+			server: { log: [...lost(initialize), ...reread], profiles: ['latest'], unusedResponses: 0 },
+			serverWhileStaging: { log: [...lost(initialize), ...reread], profiles: ['latest'], unusedResponses: 0 },
+			migrate: { log: [...lost(claim), ...reread], profiles: ['latest'], unusedResponses: 0 },
 			freshAtCommit: {
-				log: [...lost(claim, ['POST /api/upload', { ...lease, migration: emptyMigration }], ['POST /api/commit', lease]), '/api/bootstrap'],
+				log: [...lost(claim, ['POST /api/upload', { ...lease, migration: emptyMigration }], ['POST /api/commit', lease]), ...reread],
 				profiles: ['latest'],
 				unusedResponses: 0,
 			},
@@ -137,23 +138,16 @@ suite('HucodeWebUserDataBootstrap', () => {
 			arrivesAtReadyServer: await run({ responses: [winner] }),
 			nothingToMigrate: await run({ migration: emptyMigration, responses: [uninitialized, { status: 409, body: ready('winner', false) }, winner] }),
 			promptedAgain: await run({ choices: ['migrate', 'server'], responses: [uninitialized, refused, uninitialized, { body: ready('adopted', true) }] }),
-			secondChoiceFails: await run({ choices: ['migrate', 'server'], retries: 1, responses: [uninitialized, refused, uninitialized, { status: 500, body: { error: 'Failed.' } }, winner] }),
+			failsBeforeAnyChoice: await run({ retries: 1, responses: [{ status: 500, body: { error: 'Failed.' } }, winner] }),
 		}, {
 			arrivesAtReadyServer: { log: ['/api/bootstrap'], profiles: ['winner'], unusedResponses: 0 },
 			nothingToMigrate: { log: ['/api/bootstrap', initialize, '/api/bootstrap'], profiles: ['winner'], unusedResponses: 0 },
 			promptedAgain: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], '/api/bootstrap', 'hide status', prompt, 'show status', initialize, 'hide status'],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], '/api/bootstrap', 'hide saving', prompt, 'show saving', initialize, 'hide saving'],
 				profiles: ['adopted'],
 				unusedResponses: 0,
 			},
-			secondChoiceFails: {
-				log: [
-					'/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], '/api/bootstrap', 'hide status',
-					prompt, 'show status', initialize, 'hide status', { error: 'Failed.' }, '/api/bootstrap',
-				],
-				profiles: ['winner'],
-				unusedResponses: 0,
-			},
+			failsBeforeAnyChoice: { log: ['/api/bootstrap', { error: 'Failed.' }, 'show waiting', '/api/bootstrap', 'hide waiting'], profiles: ['winner'], unusedResponses: 0 },
 		});
 	});
 
@@ -169,20 +163,34 @@ suite('HucodeWebUserDataBootstrap', () => {
 		}, {
 			atStart: { log: ['/api/bootstrap', unreachable], profiles: undefined, unusedResponses: 0 },
 			whileSaving: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], ['POST /api/upload', { owner: 'owner', generation: 1, migration: browserMigration }], 'hide status', unreachable],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], ['POST /api/upload', { owner: 'owner', generation: 1, migration: browserMigration }], 'hide saving', unreachable],
 				profiles: undefined,
 				unusedResponses: 0,
 			},
 			whileWaiting: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/claim', {}], '/api/bootstrap', 'hide status', unreachable, '/api/bootstrap', 'lost race'],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], '/api/bootstrap', 'hide saving', unreachable, 'show waiting', '/api/bootstrap', 'hide waiting', 'already set up, choice refused'],
 				profiles: undefined,
 				unusedResponses: 0,
 			},
 			replacement: {
-				log: ['/api/bootstrap', prompt, 'show status', ['POST /api/initialize', {}], 'hide status', { error: 'Reported by the server.' }],
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving', { error: 'Reported by the server.' }],
 				profiles: undefined,
 				unusedResponses: 0,
 			},
+		});
+	});
+
+	test('does not blame another browser when the outcome of a failed choice is unknown', async () => {
+		const lease = { owner: 'owner', generation: 1 };
+		const failed = { status: 500, body: { error: 'Failed.' } };
+
+		assert.deepStrictEqual(await run({ choices: ['migrate'], retries: 1, responses: [uninitialized, claimed, { body: { uploaded: true } }, failed, { body: ready('current') }, { body: ready('latest') }] }), {
+			log: [
+				'/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], ['POST /api/upload', { ...lease, migration: browserMigration }], ['POST /api/commit', lease], 'hide saving',
+				{ error: 'Failed.' }, 'show waiting', '/api/bootstrap', 'hide waiting', 'already set up, choice failed', 'show waiting', '/api/bootstrap', 'hide waiting',
+			],
+			profiles: ['latest'],
+			unusedResponses: 0,
 		});
 	});
 
@@ -238,21 +246,26 @@ suite('HucodeWebUserDataBootstrap', () => {
 		]);
 	});
 
-	test('explains a lost race and offers to continue or cancel', async () => {
-		const expected = {
-			label: 'Another browser already set up this server',
-			description: ['Setup finished in another browser first, so Hucode will use the user data chosen there. If that choice replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.'],
-			buttons: ['Continue', 'Cancel'],
-			focused: 'Continue',
-			closed: true,
-		};
+	test('explains why the server is already set up and offers to continue or cancel', async () => {
+		const outcome = 'the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.';
+		const expected = { buttons: ['Continue', 'Cancel'], focused: 'Continue', closed: true };
 
 		assert.deepStrictEqual([
-			await describeDialog(showHucodeWebUserDataLostRace(), 0),
-			await describeDialog(showHucodeWebUserDataLostRace(), 1),
+			await describeDialog(showHucodeWebUserDataAlreadySetUp('refused'), 0),
+			await describeDialog(showHucodeWebUserDataAlreadySetUp('failed'), 1),
 		], [
-			{ ...expected, choice: true },
-			{ ...expected, choice: false },
+			{
+				...expected,
+				label: 'Another browser or tab already set up this server',
+				description: [`Setup finished there first, so Hucode will use the user data chosen there. If that choice replaced data on the server, ${outcome}`],
+				choice: true,
+			},
+			{
+				...expected,
+				label: 'This server is already set up',
+				description: [`Setup finished after the error, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, ${outcome}`],
+				choice: false,
+			},
 		]);
 	});
 
@@ -273,16 +286,18 @@ suite('HucodeWebUserDataBootstrap', () => {
 		]);
 	});
 
-	test('shows a status without buttons until it is disposed', () => {
-		const status = showHucodeWebUserDataStatus();
-		const element = mainWindow.document.querySelector('[role="status"]')!;
-		const shown = { text: element.textContent, buttons: element.querySelectorAll('button').length };
-		status.dispose();
+	test('shows a focused status without buttons until it is disposed', () => {
+		const describeStatus = (kind: HucodeWebUserDataStatus) => {
+			const status = showHucodeWebUserDataStatus(kind);
+			const element = mainWindow.document.querySelector('[role="status"]')!;
+			const shown = { text: element.textContent, buttons: element.querySelectorAll('button').length, focused: mainWindow.document.activeElement === element };
+			status.dispose();
+			return { ...shown, removed: !element.isConnected };
+		};
 
-		assert.deepStrictEqual({ ...shown, removed: !element.isConnected }, {
-			text: 'Setting up user data on the server. Keep this page open.',
-			buttons: 0,
-			removed: true,
-		});
+		assert.deepStrictEqual([describeStatus('saving'), describeStatus('waiting')], [
+			{ text: 'Setting up user data on the server. Keep this page open.', buttons: 0, focused: true, removed: true },
+			{ text: 'Waiting for user data on the server. This can take a minute.', buttons: 0, focused: true, removed: true },
+		]);
 	});
 });
