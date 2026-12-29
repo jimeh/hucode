@@ -82,6 +82,15 @@ export async function copyLinkToBackup(webUserHome: string, backup: string, rela
 	await fs.symlink(await fs.readlink(join(webUserHome, relativePath)), target);
 }
 
+/** Moves a whole stage to a new backup folder, in one step, and returns the name of the folder. */
+export async function moveStageToBackup(webUserHome: string, stage: string, now: number): Promise<string> {
+	const backup = await reserveBackupFolder(webUserHome, now);
+	const target = backupPath(webUserHome, backup);
+	await fs.rmdir(target); // Not every platform can rename a folder over an empty one.
+	await moveEntry(stage, target);
+	return backup;
+}
+
 /**
  * Writes a file in one step, so that a failure leaves the previous one in
  * place. The temporary file is always a new one: a fixed name could belong to
@@ -139,9 +148,9 @@ export async function installStagedData(
  * a layout that either direction can continue from.
  *
  * An entry whose staged copy is gone counts as installed, so its live entry
- * moves to the stage, which is deleted afterwards. That is only safe because
- * the stage was complete when the replacement was recorded, see
- * {@link isStageComplete}. Otherwise the live entry could be the user's.
+ * moves to the stage. That is only right because the stage was complete when
+ * the replacement was recorded, see {@link isStageComplete}. Otherwise the live
+ * entry could be the previous data.
  */
 export async function restorePreviousData(
 	webUserHome: string,

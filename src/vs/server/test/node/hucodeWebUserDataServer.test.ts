@@ -995,7 +995,7 @@ suite('HucodeWebUserDataServer', () => {
 				'discard',
 			].map(step => [step, {
 				finished: { state: 'ready', settings: 'new', application: [['theme', 'new']], catalog: [], originalIsLive: false, originalInBackups: [true], staged: false },
-				undone: { state: 'uninitialized', settings: 'old', application: [['theme', 'old']], catalog: ['work'], originalIsLive: true, originalInBackups: [], staged: false },
+				undone: { state: 'uninitialized', settings: 'old', application: [['theme', 'old']], catalog: ['work'], originalIsLive: true, originalInBackups: [false], staged: false },
 			}])),
 			orphan: { state: 'uninitialized', preserved: true, staged: [claim.value.owner] },
 		});
@@ -1049,10 +1049,46 @@ suite('HucodeWebUserDataServer', () => {
 			unrecordedUndone: await settle('unrecorded-undone', undefined, 'publish'),
 		}, {
 			recorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late', first: 'old' }, logged: [appeared, 'first'] },
-			recordedUndone: { state: 'uninitialized', settings: 'old', backups: { [appeared]: 'late' }, logged: [appeared] },
+			recordedUndone: { state: 'uninitialized', settings: 'old', backups: { [appeared]: 'late', [`${appeared}-2`]: 'new' }, logged: [appeared, `${appeared}-2`] },
 			unrecorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late' }, logged: [appeared] },
-			unrecordedUndone: { state: 'uninitialized', settings: 'late', backups: {}, logged: [] },
+			unrecordedUndone: { state: 'uninitialized', settings: 'late', backups: { [`${appeared}-2`]: 'new' }, logged: [`${appeared}-2`] },
 		});
+	});
+
+	test('undoing an interrupted replacement keeps files that were added to the new data', async () => {
+		const outcomes: Record<string, unknown> = {};
+		// The second failure, if any, interrupts the undo as well.
+		for (const undoFailure of [undefined, 'uninstall User', 'restore User', 'keep', 'discard']) {
+			let failing = new Set(['back up State', 'uninstall User']);
+			const beforeReplacementStep = async (step: string) => {
+				if (failing.has(step)) {
+					throw new Error(`${step} failed`);
+				}
+			};
+			await createUserData({ beforeReplacementStep });
+			const original = await readUserData(server.webUserHome);
+			await invoke(server, 'POST', '/commit', await stage(newMigration()));
+			await fs.writeFile(join(server.userHome, 'added.json'), 'added');
+
+			failing = new Set(['install State', ...undoFailure ? [undoFailure] : []]);
+			await reopenServer({ beforeReplacementStep });
+			await invoke(server, 'GET', '/bootstrap');
+			failing = new Set(['back up User', 'install State']);
+			await reopenServer({ beforeReplacementStep });
+			const { value } = await invoke(server, 'GET', '/bootstrap');
+			// Removes whatever is still staged.
+			await invoke(server, 'POST', '/claim', {});
+
+			outcomes[undoFailure ?? 'none'] = {
+				state: value.state,
+				preserved: JSON.stringify(await readUserData(server.webUserHome)) === JSON.stringify(original),
+				backups: await Promise.all((await listBackups(server.webUserHome)).map(async backup =>
+					userFiles(await readUserData(join(server.webUserHome, 'backups', backup))))),
+			};
+		}
+
+		const kept = { state: 'uninitialized', preserved: true, backups: [{ 'User/added.json': 'added', 'User/settings.json': 'new' }] };
+		assert.deepStrictEqual(outcomes, { none: kept, 'uninstall User': kept, 'restore User': kept, keep: kept, discard: kept });
 	});
 
 	test('rejects a replacement manifest with unsafe folder names', async () => {

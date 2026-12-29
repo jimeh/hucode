@@ -130,7 +130,7 @@ directory, so back up that directory with the rest of the server.
 If you replace the server's data during this setup, Hucode moves the old data to
 a dated folder in `data/WebUser/backups`. Hucode never removes these backups, and
 they may contain sensitive settings, so delete the ones you no longer need. To
-restore a backup:
+restore the data that was replaced:
 
 1. Stop the server.
 2. In `data/WebUser`, move `User`, `State`, `profiles.json`, and `manifest.json`
@@ -141,6 +141,19 @@ restore a backup:
 
 If you use symbolic links for these entries, note that a relative link points
 elsewhere while it is inside a backup folder.
+
+Setup also uses these folders for single items that it cannot keep in place: an
+invalid `profiles.json`, a `profiles.json` link that it had to replace with a
+file, or a folder in `User/profiles` whose name cannot be used. Do not follow the
+steps above for a folder that holds only such items, because they would leave the
+server without the rest of your data. To use an item again, stop the server,
+correct the file or rename the folder, and put it back in the same place in
+`data/WebUser`. Then move `manifest.json` aside, start the server, and choose
+**Use Server Data** if Hucode asks.
+
+If the server stopped during a replacement and could not finish it afterwards, it
+puts the old data back. A dated folder then holds the data that would have
+replaced it.
 
 ## Build From Source
 

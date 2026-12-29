@@ -193,9 +193,12 @@ the manifest records the state `committing` and the backup folder. Writing
 `ready` is the commit point. A failure before that point moves the old data back
 and returns the server to its uninitialized state. If a crash or a failed undo
 leaves a `committing` manifest behind, the server settles it, forward if
-possible and otherwise back, before it admits any other operation.
+possible and otherwise back, before it admits any other operation. When it goes
+back, it also moves the staged data to a backup folder instead of deleting it.
+Parts of that data were in place while no server guarded them, so the user can
+have added files.
 
-To restore a backup, stop the server and move the live `User`, `State`,
+To restore replaced data, stop the server and move the live `User`, `State`,
 `profiles.json`, and `manifest.json` aside. Then move the backup's entries in,
 start the server, and choose Use Server Data if asked. The manifest has to go,
 because only a server without one runs adoption and repairs the catalog.

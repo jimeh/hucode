@@ -273,7 +273,8 @@ touching the last committed generation.
 is the commit point. A failed commit moves the previous data back. The server
 settles a `committing` manifest left by a crash, forward if possible and
 otherwise back, before it admits any other operation. Lease expiry does not
-apply to it.
+apply to it. Going back then keeps the staged data in a backup folder, because
+the user can have added files to the part that was in place.
 
 Files without a manifest do not make a server initialized, but first-run setup
 must never delete them. The bootstrap response reports them as

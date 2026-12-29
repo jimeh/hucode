@@ -24,7 +24,7 @@ import type { RemoteAgentConnectionContext } from '../../platform/remote/common/
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
 import type { IUserDataProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { HucodeWebUserDataProfilesChannel, HucodeWebUserDataProfilesService, validateWebProfileCatalog } from './hucodeWebUserDataProfiles.js';
-import { backupPath, copyLinkToBackup, holdsUserData, installStagedData, isInBackup, isStageComplete, moveToBackup, replaceFile, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
+import { backupPath, copyLinkToBackup, holdsUserData, inspectEntry, installStagedData, isInBackup, isStageComplete, moveStageToBackup, moveToBackup, replaceFile, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
 import { HucodeWebUserDataStorageHost, isSafeProfileId as isSafePathSegment } from './hucodeWebUserDataStorage.js';
 
 export const HUCODE_WEB_USER_DATA_API_PATH = '/_hucode/user-data';
@@ -596,6 +596,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 	 */
 	private async settleReplacement(claimed: HucodeWebUserDataManifest): Promise<void> {
 		const stage = join(this.stagingHome, claimed.lease!.owner);
+		const interrupted = claimed.state === 'committing';
 		const beforeStep = async (step: string) => this.options.beforeReplacementStep?.(step);
 		let manifest = claimed;
 		let additionalBackup: string | undefined;
@@ -630,7 +631,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 				lastMigrationAt: new Date().toISOString(),
 			});
 		} catch (error) {
-			throw await this.undoReplacement(stage, manifest.backup, additionalBackup, error);
+			throw await this.undoReplacement(stage, interrupted, manifest.backup, additionalBackup, error);
 		}
 		// The replacement is final from here on, so nothing below may undo it.
 		await this.removeStage();
@@ -646,7 +647,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 	}
 
 	/** Puts the previous data back in place and returns the error to report. */
-	private async undoReplacement(stage: string, backup: string | undefined, additionalBackup: string | undefined, error: unknown): Promise<HucodeWebUserDataReplacementError> {
+	private async undoReplacement(stage: string, interrupted: boolean, backup: string | undefined, additionalBackup: string | undefined, error: unknown): Promise<HucodeWebUserDataReplacementError> {
 		const beforeStep = async (step: string) => this.options.beforeReplacementStep?.(step);
 		if (additionalBackup) {
 			// Undoing restores only from the recorded folder, so data in this one
@@ -655,16 +656,28 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		}
 		try {
 			await restorePreviousData(this.webUserHome, stage, backup, beforeStep);
+			if (interrupted) {
+				// The staged data was live while nothing guarded it, so the user
+				// can have added files to it. This is the last move, so a missing
+				// stage tells recoverReplacement() that everything is back.
+				await beforeStep('keep');
+				const kept = await moveStageToBackup(this.webUserHome, stage, this.now());
+				this.logService.info(`Kept the data of an undone serve-web replacement in ${backupPath(this.webUserHome, kept)}.`);
+			}
 			await beforeStep('discard');
 			await this.discardClaim();
 		} catch (undoError) {
 			return new HucodeWebUserDataReplacementError(false, undoError, error);
 		}
+		await this.removeEmptiedBackup(backup);
+		return new HucodeWebUserDataReplacementError(true, error);
+	}
+
+	/** Removes the backup folder of an undone replacement. Anything that is still in there makes this fail. */
+	private async removeEmptiedBackup(backup: string | undefined): Promise<void> {
 		if (backup) {
-			// Empty by now. Anything that is still in there makes this fail.
 			await fs.promises.rmdir(backupPath(this.webUserHome, backup)).catch(error => this.logService.warn('Unable to remove an unused serve-web backup folder.', error));
 		}
-		return new HucodeWebUserDataReplacementError(true, error);
 	}
 
 	/**
@@ -684,6 +697,13 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			return; // Corrupt, which the operations that need it report.
 		}
 		if (manifest?.state !== 'committing') {
+			return;
+		}
+		if (await inspectEntry(join(this.stagingHome, manifest.lease!.owner)) === 'absent') {
+			// An undo stopped after its last move. Only the manifest is left.
+			await this.discardClaim();
+			await this.removeEmptiedBackup(manifest.backup);
+			await this.reloadCatalog();
 			return;
 		}
 		let replaced = true;
