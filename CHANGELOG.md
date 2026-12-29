@@ -2,6 +2,13 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.109 - 2026-12-29
+
+### Bug Fixes
+
+- **omni:** keep unsaved edits when a web workbench reloads (#255)
+- **server:** keep existing server user data during setup (#256)
+
 ## 0.0.108 - 2026-12-24
 
 ### Bug Fixes
