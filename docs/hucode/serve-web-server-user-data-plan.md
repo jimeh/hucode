@@ -316,8 +316,15 @@ The bootstrap prompt offers:
    offered again on the next server-mode load.
 
 Use Browser Data and Start Fresh on Server move existing server data to
-`WebUser/backups/<UTC time>/`. When there is such data, the prompt says so and
-says that the choice applies to every browser that uses the server.
+`WebUser/backups/<UTC time>/`. When there is such data, the prompt says that both
+the server and the browser have user data, where the server's data would move,
+and that the choice applies to every browser that uses the server.
+
+While the choice is carried out, the page shows a status without buttons. It
+goes away when setup ends or another dialog opens. A failure opens a dialog with
+Retry and Cancel. A request that gets no response is reported as an unreachable
+server, without a claim about the server's data, because the server may still
+have carried the request out.
 
 The prompt must state that secrets and sign-ins stay in this browser and that
 the browser copy is retained. It must not depend on `IStorageService` or the
@@ -353,14 +360,19 @@ channel must implement a lease plus generation compare-and-swap:
 2. it uploads into a private staging generation;
 3. commit succeeds only if the manifest is still at the claimed generation;
 4. the first successful commit wins;
-5. a losing browser discards its staging data, reports that another browser
-   initialized the server, and starts from the committed server generation.
+5. a losing browser discards its staging data and starts from the committed
+   server generation. If its user had made a choice, it first reports that
+   another browser set up the server, and the user continues or cancels.
 
 Adoption takes no lease, because it runs as one queued server operation. It is
 refused while another browser holds a live lease, and a claim after adoption is
 refused because the server is ready. In both cases the refused browser reads the
-server's state again and starts from it. Commit backs up whatever is on disk at
-that moment, including files that appeared after the prompt was shown.
+server's state again and starts from it, after the same report when its user had
+made a choice. A browser without data of its own, and one that arrives when the
+server is already set up, start without a report. If setup in the other browser
+ends without a result, the user is asked again instead. Commit backs up whatever
+is on disk at that moment, including files that appeared after the prompt was
+shown.
 
 No client may overwrite a ready generation through the first-run migration
 path. A later import/restore feature would need a separate explicit destructive
@@ -536,8 +548,9 @@ focused implementation suites collected before PR review are:
 - `src/vs/hucode/test/common/webUserDataMigration.test.ts` for secret and
   machine-ID exclusion plus benign bootstrap-conflict classification;
 - `src/vs/code/test/browser/hucodeWebUserDataBootstrap.test.ts` for the requests
-  behind each prompt choice, the prompt with and without server data, and the
-  fallback to a server that another browser set up;
+  behind each prompt choice, the prompt with and without server data, the status
+  while a choice is carried out, failure reports, and the report of a choice that
+  lost to another browser;
 - `src/vs/hucode/test/browser/webUserDataClient.test.ts` for lease-renewal error
   precedence, transaction-safe IndexedDB reads, and reset-response fallback;
 - `src/vs/hucode/test/browser/webUserDataStorageService.test.ts` for exact-key

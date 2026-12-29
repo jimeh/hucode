@@ -991,8 +991,8 @@ class HucodeWebUserDataReplacementError extends Error {
 		const detail = code ? ` (${code})` : '';
 		super(
 			undone
-				? `Unable to replace the server's user data${detail}. The server's data was not changed.`
-				: `Unable to finish replacing the server's user data${detail}. Nothing was deleted. Fix the problem on the server, then retry.`,
+				? `Unable to replace the server's user data${detail}. The server's data was not changed. The server log has the details.`
+				: `Unable to finish replacing the server's user data${detail}. Nothing was deleted. The server log has the details. Fix the problem on the server, then retry.`,
 			{ cause: originalError === undefined ? error : new AggregateError([error, originalError], 'Replacing and restoring serve-web user data both failed.') },
 		);
 	}

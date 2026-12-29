@@ -119,7 +119,8 @@ options.
 Settings, keybindings, profiles, and UI/extension state are stored on the server
 by default, so browsers and devices using the same server share them. On first
 use, Hucode keeps any user data that is already in `data/WebUser` below the
-server data directory. If the current browser has data of its own, Hucode asks
+server data directory, which is `~/.hucode-server` unless you pass
+`--server-data-dir`. If the current browser has data of its own, Hucode asks
 whether to use the server's data, copy the browser's data to the server, or
 start fresh. Pass `--user-data-storage=browser` to keep this data browser-local
 instead. Secrets, sign-ins, cookies, and connection credentials always remain in

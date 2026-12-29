@@ -651,7 +651,7 @@ suite('HucodeWebUserDataServer', () => {
 		assert.deepStrictEqual({ outcomes, repeated: repeated.status }, {
 			outcomes: Object.fromEntries(REPLACEMENT_STEPS.map(step => [step, {
 				status: 500,
-				error: `Unable to replace the server's user data (EBUSY). The server's data was not changed.`,
+				error: `Unable to replace the server's user data (EBUSY). The server's data was not changed. The server log has the details.`,
 				state: 'uninitialized',
 				preserved: true,
 				backups: [],
@@ -676,7 +676,7 @@ suite('HucodeWebUserDataServer', () => {
 			},
 		});
 		const original = await readUserData(server.webUserHome);
-		const message = `Unable to finish replacing the server's user data (EBUSY). Nothing was deleted. Fix the problem on the server, then retry.`;
+		const message = `Unable to finish replacing the server's user data (EBUSY). Nothing was deleted. The server log has the details. Fix the problem on the server, then retry.`;
 
 		const failed = await invoke(server, 'POST', '/commit', await stage(newMigration()));
 		const [blockedState, blockedBootstrap] = await queued! as [unknown, { status: number; value: { error: string } }];
@@ -868,7 +868,7 @@ suite('HucodeWebUserDataServer', () => {
 			closed: delegate.closeHandles,
 			repeated: repeated.status,
 		}, {
-			failed: { status: 500, error: `Unable to replace the server's user data. The server's data was not changed.` },
+			failed: { status: 500, error: `Unable to replace the server's user data. The server's data was not changed. The server log has the details.` },
 			state: 'uninitialized',
 			userData: original,
 			closed: [95],

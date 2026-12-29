@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mainWindow } from '../../../base/browser/window.js';
+import { IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { URI, UriDto } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { readHucodeWebUserDataResponseError, readHucodeWebUserDataStore, runHucodeWebUserDataUploadWithLeaseRenewal } from '../../../platform/environment/browser/hucodeWebUserDataClient.js';
@@ -40,7 +41,9 @@ export async function bootstrapHucodeWebUserData(
 		fetch: (url, init) => mainWindow.fetch(url, init),
 		collectMigration: () => collectBrowserMigration(config),
 		showPrompt: showHucodeWebUserDataPrompt,
-		showError: showBootstrapError,
+		showStatus: showHucodeWebUserDataStatus,
+		showLostRace: showHucodeWebUserDataLostRace,
+		showError: showHucodeWebUserDataError,
 	});
 	if (!result) {
 		return false;
@@ -54,6 +57,10 @@ export interface HucodeWebUserDataSetupHost {
 	fetch(url: string, init: RequestInit): Promise<Response>;
 	collectMigration(): Promise<HucodeBrowserMigration>;
 	showPrompt(hasServerData: boolean, workspaceInventoryComplete: boolean): Promise<HucodeWebUserDataChoice>;
+	/** Says that the user's choice is being carried out, until the result is disposed. */
+	showStatus(): IDisposable;
+	/** Says that another browser's choice replaced the user's. Resolves to whether to continue with it. */
+	showLostRace(): Promise<boolean>;
 	/** Resolves to whether the user wants to retry. */
 	showError(error: unknown): Promise<boolean>;
 }
@@ -64,8 +71,9 @@ export type HucodeWebUserDataChoice = 'server' | 'migrate' | 'fresh' | 'cancel';
 /**
  * Settles which user data the server uses, asking the user only when this
  * browser has data of its own. The server decides which browser wins: a refused
- * request reads the server's state again and starts from that. Resolves to
- * `undefined` when the user cancels.
+ * request reads the server's state again and starts from that, after telling the
+ * user when it was their choice that lost. Resolves to `undefined` when the user
+ * cancels.
  */
 export async function setUpHucodeWebUserData(
 	api: string,
@@ -75,52 +83,77 @@ export async function setUpHucodeWebUserData(
 	const post = <T>(operation: string, body: object, allowConflict = false, signal?: AbortSignal) =>
 		requestJson<T>(host, `${api}/${operation}`, { method: 'POST', body: JSON.stringify(body), signal }, allowConflict);
 
-	for (; ;) {
-		try {
-			const status = await requestJson<BootstrapStatus>(host, `${api}/bootstrap`);
-			if (status.state === 'ready') {
-				return toBootstrapResult(status.profiles ?? [], userHome);
-			}
-			if (status.state === 'staging') {
-				await new Promise(resolve => setTimeout(resolve, 750));
-				continue;
-			}
-
-			const migration = await host.collectMigration();
-			const choice = hasMeaningfulData(migration)
-				? await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete)
-				: 'server';
-			if (choice === 'cancel') {
-				return undefined;
-			}
-			if (choice === 'server') {
-				const initialized = await post<BootstrapStatus>('initialize', {}, true);
-				if (initialized.profiles) {
-					return toBootstrapResult(initialized.profiles, userHome);
+	const statusDisplay = new MutableDisposable<IDisposable>();
+	/** Whether the server refused what the user chose at the most recent prompt. */
+	let choiceRefused = false;
+	try {
+		for (; ;) {
+			try {
+				const status = await requestJson<BootstrapStatus>(host, `${api}/bootstrap`);
+				if (status.state === 'ready') {
+					if (!choiceRefused) {
+						return toBootstrapResult(status.profiles ?? [], userHome);
+					}
+					statusDisplay.clear();
+					if (!await host.showLostRace()) {
+						return undefined;
+					}
+					// The other browser may have changed the profiles in the meantime.
+					choiceRefused = false;
+					continue;
 				}
-				continue;
-			}
+				if (status.state === 'staging') {
+					await new Promise(resolve => setTimeout(resolve, 750));
+					continue;
+				}
 
-			const claim = await post<ClaimResult>('claim', {}, true);
-			if (!claim.claimed || !claim.owner) {
-				continue;
-			}
-			const lease = { owner: claim.owner, generation: claim.generation };
-			await runHucodeWebUserDataUploadWithLeaseRenewal(
-				signal => post('upload', { ...lease, migration: choice === 'fresh' ? EMPTY_MIGRATION : migration }, false, signal),
-				() => post('renew', lease),
-				(callback, delay) => mainWindow.setInterval(callback, delay),
-				timer => mainWindow.clearInterval(timer),
-			);
-			const committed = await post<BootstrapStatus>('commit', lease, true);
-			if (committed.profiles) {
-				return toBootstrapResult(committed.profiles, userHome);
-			}
-		} catch (error) {
-			if (!await host.showError(error)) {
-				return undefined;
+				const migration = await host.collectMigration();
+				const askUser = hasMeaningfulData(migration);
+				let choice: HucodeWebUserDataChoice = 'server';
+				if (askUser) {
+					statusDisplay.clear();
+					choiceRefused = false;
+					choice = await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete);
+					if (choice === 'cancel') {
+						return undefined;
+					}
+					statusDisplay.value = host.showStatus();
+				}
+				if (choice === 'server') {
+					const initialized = await post<CommitResult>('initialize', {}, true);
+					if (initialized.committed && initialized.profiles) {
+						return toBootstrapResult(initialized.profiles, userHome);
+					}
+					choiceRefused = askUser;
+					continue;
+				}
+
+				const claim = await post<ClaimResult>('claim', {}, true);
+				if (!claim.claimed || !claim.owner) {
+					choiceRefused = askUser;
+					continue;
+				}
+				const lease = { owner: claim.owner, generation: claim.generation };
+				await runHucodeWebUserDataUploadWithLeaseRenewal(
+					signal => post('upload', { ...lease, migration: choice === 'fresh' ? EMPTY_MIGRATION : migration }, false, signal),
+					() => post('renew', lease),
+					(callback, delay) => mainWindow.setInterval(callback, delay),
+					timer => mainWindow.clearInterval(timer),
+				);
+				const committed = await post<CommitResult>('commit', lease, true);
+				if (committed.committed && committed.profiles) {
+					return toBootstrapResult(committed.profiles, userHome);
+				}
+				choiceRefused = askUser;
+			} catch (error) {
+				statusDisplay.clear();
+				if (!await host.showError(error)) {
+					return undefined;
+				}
 			}
 		}
+	} finally {
+		statusDisplay.dispose();
 	}
 }
 
@@ -130,6 +163,12 @@ interface BootstrapStatus {
 	readonly profiles?: readonly UriDto<IUserDataProfile>[];
 	/** Whether an uninitialized server already holds user data. */
 	readonly hasExistingData?: boolean;
+}
+
+/** The answer to `initialize` and `commit`. Without `committed`, any profiles are those of another browser's setup. */
+interface CommitResult {
+	readonly committed: boolean;
+	readonly profiles?: readonly UriDto<IUserDataProfile>[];
 }
 
 interface ClaimResult {
@@ -332,11 +371,17 @@ function bytesToBase64(value: Uint8Array): string {
 }
 
 async function requestJson<T>(host: HucodeWebUserDataSetupHost, url: string, init?: RequestInit, allowConflict = false): Promise<T> {
-	const response = await host.fetch(url, {
-		credentials: 'same-origin',
-		headers: { 'Content-Type': 'application/json' },
-		...init,
-	});
+	let response: Response;
+	try {
+		response = await host.fetch(url, {
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json' },
+			...init,
+		});
+	} catch (error) {
+		// The server may have received the request, so this must not say that nothing changed.
+		throw new Error(localize('hucode web user data unreachable error', "Unable to reach the server. Check that it is running, then retry."), { cause: error });
+	}
 	if (!isAcceptedWebUserDataResponse(response.ok, response.status, allowConflict)) {
 		throw new Error(await readHucodeWebUserDataResponseError(response, localize('hucode web user data request error', "User-data server returned HTTP {0}.", response.status)));
 	}
@@ -381,7 +426,7 @@ export function showHucodeWebUserDataPrompt(hasServerData: boolean, workspaceInv
 		return showBootstrapDialog<HucodeWebUserDataChoice>(
 			localize('hucode web user data existing title', "Which user data should Hucode use?"),
 			[
-				localize('hucode web user data existing message', "This server already has user data. If you use browser data or start fresh, Hucode first moves the server's data to a dated folder in data/WebUser/backups. The choice applies to every browser that uses this server."),
+				localize('hucode web user data existing message', "This server and this browser both have user data. If you use browser data or start fresh, Hucode first moves the server's data to a dated folder in data/WebUser/backups, in the server data directory. The choice applies to every browser that uses this server."),
 				workspaceInventoryComplete
 					? localize('hucode web user data existing browser message', "Your browser copy is kept, and secrets and sign-ins stay in this browser.")
 					: localize('hucode web user data existing incomplete browser message', "Your browser copy is kept, and secrets and sign-ins stay in this browser. This browser cannot list older workspace databases, so inactive workspace state will remain only in this browser."),
@@ -401,39 +446,54 @@ export function showHucodeWebUserDataPrompt(hasServerData: boolean, workspaceInv
 	);
 }
 
-async function showBootstrapError(error: unknown): Promise<boolean> {
-	return (await showBootstrapDialog(
+/** Says that setup is being carried out. It has no buttons, so only disposing the result removes it. */
+export function showHucodeWebUserDataStatus(): IDisposable {
+	const { overlay } = createBootstrapOverlay('status', [
+		localize('hucode web user data status message', "Setting up user data on the server. Keep this page open."),
+	]);
+	mainWindow.document.body.append(overlay);
+	return toDisposable(() => overlay.remove());
+}
+
+/** Says that the user's choice was not used. Resolves to whether to continue with the server's data. */
+export function showHucodeWebUserDataLostRace(): Promise<boolean> {
+	return showBootstrapDialog(
+		localize('hucode web user data lost race title', "Another browser already set up this server"),
+		[localize('hucode web user data lost race message', "Setup finished in another browser first, so Hucode will use the user data chosen there. If that choice replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")],
+		[
+			[localize('hucode web user data continue action', "Continue"), true],
+			[localize('hucode web user data cancel lost race action', "Cancel"), false],
+		],
+	);
+}
+
+/** Reports a failure. Resolves to whether to retry. */
+export function showHucodeWebUserDataError(error: unknown): Promise<boolean> {
+	const message = (error instanceof Error ? error.message : String(error)).trimEnd();
+	return showBootstrapDialog(
 		localize('hucode web user data error title', "Unable to open server user data"),
-		[localize('hucode web user data error message', "{0} Browser storage was not used as a fallback.", error instanceof Error ? error.message : String(error))],
+		[/[.!?]$/.test(message)
+			? localize('hucode web user data error message', "{0} The user data in this browser was not changed.", message)
+			: localize('hucode web user data unpunctuated error message', "{0}. The user data in this browser was not changed.", message)],
 		[
 			[localize('hucode web user data retry action', "Retry"), true],
 			[localize('hucode web user data cancel error action', "Cancel"), false],
 		],
-	)) as boolean;
+	);
 }
 
 function showBootstrapDialog<T>(title: string, paragraphs: readonly string[], choices: readonly (readonly [string, T])[]): Promise<T> {
 	return new Promise(resolve => {
-		const overlay = mainWindow.document.createElement('div');
-		overlay.setAttribute('role', 'dialog');
+		const { overlay, panel, message } = createBootstrapOverlay('dialog', paragraphs);
 		overlay.setAttribute('aria-modal', 'true');
 		overlay.setAttribute('aria-labelledby', DIALOG_TITLE_ID);
 		overlay.setAttribute('aria-describedby', DIALOG_MESSAGE_ID);
-		overlay.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#1e1e1e;color:#fff;font:13px sans-serif;z-index:2147483647';
-		const panel = mainWindow.document.createElement('div');
-		panel.style.cssText = 'max-width:560px;padding:24px;border:1px solid #555;background:#252526';
 		const heading = mainWindow.document.createElement('h1');
 		heading.style.fontSize = '20px';
 		heading.id = DIALOG_TITLE_ID;
 		heading.textContent = title;
-		const message = mainWindow.document.createElement('div');
 		message.id = DIALOG_MESSAGE_ID;
-		for (const text of paragraphs) {
-			const paragraph = mainWindow.document.createElement('p');
-			paragraph.textContent = text;
-			message.append(paragraph);
-		}
-		panel.append(heading, message);
+		panel.prepend(heading);
 		let firstButton: HTMLButtonElement | undefined;
 		for (const [label, value] of choices) {
 			const button = mainWindow.document.createElement('button');
@@ -443,8 +503,26 @@ function showBootstrapDialog<T>(title: string, paragraphs: readonly string[], ch
 			button.onclick = () => { overlay.remove(); resolve(value); };
 			panel.append(button);
 		}
-		overlay.append(panel);
 		mainWindow.document.body.append(overlay);
 		firstButton?.focus();
 	});
+}
+
+/** Creates the page-filling overlay that setup uses while no workbench exists. */
+function createBootstrapOverlay(role: 'dialog' | 'status', paragraphs: readonly string[]): { overlay: HTMLElement; panel: HTMLElement; message: HTMLElement } {
+	const overlay = mainWindow.document.createElement('div');
+	overlay.setAttribute('role', role);
+	overlay.style.cssText = 'position:fixed;inset:0;display:flex;overflow:auto;background:#1e1e1e;color:#fff;font:13px sans-serif;z-index:2147483647';
+	const panel = mainWindow.document.createElement('div');
+	// Auto margins centre the panel, and unlike centred alignment they keep all of it in reach when it has to scroll.
+	panel.style.cssText = 'max-width:560px;margin:auto;padding:24px;border:1px solid #555;background:#252526';
+	const message = mainWindow.document.createElement('div');
+	for (const text of paragraphs) {
+		const paragraph = mainWindow.document.createElement('p');
+		paragraph.textContent = text;
+		message.append(paragraph);
+	}
+	panel.append(message);
+	overlay.append(panel);
+	return { overlay, panel, message };
 }
