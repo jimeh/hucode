@@ -180,7 +180,8 @@ offers the server's data as the first choice when there is some. Adoption also
 adds a catalog entry for every folder in `User/profiles` that `profiles.json`
 does not list, because the workbench's `cleanUp()` deletes unlisted folders soon
 after startup. An invalid `profiles.json`, or a profile folder whose name cannot
-be a profile identifier, moves to a backup folder.
+be a profile identifier, moves to a backup folder. So does a `profiles.json`
+that is a symbolic link when adoption has to add entries to it.
 
 Using browser data or starting fresh replaces the server's data. The old entries
 move by rename to `WebUser/backups/<UTC time>/`, which has the same layout as
@@ -215,7 +216,11 @@ context's remaining handles, and shares claim-once close state with explicit
 close. Server shutdown drains the same queue and closes every remaining tracked
 handle before disposing the underlying filesystem provider. Reconnection grace
 retains the original logical context, so temporary transport loss does not
-release handles that the returning client still owns.
+release handles that the returning client still owns. Clients get a handle
+number that is never reused in the server process and is too large for a file
+descriptor, because first-run setup closes handles that clients still hold and
+the operating system reuses their descriptors. A closed or unknown handle is
+rejected. Handles outside `WebUser` remain plain descriptors.
 
 Secret storage, authentication sessions, cookies, and connection credentials
 remain browser-local in both modes and are excluded from migration. Settings

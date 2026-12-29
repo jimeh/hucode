@@ -51,6 +51,7 @@ suite('HucodeWebUserDataBootstrap', () => {
 				return new Response(JSON.stringify(response.body), { status: response.status });
 			},
 			collectMigration: async () => options.migration ?? browserMigration,
+			waitToCheckAgain: async () => { log.push('wait'); },
 			showPrompt: async (hasServerData, workspaceInventoryComplete) => {
 				log.push({ prompt: { hasServerData, workspaceInventoryComplete } });
 				return choices.shift() ?? 'cancel';
@@ -148,6 +149,16 @@ suite('HucodeWebUserDataBootstrap', () => {
 				unusedResponses: 0,
 			},
 			failsBeforeAnyChoice: { log: ['/api/bootstrap', { error: 'Failed.' }, 'show waiting', '/api/bootstrap', 'hide waiting'], profiles: ['winner'], unusedResponses: 0 },
+		});
+	});
+
+	test('waits for the setup of another browser and starts with its result', async () => {
+		const staging = { body: { state: 'staging', generation: 1 } };
+
+		assert.deepStrictEqual(await run({ responses: [staging, staging, { body: ready('winner') }] }), {
+			log: ['/api/bootstrap', 'show waiting', 'wait', '/api/bootstrap', 'wait', '/api/bootstrap', 'hide waiting'],
+			profiles: ['winner'],
+			unusedResponses: 0,
 		});
 	});
 
@@ -263,7 +274,7 @@ suite('HucodeWebUserDataBootstrap', () => {
 			{
 				...expected,
 				label: 'This server is already set up',
-				description: [`Setup finished after the error, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, ${outcome}`],
+				description: [`Setup has finished, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, ${outcome}`],
 				choice: false,
 			},
 		]);

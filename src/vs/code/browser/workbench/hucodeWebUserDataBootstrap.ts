@@ -40,6 +40,7 @@ export async function bootstrapHucodeWebUserData(
 	const result = await setUpHucodeWebUserData(api, userHome, {
 		fetch: (url, init) => mainWindow.fetch(url, init),
 		collectMigration: () => collectBrowserMigration(config),
+		waitToCheckAgain: () => new Promise(resolve => setTimeout(resolve, 750)),
 		showPrompt: showHucodeWebUserDataPrompt,
 		showStatus: showHucodeWebUserDataStatus,
 		showAlreadySetUp: showHucodeWebUserDataAlreadySetUp,
@@ -56,6 +57,8 @@ export async function bootstrapHucodeWebUserData(
 export interface HucodeWebUserDataSetupHost {
 	fetch(url: string, init: RequestInit): Promise<Response>;
 	collectMigration(): Promise<HucodeBrowserMigration>;
+	/** Resolves when it is time to ask the server again whether another browser's setup has finished. */
+	waitToCheckAgain(): Promise<void>;
 	showPrompt(hasServerData: boolean, workspaceInventoryComplete: boolean): Promise<HucodeWebUserDataChoice>;
 	/** Says what setup is doing, until the result is disposed. */
 	showStatus(status: HucodeWebUserDataStatus): IDisposable;
@@ -122,7 +125,7 @@ export async function setUpHucodeWebUserData(
 				}
 				if (status.state === 'staging') {
 					showStatus('waiting');
-					await new Promise(resolve => setTimeout(resolve, 750));
+					await host.waitToCheckAgain();
 					continue;
 				}
 
@@ -490,7 +493,7 @@ export function showHucodeWebUserDataAlreadySetUp(outcome: 'refused' | 'failed')
 			: localize('hucode web user data set up after failure title', "This server is already set up"),
 		[outcome === 'refused'
 			? localize('hucode web user data lost race message', "Setup finished there first, so Hucode will use the user data chosen there. If that choice replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")
-			: localize('hucode web user data set up after failure message', "Setup finished after the error, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")],
+			: localize('hucode web user data set up after failure message', "Setup has finished, with your choice or with one made in another browser or tab. Hucode will use the user data that is on the server now. If setup replaced data on the server, the old data is in a dated folder in data/WebUser/backups, in the server data directory. The user data in this browser was not changed.")],
 		[
 			[localize('hucode web user data continue action', "Continue"), true],
 			[localize('hucode web user data cancel lost race action', "Cancel"), false],

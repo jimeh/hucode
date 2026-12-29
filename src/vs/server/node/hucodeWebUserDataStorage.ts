@@ -36,6 +36,12 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 	private readonly entries = new Map<string, Promise<HucodeWebStorageEntry>>();
 	private readonly entryDisposables = this._register(new DisposableMap<string, DisposableStore>());
 	private readonly emitters = new Map<string, Emitter<ISerializableItemsChangeEvent>>();
+	/**
+	 * The keys of databases that {@link closeAllEntries} closed, by database.
+	 * Clients may still cache their values, so the keys stay here until a
+	 * replacement of the state succeeds and reports them as deleted.
+	 */
+	private readonly closedKeys = new Map<string, Set<string>>();
 	private readonly operations = new Queue<unknown>();
 	private closing = false;
 	private closePromise: Promise<void> | undefined;
@@ -128,18 +134,28 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 	 * Runs an operation that replaces the state directory while every database
 	 * is closed, then reports the values of the closed databases as deleted.
 	 * A database that cannot be closed or a failed operation rejects this
-	 * without reporting anything.
+	 * without reporting anything. The next replacement that succeeds reports
+	 * those values too.
 	 */
 	async replaceState(operation: () => Promise<void>): Promise<void> {
 		await this.queueOperation(async () => {
-			const closed = await this.closeAllEntries();
+			await this.closeAllEntries();
 			await operation();
-			for (const [key, deleted] of closed) {
-				if (deleted.length) {
-					this.emitters.get(key)?.fire({ deleted });
-				}
-			}
+			this.reportStateReplaced();
 		});
+	}
+
+	/**
+	 * Reports the values of all databases that were closed since the last
+	 * successful replacement as deleted. This takes no queue, so that the
+	 * initialization that storage operations wait for can finish a replacement.
+	 */
+	reportStateReplaced(): void {
+		const closed = [...this.closedKeys];
+		this.closedKeys.clear();
+		for (const [key, deleted] of closed) {
+			this.emitters.get(key)?.fire({ deleted: [...deleted] });
+		}
 	}
 
 	/**
@@ -244,20 +260,21 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 	}
 
 	/**
-	 * Closes every open database and returns the keys each one held. Every
+	 * Closes every open database and remembers the keys each one held. Every
 	 * entry is forgotten even when its close fails, so a retry starts clean.
 	 */
-	private async closeAllEntries(): Promise<Map<string, string[]>> {
+	private async closeAllEntries(): Promise<void> {
 		const entries = [...this.entries.entries()];
 		this.entries.clear();
-		const closed = new Map<string, string[]>();
 		const errors: unknown[] = [];
 		for (const [key, pending] of entries) {
 			const entry = await pending.catch(() => undefined);
 			if (!entry) {
 				continue; // It never opened.
 			}
-			closed.set(key, [...entry.storage.items.keys()]);
+			if (entry.storage.items.size > 0) {
+				this.closedKeys.set(key, new Set([...this.closedKeys.get(key) ?? [], ...entry.storage.items.keys()]));
+			}
 			try {
 				await this.closeEntryWithoutRecovery(entry);
 			} catch (error) {
@@ -267,20 +284,20 @@ export class HucodeWebUserDataStorageHost extends Disposable {
 		if (errors.length > 0) {
 			throw new AggregateError(errors, 'Unable to close serve-web state databases.');
 		}
-		return closed;
 	}
 
 	/**
 	 * Closes a database whose file may have been replaced since it was opened.
 	 * `Storage.close()` recovers from earlier database errors by deleting the
 	 * file at the database path and writing its cache there, which would
-	 * destroy a file that was restored in the meantime. All admitted writes
-	 * have settled, so closing the database directly loses nothing.
+	 * destroy a file that was restored in the meantime. An ordinary close of
+	 * the database would copy that file over the `.backup` beside it. All
+	 * admitted writes have settled, so skipping both loses nothing.
 	 */
 	private async closeEntryWithoutRecovery(entry: HucodeWebStorageEntry): Promise<void> {
 		await entry.writes.whenIdle();
 		try {
-			await entry.database.close();
+			await entry.database.close(undefined, true /* skip backup */);
 		} catch (error) {
 			// Without a SQLite error code the connection did close, and the
 			// rejection only reports that the database had errors earlier.

@@ -138,7 +138,12 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		}
 
 		if (!stored || profiles.length !== stored.profiles.length) {
-			await this.writeCatalogFile({ profiles, associations: stored?.associations ?? {} });
+			await this.writeCatalogFile({ profiles, associations: stored?.associations ?? {} }, async () => {
+				if (stored && (await fs.promises.lstat(this.catalogPath)).isSymbolicLink()) {
+					this.logService.info('The serve-web profile catalog is a link. Replacing it with a file that lists every profile folder.');
+					await moveToBackup('profiles.json');
+				}
+			});
 		}
 	}
 
@@ -360,11 +365,16 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		this.pendingCatalogWrites.push(write);
 	}
 
-	private async writeCatalogFile(catalog: StoredWebProfileCatalog): Promise<void> {
+	private async writeCatalogFile(
+		catalog: StoredWebProfileCatalog,
+		/** Awaited once the new contents are on disk, before they replace the catalog. */
+		beforeReplace?: () => Promise<void>,
+	): Promise<void> {
 		await this.beforeCatalogWrite?.();
 		await fs.promises.mkdir(join(this.catalogPath, '..'), { recursive: true, mode: 0o700 });
 		const temporaryPath = `${this.catalogPath}.tmp`;
 		await fs.promises.writeFile(temporaryPath, JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
+		await beforeReplace?.();
 		await fs.promises.rename(temporaryPath, this.catalogPath);
 	}
 }

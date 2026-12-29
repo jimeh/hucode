@@ -23,6 +23,27 @@ export async function holdsUserData(webUserHome: string): Promise<boolean> {
 	return false;
 }
 
+/**
+ * Returns whether a stage holds every entry in the form that an upload gives
+ * it. Only a complete stage may be installed, see {@link restorePreviousData}.
+ */
+export async function isStageComplete(stage: string): Promise<boolean> {
+	for (const entry of USER_DATA_ENTRIES) {
+		try {
+			const stat = await fs.lstat(join(stage, entry));
+			if (!(entry === 'profiles.json' ? stat.isFile() : stat.isDirectory())) {
+				return false;
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				return false;
+			}
+			throw error;
+		}
+	}
+	return true;
+}
+
 /** Creates a new, empty backup folder named after the given time and returns its name. */
 export async function reserveBackupFolder(webUserHome: string, now: number): Promise<string> {
 	const backupsHome = join(webUserHome, BACKUPS_FOLDER);
@@ -86,6 +107,11 @@ export async function installStagedData(
 /**
  * Reverses {@link installStagedData}. Stops at the first failure, which leaves
  * a layout that either direction can continue from.
+ *
+ * An entry whose staged copy is gone counts as installed, so its live entry
+ * moves to the stage, which is deleted afterwards. That is only safe because
+ * the stage was complete when the replacement was recorded, see
+ * {@link isStageComplete}. Otherwise the live entry could be the user's.
  */
 export async function restorePreviousData(
 	webUserHome: string,

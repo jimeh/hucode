@@ -152,6 +152,8 @@ cannot be the sole shutdown mechanism.
     stable entry was detached as a pre-existing generic filesystem boundary.
     The facade cannot distinguish that stale numeric descriptor from an
     untracked outside-WebUser handle without adding tombstone state.
+    Superseded: managed handles now have numbers of their own, see
+    [Numeric descriptor reuse](#numeric-descriptor-reuse).
 
 ## Target ownership model
 
@@ -654,6 +656,10 @@ A duplicate explicit operation that arrives after entry detachment remains an
 accepted generic boundary: without a live stable entry the facade cannot tell a
 stale WebUser handle from an unmanaged handle. Tombstones are not selected
 because they add lifetime, reuse, and memory-bounding policy beyond this issue.
+
+This boundary no longer applies. First-run setup closes handles that clients
+still hold, so clients now get a number that is never reused and that no file
+descriptor can have. The facade rejects such a number once its entry is gone.
 
 ### Shutdown skips or races cleanup
 

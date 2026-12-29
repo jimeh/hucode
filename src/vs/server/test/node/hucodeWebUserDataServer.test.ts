@@ -9,6 +9,7 @@ import { createHash } from 'crypto';
 import type * as http from 'http';
 import { EventEmitter } from 'events';
 import { tmpdir } from 'os';
+import sinon from 'sinon';
 import { Readable } from 'stream';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
@@ -20,22 +21,27 @@ import { isWindows } from '../../../base/common/platform.js';
 import { DefaultURITransformer } from '../../../base/common/uriIpc.js';
 import { createURITransformer } from '../../../base/common/uriTransformer.js';
 import { URI } from '../../../base/common/uri.js';
-import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
+import { BufferReader, BufferWriter, deserialize, IServerChannel, serialize } from '../../../base/parts/ipc/common/ipc.js';
 import { SQLiteStorageDatabase } from '../../../base/parts/storage/node/storage.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileService } from '../../../platform/files/common/fileService.js';
 import { FileSystemProviderErrorCode, toFileSystemProviderErrorCode } from '../../../platform/files/common/files.js';
 import { DiskFileSystemProvider } from '../../../platform/files/node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import product from '../../../platform/product/common/product.js';
+import type { RemoteAgentConnectionContext } from '../../../platform/remote/common/remoteAgentEnvironment.js';
 import { DidChangeProfilesEvent } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { UriIdentityService } from '../../../platform/uriIdentity/common/uriIdentityService.js';
 import { HucodeWebUserDataProfilesChannel, validateWebProfileCatalog } from '../../node/hucodeWebUserDataProfiles.js';
 import { HUCODE_WEB_USER_DATA_API_PATH, HucodeWebUserDataMigration, HucodeWebUserDataServer, HucodeWebUserDataServerOptions, isHucodeWebUserDataNonGetRequestAllowed } from '../../node/hucodeWebUserDataServer.js';
+import { RemoteAgentFileSystemProviderChannel } from '../../node/remoteFileSystemProviderServer.js';
 import { ServerEnvironmentService } from '../../node/serverEnvironmentService.js';
 
 /** Every step of a replacement when each entry on the server holds data. */
 const REPLACEMENT_STEPS = ['record', ...['User', 'State', 'profiles.json'].flatMap(entry => [`back up ${entry}`, `install ${entry}`]), 'publish'];
+
+const CONNECTION: RemoteAgentConnectionContext = { remoteAuthority: 'test', clientId: 'renderer' };
 
 suite('HucodeWebUserDataServer', () => {
 	let testHome: string;
@@ -112,6 +118,15 @@ suite('HucodeWebUserDataServer', () => {
 		const lease = (await invoke(server, 'POST', '/claim', {})).value as { owner: string; generation: number };
 		assert.strictEqual((await invoke(server, 'POST', '/upload', { ...lease, migration })).status, 200);
 		return lease;
+	}
+
+	/** Creates the file channel that serve-web uses, over the real disk provider. */
+	function createDiskChannel(): RecordingDiskChannel {
+		return new RecordingDiskChannel(disposables.add(new RemoteAgentFileSystemProviderChannel(
+			logService,
+			new ServerEnvironmentService({ _: [], 'user-data-dir': testHome } as never, { _serviceBrand: undefined, ...product }),
+			new TestConfigurationService(),
+		)));
 	}
 
 	async function readState(): Promise<Record<string, unknown>> {
@@ -387,9 +402,9 @@ suite('HucodeWebUserDataServer', () => {
 		const reset = await invoke(server, 'POST', '/reset', {});
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(reset.status, 500);
-		assert.strictEqual(reset.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(reset.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(await fs.readFile(catalogPath, 'utf8'), corrupt);
 	});
 
@@ -403,7 +418,7 @@ suite('HucodeWebUserDataServer', () => {
 		const bootstrap = await invoke(server, 'GET', '/bootstrap');
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.strictEqual(await fs.readFile(catalogPath, 'utf8'), malformed);
 	});
 
@@ -416,7 +431,7 @@ suite('HucodeWebUserDataServer', () => {
 		const bootstrap = await invoke(server, 'GET', '/bootstrap');
 
 		assert.strictEqual(bootstrap.status, 500);
-		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(bootstrap.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		await assert.rejects(fs.stat(catalogPath), error => (error as NodeJS.ErrnoException).code === 'ENOENT');
 	});
 
@@ -431,6 +446,65 @@ suite('HucodeWebUserDataServer', () => {
 		const status = await invoke(server, 'GET', '/bootstrap');
 		assert.strictEqual(status.value.state, 'staging');
 		assert.strictEqual(status.value.generation, lease.generation);
+	});
+
+	test('refuses to commit an upload whose catalog was cut off', async () => {
+		await createUserData();
+		const original = await readUserData(server.webUserHome);
+		const lease = (await invoke(server, 'POST', '/claim', {})).value as { owner: string; generation: number };
+		const writeFile = fs.writeFile.bind(fs);
+		const cutOff = sinon.stub(fs, 'writeFile').callsFake(async (path, data, options) => {
+			if (String(path).startsWith(join(server.webUserHome, '.staging', lease.owner, 'profiles.json'))) {
+				await writeFile(path, String(data).slice(0, 5), options);
+				throw new Error('cut off');
+			}
+			await writeFile(path, data, options);
+		});
+		let upload: { status: number };
+		try {
+			upload = await invoke(server, 'POST', '/upload', { ...lease, migration: newMigration() });
+		} finally {
+			cutOff.restore();
+		}
+		const commit = await invoke(server, 'POST', '/commit', lease);
+
+		assert.deepStrictEqual({
+			upload: upload.status,
+			commit: { status: commit.status, error: commit.value.error },
+			userData: await readUserData(server.webUserHome),
+		}, {
+			upload: 500,
+			commit: { status: 400, error: 'Migration upload is incomplete.' },
+			userData: original,
+		});
+	});
+
+	test('refuses to commit a stage with a missing or unusable entry', async () => {
+		const outcomes: Record<string, unknown> = {};
+		const entries = ['User', 'State', 'profiles.json'];
+		for (const entry of entries) {
+			for (const kind of ['missing', 'unusable']) {
+				await createUserData();
+				const original = await readUserData(server.webUserHome);
+				const lease = await stage(newMigration());
+				const staged = join(server.webUserHome, '.staging', lease.owner, entry);
+				await fs.rm(staged, { recursive: true });
+				if (kind === 'unusable') {
+					await (entry === 'profiles.json' ? fs.mkdir(staged) : fs.writeFile(staged, ''));
+				}
+				const commit = await invoke(server, 'POST', '/commit', lease);
+				outcomes[`${kind} ${entry}`] = {
+					status: commit.status,
+					error: commit.value.error,
+					state: (await invoke(server, 'GET', '/bootstrap')).value.state,
+					preserved: JSON.stringify(await readUserData(server.webUserHome)) === JSON.stringify(original),
+					backups: await listBackups(server.webUserHome),
+				};
+			}
+		}
+
+		const refused = { status: 400, error: 'Migration upload is incomplete.', state: 'staging', preserved: true, backups: [] };
+		assert.deepStrictEqual(outcomes, Object.fromEntries(entries.flatMap(entry => [[`missing ${entry}`, refused], [`unusable ${entry}`, refused]])));
 	});
 
 	test('initializes an empty server once', async () => {
@@ -590,6 +664,45 @@ suite('HucodeWebUserDataServer', () => {
 		});
 	});
 
+	test('setup keeps a linked catalog, or its link when the catalog has to change', async function () {
+		if (isWindows) {
+			this.skip(); // Creating links needs elevated rights.
+		}
+		const linked = join(testHome, 'linked.json');
+		const catalog = JSON.stringify({ profiles: [{ id: 'listed', name: 'Listed' }], associations: {} });
+		const adopt = async (folders: readonly string[], options: HucodeWebUserDataServerOptions = {}) => {
+			await server.close();
+			server.dispose();
+			const home = join(testHome, 'WebUser');
+			await fs.rm(home, { recursive: true, force: true });
+			for (const folder of folders) {
+				await fs.mkdir(join(home, 'User', 'profiles', folder), { recursive: true });
+			}
+			await fs.writeFile(linked, catalog);
+			await fs.symlink(linked, join(home, 'profiles.json'));
+			server = createServer(options);
+			const { status } = await invoke(server, 'POST', '/initialize', {});
+			const readLink = (path: string) => fs.readlink(path).catch(() => undefined);
+			return {
+				status,
+				link: await readLink(join(home, 'profiles.json')),
+				profiles: JSON.parse(await fs.readFile(join(home, 'profiles.json'), 'utf8')).profiles.map((profile: { id: string }) => profile.id),
+				backups: await Promise.all((await listBackups(home)).map(backup => readLink(join(home, 'backups', backup, 'profiles.json')))),
+				target: await fs.readFile(linked, 'utf8'),
+			};
+		};
+
+		assert.deepStrictEqual({
+			complete: await adopt(['listed']),
+			incomplete: await adopt(['listed', 'other']),
+			failedWrite: await adopt(['listed', 'other'], { beforeProfileCatalogWrite: async () => { throw new Error('write failed'); } }),
+		}, {
+			complete: { status: 200, link: linked, profiles: ['listed'], backups: [], target: catalog },
+			incomplete: { status: 200, link: undefined, profiles: ['listed', 'other'], backups: [linked], target: catalog },
+			failedWrite: { status: 500, link: linked, profiles: ['listed'], backups: [], target: catalog },
+		});
+	});
+
 	for (const [name, migration, settings] of [
 		['an empty', emptyMigration(), undefined],
 		['a populated', newMigration(), 'new'],
@@ -732,6 +845,8 @@ suite('HucodeWebUserDataServer', () => {
 			return {
 				state: value.state,
 				settings: live['User/settings.json'],
+				application: await readDatabase(join(recovered.stateHome, 'application', 'state.vscdb')),
+				catalog: JSON.parse(live['profiles.json']).profiles.map((profile: { id: string }) => profile.id),
 				originalIsLive: isOriginal(live),
 				originalInBackups: await Promise.all(backups.map(async backup => isOriginal(await readUserData(join(recovered.webUserHome, 'backups', backup))))),
 				staged: (await fs.readdir(recovered.webUserHome)).includes('.staging'),
@@ -770,10 +885,64 @@ suite('HucodeWebUserDataServer', () => {
 				...['User', 'State', 'profiles.json'].flatMap(entry => [`uninstall ${entry}`, `restore ${entry}`]),
 				'discard',
 			].map(step => [step, {
-				finished: { state: 'ready', settings: 'new', originalIsLive: false, originalInBackups: [true], staged: false },
-				undone: { state: 'uninitialized', settings: 'old', originalIsLive: true, originalInBackups: [], staged: false },
+				finished: { state: 'ready', settings: 'new', application: [['theme', 'new']], catalog: [], originalIsLive: false, originalInBackups: [true], staged: false },
+				undone: { state: 'uninitialized', settings: 'old', application: [['theme', 'old']], catalog: ['work'], originalIsLive: true, originalInBackups: [], staged: false },
 			}])),
 			orphan: { state: 'uninitialized', preserved: true, staged: [claim.value.owner] },
+		});
+	});
+
+	test('backs up data that appeared after a crash', async () => {
+		const now = Date.UTC(2026, 11, 25, 14, 3, 12, 531);
+		const appeared = '2026-12-25T14-03-12-531Z';
+		const settle = async (name: string, backup: string | undefined, failAt?: string) => {
+			// A crash before `User` was installed, then a new `User` at its path.
+			const home = join(testHome, name, 'WebUser');
+			const files = {
+				'manifest.json': JSON.stringify({ version: 1, state: 'committing', generation: 1, createdAt: '', lease: { owner: 'owner', expiresAt: 0 }, backup }),
+				'User/settings.json': 'late',
+				'.staging/owner/User/settings.json': 'new',
+				'.staging/owner/State/file': 'new',
+				'.staging/owner/profiles.json': JSON.stringify({ profiles: [], associations: {} }),
+				...backup ? { [`backups/${backup}/User/settings.json`]: 'old' } : {},
+			};
+			for (const [path, contents] of Object.entries(files)) {
+				await fs.mkdir(join(home, path, '..'), { recursive: true });
+				await fs.writeFile(join(home, path), contents);
+			}
+			logService.infos.length = 0;
+			const recovered = createServer({
+				now: () => now,
+				beforeReplacementStep: async step => {
+					if (step === failAt) {
+						throw new Error(`${step} failed`);
+					}
+				},
+			}, 'server', join(testHome, name));
+			const { value } = await invoke(recovered, 'GET', '/bootstrap');
+			await recovered.close();
+			const backups: Record<string, string> = {};
+			for (const folder of await listBackups(home)) {
+				backups[folder] = (await readUserData(join(home, 'backups', folder)))['User/settings.json'];
+			}
+			return {
+				state: value.state,
+				settings: (await readUserData(home))['User/settings.json'],
+				backups,
+				logged: Object.keys(backups).filter(folder => logService.infos.some(info => info.includes(join(home, 'backups', folder)))),
+			};
+		};
+
+		assert.deepStrictEqual({
+			recorded: await settle('recorded', 'first'),
+			recordedUndone: await settle('recorded-undone', 'first', 'publish'),
+			unrecorded: await settle('unrecorded', undefined),
+			unrecordedUndone: await settle('unrecorded-undone', undefined, 'publish'),
+		}, {
+			recorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late', first: 'old' }, logged: [appeared, 'first'] },
+			recordedUndone: { state: 'uninitialized', settings: 'old', backups: { [appeared]: 'late' }, logged: [appeared] },
+			unrecorded: { state: 'ready', settings: 'new', backups: { [appeared]: 'late' }, logged: [appeared] },
+			unrecordedUndone: { state: 'uninitialized', settings: 'late', backups: {}, logged: [] },
 		});
 	});
 
@@ -844,6 +1013,167 @@ suite('HucodeWebUserDataServer', () => {
 			events: [{ changed: [['theme', 'old']] }, { deleted: ['theme'] }, { changed: [['layout', 'new']] }],
 			backup: [['theme', 'old']],
 			live: [['layout', 'new']],
+		});
+	});
+
+	test('a recovered replacement reports the closed state only when it installed the new state', async () => {
+		const request = { profile: undefined, workspace: undefined };
+		const failures = new Set<string>();
+		const events: unknown[] = [];
+		const recover = async (recoveryFailure?: string) => {
+			events.length = 0;
+			await createUserData({
+				beforeReplacementStep: async step => {
+					if (failures.has(step)) {
+						throw new Error(`${step} failed`);
+					}
+				},
+			});
+			disposables.add(server.storageChannel!.listen(null as never, 'onDidChangeStorage', request)(event => events.push(event)));
+			await server.storageChannel!.call(null as never, 'getItems', request);
+			failures.add('install State').add('restore User');
+			const failed = await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+			const afterFailure = [...events];
+			failures.clear();
+			if (recoveryFailure) {
+				failures.add(recoveryFailure);
+			}
+			const recovered = await invoke(server, 'GET', '/bootstrap');
+			failures.clear();
+			return { failed: failed.status, afterFailure, state: recovered.value.state, afterRecovery: [...events] };
+		};
+
+		const finished = await recover();
+		const undone = await recover('install State');
+		await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+
+		assert.deepStrictEqual({ finished, undone, afterNextCommit: events }, {
+			finished: { failed: 500, afterFailure: [], state: 'ready', afterRecovery: [{ deleted: ['theme'] }] },
+			undone: { failed: 500, afterFailure: [], state: 'uninitialized', afterRecovery: [] },
+			afterNextCommit: [{ deleted: ['theme'] }],
+		});
+	});
+
+	test('a state database that cannot be closed stops a replacement before anything moves', async () => {
+		await createUserData();
+		await readState();
+		const original = await readUserData(server.webUserHome);
+		const lease = await stage(newMigration());
+		const close = sinon.stub(SQLiteStorageDatabase.prototype, 'close').callsFake(async function (this: SQLiteStorageDatabase, ...args) {
+			close.restore();
+			await this.close(...args);
+			throw Object.assign(new Error('close failed'), { code: 'SQLITE_BUSY' });
+		});
+
+		const failed = await invoke(server, 'POST', '/commit', lease);
+		const bootstrap = await invoke(server, 'GET', '/bootstrap');
+		const userData = await readUserData(server.webUserHome);
+		const repeated = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+
+		assert.deepStrictEqual({
+			failed: { status: failed.status, error: failed.value.error },
+			state: bootstrap.value.state,
+			userData,
+			repeated: repeated.status,
+		}, {
+			failed: { status: 500, error: `Unable to replace the server's user data. The server's data was not changed. The server log has the details.` },
+			state: 'uninitialized',
+			userData: original,
+			repeated: 200,
+		});
+	});
+
+	test('an atomic rename that arrives during a replacement waits for its outcome', async () => {
+		const disk = createDiskChannel();
+		const source = join(testHome, 'source.json');
+		await fs.writeFile(source, 'acknowledged');
+		let renamed: Promise<unknown> | undefined;
+		await createUserData({
+			beforeReplacementStep: async step => {
+				if (step === 'install State') {
+					renamed = channel.call(CONNECTION, 'renameFileAtomic', [remoteUri(source), remoteUri(join(server.userHome, 'settings.json')), { overwrite: true }]);
+					// Pending only when the rename did not wait for the replacement.
+					await disk.lastCall;
+					throw new Error('install failed');
+				}
+			},
+		});
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+
+		const failed = await invoke(server, 'POST', '/commit', await stage(newMigration()));
+		await renamed;
+
+		assert.deepStrictEqual(
+			{ failed: failed.status, settings: (await readUserData(server.webUserHome))['User/settings.json'] },
+			{ failed: 500, settings: 'acknowledged' },
+		);
+	});
+
+	test('a handle from before a replacement cannot reach the new data', async () => {
+		await createUserData();
+		const disk = createDiskChannel();
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+		const open = (name: string) => channel.call<number>(CONNECTION, 'open', [remoteUri(join(server.userHome, name)), { create: true }]);
+		const use = (command: string, ...args: unknown[]) => channel.call(CONNECTION, command, args).then(() => 'accepted', error => (error as Error).message);
+		const stale = await open('stale.txt');
+		const [descriptor] = disk.descriptors;
+		const committed = await invoke(server, 'POST', '/commit', await stage(emptyMigration()));
+		// The operating system hands out the lowest free number, so this gets to the old one.
+		const files: string[] = [];
+		while (files.length <= descriptor && !disk.descriptors.includes(descriptor, 1)) {
+			files.push(`${files.length}.txt`);
+			await open(files.at(-1)!);
+		}
+
+		assert.deepStrictEqual({
+			committed: committed.status,
+			reused: disk.descriptors.includes(descriptor, 1),
+			write: await use('write', stale, 0, VSBuffer.fromString('stale'), 0, 5),
+			read: await use('read', stale, 0, 5),
+			close: await use('close', stale),
+			contents: (await Promise.all(files.map(file => fs.readFile(join(server.userHome, file), 'utf8')))).join(''),
+		}, {
+			committed: 200,
+			reused: true,
+			write: 'WebUser file handle is unavailable.',
+			read: 'WebUser file handle is unavailable.',
+			close: 'WebUser file handle is unavailable.',
+			contents: '',
+		});
+	});
+
+	test('a managed handle has a number of its own and hides the real one', async () => {
+		const disk = createDiskChannel();
+		const channel = server.createFileSystemChannel(disk, () => createURITransformer('test'));
+		const managedPath = join(server.userHome, 'settings.json');
+		const outsidePath = join(testHome, 'outside.json');
+		await invoke(server, 'POST', '/initialize', {});
+		const write = (handle: number, text: string) => channel.call(CONNECTION, 'write', [handle, 0, VSBuffer.fromString(text), 0, text.length])
+			.then(() => 'accepted', error => (error as Error).message);
+		const managed = await channel.call<number>(CONNECTION, 'open', [remoteUri(managedPath), { create: true }]);
+		const outside = await channel.call<number>(CONNECTION, 'open', [remoteUri(outsidePath), { create: true }]);
+		const [managedDescriptor, outsideDescriptor] = disk.descriptors;
+		const writer = new BufferWriter();
+		serialize(writer, managed);
+
+		assert.deepStrictEqual({
+			outsideIsUnchanged: outside === outsideDescriptor,
+			managedIsUnchanged: managed === managedDescriptor,
+			afterIpc: deserialize(new BufferReader(writer.buffer)),
+			descriptor: await write(managedDescriptor, 'guess'),
+			managed: await write(deserialize(new BufferReader(writer.buffer)), 'managed'),
+			outside: await write(outside, 'outside'),
+			closed: await Promise.all([managed, outside].map(handle => channel.call(CONNECTION, 'close', [handle]))),
+			contents: [await fs.readFile(managedPath, 'utf8'), await fs.readFile(outsidePath, 'utf8')],
+		}, {
+			outsideIsUnchanged: true,
+			managedIsUnchanged: false,
+			afterIpc: managed,
+			descriptor: 'WebUser file handle is unavailable.',
+			managed: 'accepted',
+			outside: 'accepted',
+			closed: [undefined, undefined],
+			contents: ['managed', 'outside'],
 		});
 	});
 
@@ -1261,7 +1591,7 @@ suite('HucodeWebUserDataServer', () => {
 		});
 
 		assert.strictEqual(upload.status, 500);
-		assert.strictEqual(upload.value.error, 'Unable to complete the serve-web user-data request.');
+		assert.strictEqual(upload.value.error, 'Unable to complete the serve-web user-data request. The server log has the details.');
 		assert.ok(!JSON.stringify(upload.value).includes(testHome));
 		assert.ok(logService.errors.some(args => args.includes(failure)), 'the original failure must be logged server-side');
 	});
@@ -1376,7 +1706,7 @@ suite('HucodeWebUserDataServer', () => {
 
 		assert.deepStrictEqual(
 			delegate.calls.filter(call => call.command === 'close').map(call => ({ context: call.context, handle: (call.arg as [number])[0] })),
-			[{ context: firstContext, handle: firstHandle }],
+			[{ context: firstContext, handle: 41 }],
 		);
 		await channel.call(secondContext, 'read', [secondHandle, 0, 1]);
 	});
@@ -1399,7 +1729,7 @@ suite('HucodeWebUserDataServer', () => {
 		const cleanup = channel.releaseConnection(context);
 		releaseOpen.complete();
 
-		assert.strictEqual(await opening, 51);
+		await opening;
 		await cleanup;
 		assert.deepStrictEqual(delegate.closeHandles, [51]);
 	});
@@ -1499,7 +1829,7 @@ suite('HucodeWebUserDataServer', () => {
 		const closing = server.close();
 		releaseOpen.complete();
 
-		assert.strictEqual(await opening, 81);
+		await opening;
 		await closing;
 		await channel.releaseConnection(context);
 		assert.deepStrictEqual(delegate.closeHandles, [81]);
@@ -1567,9 +1897,35 @@ suite('HucodeWebUserDataServer', () => {
 
 class RecordingLogService extends NullLogService {
 	readonly errors: unknown[][] = [];
+	readonly infos: string[] = [];
 
 	override error(message: string | Error, ...args: unknown[]): void {
 		this.errors.push([message, ...args]);
+	}
+
+	override info(message: string): void {
+		this.infos.push(message);
+	}
+}
+
+/** Records the file descriptors that the real provider hands out. */
+class RecordingDiskChannel implements IServerChannel<RemoteAgentConnectionContext> {
+	readonly descriptors: number[] = [];
+	lastCall: Promise<unknown> | undefined;
+
+	constructor(private readonly channel: RemoteAgentFileSystemProviderChannel) { }
+
+	async call<T>(context: RemoteAgentConnectionContext, command: string, arg?: unknown): Promise<T> {
+		const result = this.channel.call<T>(context, command, arg as unknown[]);
+		this.lastCall = result;
+		if (command === 'open') {
+			this.descriptors.push(await result as number);
+		}
+		return result;
+	}
+
+	listen<T>(context: RemoteAgentConnectionContext, event: string, arg?: unknown): Event<T> {
+		return this.channel.listen<T>(context, event, arg as unknown[]);
 	}
 }
 
@@ -1601,6 +1957,11 @@ class RecordingFileSystemChannel<TContext> implements IServerChannel<TContext> {
 	listen<T>(): Event<T> {
 		return Event.None;
 	}
+}
+
+/** Returns the URI that a client connected to the authority `test` uses for a path on the server. */
+function remoteUri(path: string): URI {
+	return URI.from({ scheme: Schemas.vscodeRemote, authority: 'test', path: URI.file(path).path });
 }
 
 function emptyMigration(): HucodeWebUserDataMigration {

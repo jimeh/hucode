@@ -24,13 +24,15 @@ import type { RemoteAgentConnectionContext } from '../../platform/remote/common/
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
 import type { IUserDataProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { HucodeWebUserDataProfilesChannel, HucodeWebUserDataProfilesService, validateWebProfileCatalog } from './hucodeWebUserDataProfiles.js';
-import { backupPath, holdsUserData, installStagedData, isInBackup, moveToBackup, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
+import { backupPath, holdsUserData, installStagedData, isInBackup, isStageComplete, moveToBackup, reserveBackupFolder, restorePreviousData } from './hucodeWebUserDataSetupFiles.js';
 import { HucodeWebUserDataStorageHost, isSafeProfileId as isSafePathSegment } from './hucodeWebUserDataStorage.js';
 
 export const HUCODE_WEB_USER_DATA_API_PATH = '/_hucode/user-data';
 const MANIFEST_VERSION = 1;
 const DEFAULT_LEASE_MS = 60_000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** File descriptors are 32-bit integers, so no handle from here on can be one. */
+const FIRST_MANAGED_HANDLE = 2 ** 32;
 
 export interface HucodeWebUserDataManifest {
 	readonly version: number;
@@ -308,7 +310,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 					respondJson(res, 500, { error: error.message });
 				} else {
 					this.logService.error('Unexpected serve-web user-data request failure.', error);
-					respondJson(res, 500, { error: 'Unable to complete the serve-web user-data request.' });
+					respondJson(res, 500, { error: 'Unable to complete the serve-web user-data request. The server log has the details.' });
 				}
 			}
 			return true;
@@ -510,8 +512,11 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			}
 		}
 
-		// Written last, because its presence proves that the upload is complete.
-		await fs.promises.writeFile(join(stage, 'profiles.json'), JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
+		// Put in place last and in one step, because its presence proves that
+		// the upload is complete.
+		const catalogPath = join(stage, 'profiles.json');
+		await fs.promises.writeFile(`${catalogPath}.tmp`, JSON.stringify(catalog, undefined, 2), { mode: 0o600 });
+		await fs.promises.rename(`${catalogPath}.tmp`, catalogPath);
 
 		await this.options.beforeUploadLeaseRefresh?.();
 		const current = await this.readManifest();
@@ -544,7 +549,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			return { committed: false, generation: manifest.generation, profiles: this.profilesService!.profiles };
 		}
 		const claimed = await this.assertLease(owner, generation);
-		if (!await pathExists(join(this.stagingHome, claimed.lease!.owner, 'profiles.json'))) {
+		if (!await isStageComplete(join(this.stagingHome, claimed.lease!.owner))) {
 			throw new HucodeWebUserDataRequestError('Migration upload is incomplete.');
 		}
 		await this.options.beforeCommit?.();
@@ -623,20 +628,29 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 				lastMigrationAt: new Date().toISOString(),
 			});
 		} catch (error) {
-			throw await this.undoReplacement(stage, manifest.backup, error);
+			throw await this.undoReplacement(stage, manifest.backup, additionalBackup, error);
 		}
 		// The replacement is final from here on, so nothing below may undo it.
 		await this.removeStage();
 		for (const backup of [manifest.backup, additionalBackup]) {
 			if (backup) {
-				this.logService.info(`Moved the previous serve-web user data to ${backupPath(this.webUserHome, backup)}.`);
+				this.logBackup(backup);
 			}
 		}
 	}
 
+	private logBackup(backup: string): void {
+		this.logService.info(`Moved the previous serve-web user data to ${backupPath(this.webUserHome, backup)}.`);
+	}
+
 	/** Puts the previous data back in place and returns the error to report. */
-	private async undoReplacement(stage: string, backup: string | undefined, error: unknown): Promise<HucodeWebUserDataReplacementError> {
+	private async undoReplacement(stage: string, backup: string | undefined, additionalBackup: string | undefined, error: unknown): Promise<HucodeWebUserDataReplacementError> {
 		const beforeStep = async (step: string) => this.options.beforeReplacementStep?.(step);
+		if (additionalBackup) {
+			// Undoing restores only from the recorded folder, so data in this one
+			// stays there. The folder is empty when the move into it failed.
+			await fs.promises.rmdir(backupPath(this.webUserHome, additionalBackup)).catch(() => this.logBackup(additionalBackup));
+		}
 		try {
 			await restorePreviousData(this.webUserHome, stage, backup, beforeStep);
 			await beforeStep('discard');
@@ -670,15 +684,20 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 		if (manifest?.state !== 'committing') {
 			return;
 		}
+		let replaced = true;
 		try {
 			await this.settleReplacement(manifest);
 		} catch (error) {
 			if (!(error instanceof HucodeWebUserDataReplacementError) || !error.undone) {
 				throw error;
 			}
+			replaced = false;
 			this.logService.warn('Undid an interrupted replacement of the serve-web user data.', error.cause);
 		}
 		await this.reloadCatalog();
+		if (replaced) {
+			this.storageHost!.reportStateReplaced();
+		}
 	}
 
 	/**
@@ -704,7 +723,7 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 			await this.profilesService!.adoptCatalog(async relativePath => {
 				backup ??= await this.reserveBackupFolder();
 				await moveToBackup(this.webUserHome, backup, relativePath);
-				this.logService.warn(`Moved unusable serve-web user data to ${backupPath(this.webUserHome, backup, relativePath)}.`);
+				this.logService.warn(`Moved serve-web user data that setup could not keep in place to ${backupPath(this.webUserHome, backup, relativePath)}.`);
 			});
 			await this.writeManifest({
 				version: MANIFEST_VERSION,
@@ -821,15 +840,25 @@ export class HucodeWebUserDataServer extends Disposable implements IHucodeWebUse
 }
 
 interface OpenWebUserHandle<TContext> {
+	/** The number that the client uses for this handle. */
 	readonly handle: number;
+	/** The number that the provider uses, which is the file descriptor. */
+	readonly descriptor: number;
 	readonly resource: URI;
 	readonly owner: TContext;
 	closePromise: Promise<void> | undefined;
 }
 
+/** Shared by every channel, so that no managed handle is issued twice in this process. */
+let nextManagedHandle = FIRST_MANAGED_HANDLE;
+
 class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserDataFileSystemChannel<TContext> {
-	// The shared provider issues process-wide unique live handles, so clients cannot collide in this numeric index.
+	// Setup closes handles that clients still hold, and the operating system
+	// reuses the descriptor of a closed file. Clients therefore get a number
+	// that is never reused, so that a late request cannot reach another file.
 	private readonly handles = new Map<number, OpenWebUserHandle<TContext>>();
+	/** The managed handles whose descriptor is open. Clients never learn those numbers and must not use them. */
+	private readonly handlesByDescriptor = new Map<number, OpenWebUserHandle<TContext>>();
 	private readonly handlesByOwner = new Map<TContext, Set<OpenWebUserHandle<TContext>>>();
 
 	constructor(
@@ -866,25 +895,29 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 		if (command === 'open') {
 			const resource = this.transformIncoming(context, args[0] as UriComponents, true);
 			return this.runOperation([resource], async () => {
-				const handle = await this.channel.call<number>(context, command, arg, cancellationToken);
-				if (this.isManagedResource(resource)) {
-					const entry: OpenWebUserHandle<TContext> = { handle, resource, owner: context, closePromise: undefined };
-					this.handles.set(handle, entry);
-					let ownerHandles = this.handlesByOwner.get(context);
-					if (!ownerHandles) {
-						ownerHandles = new Set();
-						this.handlesByOwner.set(context, ownerHandles);
-					}
-					ownerHandles.add(entry);
+				const descriptor = await this.channel.call<number>(context, command, arg, cancellationToken);
+				if (!this.isManagedResource(resource)) {
+					// Whichever managed file had this descriptor is closed by now.
+					this.handlesByDescriptor.delete(descriptor);
+					return descriptor as T;
 				}
-				return handle as T;
+				const entry: OpenWebUserHandle<TContext> = { handle: nextManagedHandle++, descriptor, resource, owner: context, closePromise: undefined };
+				this.handles.set(entry.handle, entry);
+				this.handlesByDescriptor.set(descriptor, entry);
+				let ownerHandles = this.handlesByOwner.get(context);
+				if (!ownerHandles) {
+					ownerHandles = new Set();
+					this.handlesByOwner.set(context, ownerHandles);
+				}
+				ownerHandles.add(entry);
+				return entry.handle as T;
 			});
 		}
 		if (command === 'close') {
 			const handle = args[0] as number;
 			const entry = this.handles.get(handle);
 			if (!entry) {
-				return invoke();
+				return this.isUnmanagedHandle(handle) ? invoke() : Promise.reject(this.createUnavailableHandleError());
 			}
 			if (entry.owner !== context) {
 				return Promise.reject(this.createUnavailableHandleError());
@@ -892,9 +925,10 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 			return this.runOperation([entry.resource], () => this.closeEntry(entry)) as Promise<T>;
 		}
 		if (command === 'read' || command === 'write') {
-			const entry = this.handles.get(args[0] as number);
+			const handle = args[0] as number;
+			const entry = this.handles.get(handle);
 			if (!entry) {
-				return invoke();
+				return this.isUnmanagedHandle(handle) ? invoke() : Promise.reject(this.createUnavailableHandleError());
 			}
 			if (entry.owner !== context) {
 				return Promise.reject(this.createUnavailableHandleError());
@@ -903,7 +937,7 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 				if (entry.closePromise) {
 					return Promise.reject(this.createUnavailableHandleError());
 				}
-				return invoke();
+				return this.channel.call<T>(context, command, [entry.descriptor, ...args.slice(1)], cancellationToken);
 			});
 		}
 		return this.runOperation(this.getResources(context, command, args), invoke);
@@ -921,8 +955,18 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 		if (ownerHandles?.size === 0) {
 			this.handlesByOwner.delete(entry.owner);
 		}
-		entry.closePromise = Promise.resolve().then(() => this.channel.call<void>(entry.owner, 'close', [entry.handle]));
+		entry.closePromise = Promise.resolve().then(() => this.channel.call<void>(entry.owner, 'close', [entry.descriptor])).finally(() => {
+			// The descriptor can already belong to a file that was opened since.
+			if (this.handlesByDescriptor.get(entry.descriptor) === entry) {
+				this.handlesByDescriptor.delete(entry.descriptor);
+			}
+		});
 		return entry.closePromise;
+	}
+
+	/** Returns whether a number that is not in {@link handles} can belong to a file outside the WebUser directory. */
+	private isUnmanagedHandle(handle: number): boolean {
+		return handle < FIRST_MANAGED_HANDLE && !this.handlesByDescriptor.has(handle);
 	}
 
 	private async closeEntries(entries: readonly OpenWebUserHandle<TContext>[], message: string): Promise<void> {
@@ -954,6 +998,7 @@ class HucodeWebUserDataFileSystemChannel<TContext> implements IHucodeWebUserData
 			case 'mkdir':
 			case 'delete': return [transform(0)];
 			case 'rename':
+			case 'renameFileAtomic':
 			case 'copy':
 			case 'cloneFile': return [transform(0), transform(1)];
 			case 'watch': return [transform(2)];
@@ -1042,20 +1087,6 @@ async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
 		return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
 	} catch {
 		throw new HucodeWebUserDataRequestError('Invalid JSON request body.');
-	}
-}
-
-/** Resolves whether a path exists, treating only a missing path as absent. */
-async function pathExists(path: string): Promise<boolean> {
-	try {
-		await fs.promises.stat(path);
-		return true;
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return false;
-		}
-		throw error;
 	}
 }
 
