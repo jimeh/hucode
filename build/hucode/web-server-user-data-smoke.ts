@@ -95,6 +95,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			path.join(alphaPath, bridgeFileName),
 			'omni bridge smoke fixture'
 		);
+		await prepareUnsavedEditFixture(serverDataDir, alphaPath);
 		const port = await getAvailablePort();
 		launch = launchServer(serverDataDir, port);
 		const deadline = Date.now() + timeoutMs;
@@ -146,7 +147,6 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			'first-workbench',
 			commandTimeout(deadline)
 		);
-		await prepareUnsavedEditFixture(serverDataDir, alphaPath);
 		await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
 		await waitForWebWorkbenchState(page, deadline, [
 			{ label: 'Alpha', state: 'active', active: true },
@@ -481,7 +481,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`navigation, clipboard/focus bridging, one shell-owned project ` +
 			`event stream, a shell action, unload, and command-driven ` +
 			`connection recovery across Alpha and Bravo; verified an unsaved ` +
-			`edit across an immediate reload; verified independent ` +
+			`edit across an immediate reload, using a keybinding that was on ` +
+			`the server before setup; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle state`
 		);
 	} catch (error) {
@@ -547,8 +548,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 
 /**
  * Binds a key to the reload command and turns off autosave in the folder. Call
- * it once the shell runs: the server replaces its user data folder when the
- * first browser connects.
+ * it before the first browser connects: the key then works only if the server
+ * keeps user data that was in place before setup, and starts without a prompt.
  */
 async function prepareUnsavedEditFixture(
 	serverDataDir: string,

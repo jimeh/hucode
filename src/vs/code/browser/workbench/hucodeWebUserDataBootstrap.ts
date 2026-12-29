@@ -10,13 +10,15 @@ import { readHucodeWebUserDataResponseError, readHucodeWebUserDataStore, runHuco
 import { isAcceptedWebUserDataResponse, shouldMigrateWebUserDataFile, shouldMigrateWebUserDataState } from '../../../platform/environment/common/hucodeWebUserDataMigration.js';
 import { IUserDataProfile } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { IHucodeWebWorkbenchConfiguration } from '../../../platform/environment/common/hucodeWebConfiguration.js';
-import { setHucodeWebUserDataBootstrapResult } from '../../../platform/environment/browser/hucodeWebUserDataBootstrapState.js';
+import { HucodeWebUserDataBootstrapResult, setHucodeWebUserDataBootstrapResult } from '../../../platform/environment/browser/hucodeWebUserDataBootstrapState.js';
 import { getSingleFolderWorkspaceIdentifier, getWorkspaceIdentifier } from '../../../platform/workspaces/common/workspaceIdentifier.js';
 
 const STATE_DATABASE_PREFIX = 'vscode-web-state-db-';
 const STATE_STORE = 'ItemTable';
 const USER_DATA_DATABASE = 'vscode-web-db';
 const USER_DATA_STORE = 'vscode-userdata-store';
+const DIALOG_TITLE_ID = 'hucode-web-user-data-dialog-title';
+const DIALOG_MESSAGE_ID = 'hucode-web-user-data-dialog-message';
 
 /**
  * Initializes or migrates the authoritative server namespace before normal workbench services start.
@@ -34,75 +36,100 @@ export async function bootstrapHucodeWebUserData(
 		throw new Error('Server user-data configuration is incomplete.');
 	}
 
+	const result = await setUpHucodeWebUserData(api, userHome, {
+		fetch: (url, init) => mainWindow.fetch(url, init),
+		collectMigration: () => collectBrowserMigration(config),
+		showPrompt: showHucodeWebUserDataPrompt,
+		showError: showBootstrapError,
+	});
+	if (!result) {
+		return false;
+	}
+	setHucodeWebUserDataBootstrapResult(result);
+	return true;
+}
+
+/** What {@link setUpHucodeWebUserData} needs from the browser and the user. */
+export interface HucodeWebUserDataSetupHost {
+	fetch(url: string, init: RequestInit): Promise<Response>;
+	collectMigration(): Promise<HucodeBrowserMigration>;
+	showPrompt(hasServerData: boolean, workspaceInventoryComplete: boolean): Promise<HucodeWebUserDataChoice>;
+	/** Resolves to whether the user wants to retry. */
+	showError(error: unknown): Promise<boolean>;
+}
+
+/** The user data to start with, or `cancel` to leave the server as it is and not start. */
+export type HucodeWebUserDataChoice = 'server' | 'migrate' | 'fresh' | 'cancel';
+
+/**
+ * Settles which user data the server uses, asking the user only when this
+ * browser has data of its own. The server decides which browser wins: a refused
+ * request reads the server's state again and starts from that. Resolves to
+ * `undefined` when the user cancels.
+ */
+export async function setUpHucodeWebUserData(
+	api: string,
+	userHome: URI,
+	host: HucodeWebUserDataSetupHost,
+): Promise<HucodeWebUserDataBootstrapResult | undefined> {
+	const post = <T>(operation: string, body: object, allowConflict = false, signal?: AbortSignal) =>
+		requestJson<T>(host, `${api}/${operation}`, { method: 'POST', body: JSON.stringify(body), signal }, allowConflict);
+
 	for (; ;) {
 		try {
-			let status = await requestJson<BootstrapStatus>(`${api}/bootstrap`);
+			const status = await requestJson<BootstrapStatus>(host, `${api}/bootstrap`);
 			if (status.state === 'ready') {
-				setResult(status.profiles ?? [], userHome);
-				return true;
+				return toBootstrapResult(status.profiles ?? [], userHome);
 			}
 			if (status.state === 'staging') {
 				await new Promise(resolve => setTimeout(resolve, 750));
 				continue;
 			}
 
-			const migration = await collectBrowserMigration(config);
-			if (!hasMeaningfulData(migration)) {
-				status = await requestJson<BootstrapStatus>(`${api}/initialize`, { method: 'POST', body: '{}' }, true);
-				if (status.profiles) {
-					setResult(status.profiles, userHome);
-					return true;
+			const migration = await host.collectMigration();
+			const choice = hasMeaningfulData(migration)
+				? await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete)
+				: 'server';
+			if (choice === 'cancel') {
+				return undefined;
+			}
+			if (choice === 'server') {
+				const initialized = await post<BootstrapStatus>('initialize', {}, true);
+				if (initialized.profiles) {
+					return toBootstrapResult(initialized.profiles, userHome);
 				}
 				continue;
 			}
 
-			const choice = await showMigrationPrompt(migration.workspaceInventoryComplete);
-			if (choice === 'cancel') {
-				return false;
-			}
-
-			const claim = await requestJson<ClaimResult>(`${api}/claim`, { method: 'POST', body: '{}' }, true);
+			const claim = await post<ClaimResult>('claim', {}, true);
 			if (!claim.claimed || !claim.owner) {
 				continue;
 			}
-			await uploadWithLeaseRenewal(api, claim.owner, claim.generation, choice === 'fresh' ? EMPTY_MIGRATION : migration);
-			const committed = await requestJson<BootstrapStatus>(`${api}/commit`, {
-				method: 'POST',
-				body: JSON.stringify({ owner: claim.owner, generation: claim.generation }),
-			}, true);
+			const lease = { owner: claim.owner, generation: claim.generation };
+			await runHucodeWebUserDataUploadWithLeaseRenewal(
+				signal => post('upload', { ...lease, migration: choice === 'fresh' ? EMPTY_MIGRATION : migration }, false, signal),
+				() => post('renew', lease),
+				(callback, delay) => mainWindow.setInterval(callback, delay),
+				timer => mainWindow.clearInterval(timer),
+			);
+			const committed = await post<BootstrapStatus>('commit', lease, true);
 			if (committed.profiles) {
-				setResult(committed.profiles, userHome);
-				return true;
+				return toBootstrapResult(committed.profiles, userHome);
 			}
 		} catch (error) {
-			const retry = await showBootstrapError(error);
-			if (!retry) {
-				return false;
+			if (!await host.showError(error)) {
+				return undefined;
 			}
 		}
 	}
-}
-
-async function uploadWithLeaseRenewal(api: string, owner: string, generation: number, migration: BrowserMigration): Promise<void> {
-	await runHucodeWebUserDataUploadWithLeaseRenewal(
-		signal => requestJson(`${api}/upload`, {
-			method: 'POST',
-			body: JSON.stringify({ owner, generation, migration }),
-			signal,
-		}),
-		() => requestJson(`${api}/renew`, {
-			method: 'POST',
-			body: JSON.stringify({ owner, generation }),
-		}),
-		(callback, delay) => mainWindow.setInterval(callback, delay),
-		timer => mainWindow.clearInterval(timer),
-	);
 }
 
 interface BootstrapStatus {
 	readonly state?: 'uninitialized' | 'staging' | 'ready';
 	readonly generation: number;
 	readonly profiles?: readonly UriDto<IUserDataProfile>[];
+	/** Whether an uninitialized server already holds user data. */
+	readonly hasExistingData?: boolean;
 }
 
 interface ClaimResult {
@@ -111,7 +138,8 @@ interface ClaimResult {
 	readonly generation: number;
 }
 
-interface BrowserMigration {
+/** The user data of this browser that can be copied to the server. */
+export interface HucodeBrowserMigration {
 	readonly files: readonly { readonly path: string; readonly contents: string }[];
 	readonly profiles: readonly { readonly id: string; readonly name: string; readonly icon?: string; readonly useDefaultFlags?: object }[];
 	readonly associations: object;
@@ -120,16 +148,16 @@ interface BrowserMigration {
 }
 
 /** Uploaded when the user starts fresh, so that the server ends up without user data. */
-const EMPTY_MIGRATION: BrowserMigration = { files: [], profiles: [], associations: {}, state: [], workspaceInventoryComplete: true };
+const EMPTY_MIGRATION: HucodeBrowserMigration = { files: [], profiles: [], associations: {}, state: [], workspaceInventoryComplete: true };
 
-async function collectBrowserMigration(config: IHucodeWebWorkbenchConfiguration): Promise<BrowserMigration> {
+async function collectBrowserMigration(config: IHucodeWebWorkbenchConfiguration): Promise<HucodeBrowserMigration> {
 	const [files, stateResult] = await Promise.all([collectUserDataFiles(), collectStateDatabases(currentWorkspaceStorageId(config))]);
 	const profiles = parseStoredProfiles();
 	const associations = parseLocalStorageObject('profileAssociations');
 	return { files, profiles, associations, state: stateResult.state, workspaceInventoryComplete: stateResult.workspaceInventoryComplete };
 }
 
-function hasMeaningfulData(migration: BrowserMigration): boolean {
+function hasMeaningfulData(migration: HucodeBrowserMigration): boolean {
 	return migration.files.length > 0 || migration.profiles.length > 0 || migration.state.some(database => database.items.length > 0) || hasNestedValue(migration.associations);
 }
 
@@ -303,8 +331,8 @@ function bytesToBase64(value: Uint8Array): string {
 	return mainWindow.btoa(binary);
 }
 
-async function requestJson<T>(url: string, init?: RequestInit, allowConflict = false): Promise<T> {
-	const response = await mainWindow.fetch(url, {
+async function requestJson<T>(host: HucodeWebUserDataSetupHost, url: string, init?: RequestInit, allowConflict = false): Promise<T> {
+	const response = await host.fetch(url, {
 		credentials: 'same-origin',
 		headers: { 'Content-Type': 'application/json' },
 		...init,
@@ -315,8 +343,8 @@ async function requestJson<T>(url: string, init?: RequestInit, allowConflict = f
 	return await response.json() as T;
 }
 
-function setResult(profiles: readonly UriDto<IUserDataProfile>[], home: URI): void {
-	setHucodeWebUserDataBootstrapResult({ profiles: profiles.map(profile => toHucodeRemoteUserDataProfile(profile, home)), profilesHome: home.with({ path: `${home.path}/profiles` }) });
+function toBootstrapResult(profiles: readonly UriDto<IUserDataProfile>[], home: URI): HucodeWebUserDataBootstrapResult {
+	return { profiles: profiles.map(profile => toHucodeRemoteUserDataProfile(profile, home)), profilesHome: home.with({ path: `${home.path}/profiles` }) };
 }
 
 export function toHucodeRemoteUserDataProfile(profile: UriDto<IUserDataProfile>, home: URI): UriDto<IUserDataProfile> {
@@ -339,24 +367,44 @@ export function toHucodeRemoteUserDataProfile(profile: UriDto<IUserDataProfile>,
 	};
 }
 
-function showMigrationPrompt(workspaceInventoryComplete: boolean): Promise<'migrate' | 'fresh' | 'cancel'> {
+/**
+ * Asks which user data to use. When the server already holds data, using it is
+ * offered first, and the text says what happens to it otherwise.
+ */
+export function showHucodeWebUserDataPrompt(hasServerData: boolean, workspaceInventoryComplete: boolean): Promise<HucodeWebUserDataChoice> {
+	const browserChoices: readonly (readonly [string, HucodeWebUserDataChoice])[] = [
+		[localize('hucode web user data migrate action', "Use Browser Data"), 'migrate'],
+		[localize('hucode web user data fresh action', "Start Fresh on Server"), 'fresh'],
+		[localize('hucode web user data cancel migration action', "Cancel"), 'cancel'],
+	];
+	if (hasServerData) {
+		return showBootstrapDialog<HucodeWebUserDataChoice>(
+			localize('hucode web user data existing title', "Which user data should Hucode use?"),
+			[
+				localize('hucode web user data existing message', "This server already has user data. If you use browser data or start fresh, Hucode first moves the server's data to a dated folder in data/WebUser/backups. The choice applies to every browser that uses this server."),
+				workspaceInventoryComplete
+					? localize('hucode web user data existing browser message', "Your browser copy is kept, and secrets and sign-ins stay in this browser.")
+					: localize('hucode web user data existing incomplete browser message', "Your browser copy is kept, and secrets and sign-ins stay in this browser. This browser cannot list older workspace databases, so inactive workspace state will remain only in this browser."),
+			],
+			[
+				[localize('hucode web user data server action', "Use Server Data"), 'server'],
+				...browserChoices,
+			],
+		);
+	}
 	return showBootstrapDialog(
 		localize('hucode web user data migration title', "Move browser data to this Hucode server?"),
-		workspaceInventoryComplete
+		[workspaceInventoryComplete
 			? localize('hucode web user data migration message', "Your settings, keybindings, profiles, and workbench state can be copied to the server. Secrets and sign-ins stay in this browser, and the browser copy is kept.")
-			: localize('hucode web user data incomplete migration message', "Your settings, keybindings, profiles, and workbench state can be copied to the server. Secrets and sign-ins stay in this browser, and the browser copy is kept. This browser cannot list older workspace databases, so inactive workspace state will remain only in this browser."),
-		[
-			[localize('hucode web user data migrate action', "Use Browser Data"), 'migrate'],
-			[localize('hucode web user data fresh action', "Start Fresh on Server"), 'fresh'],
-			[localize('hucode web user data cancel migration action', "Cancel"), 'cancel'],
-		],
+			: localize('hucode web user data incomplete migration message', "Your settings, keybindings, profiles, and workbench state can be copied to the server. Secrets and sign-ins stay in this browser, and the browser copy is kept. This browser cannot list older workspace databases, so inactive workspace state will remain only in this browser.")],
+		browserChoices,
 	);
 }
 
 async function showBootstrapError(error: unknown): Promise<boolean> {
 	return (await showBootstrapDialog(
 		localize('hucode web user data error title', "Unable to open server user data"),
-		localize('hucode web user data error message', "{0} Browser storage was not used as a fallback.", error instanceof Error ? error.message : String(error)),
+		[localize('hucode web user data error message', "{0} Browser storage was not used as a fallback.", error instanceof Error ? error.message : String(error))],
 		[
 			[localize('hucode web user data retry action', "Retry"), true],
 			[localize('hucode web user data cancel error action', "Cancel"), false],
@@ -364,20 +412,28 @@ async function showBootstrapError(error: unknown): Promise<boolean> {
 	)) as boolean;
 }
 
-function showBootstrapDialog<T>(title: string, message: string, choices: readonly (readonly [string, T])[]): Promise<T> {
+function showBootstrapDialog<T>(title: string, paragraphs: readonly string[], choices: readonly (readonly [string, T])[]): Promise<T> {
 	return new Promise(resolve => {
 		const overlay = mainWindow.document.createElement('div');
 		overlay.setAttribute('role', 'dialog');
 		overlay.setAttribute('aria-modal', 'true');
+		overlay.setAttribute('aria-labelledby', DIALOG_TITLE_ID);
+		overlay.setAttribute('aria-describedby', DIALOG_MESSAGE_ID);
 		overlay.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#1e1e1e;color:#fff;font:13px sans-serif;z-index:2147483647';
 		const panel = mainWindow.document.createElement('div');
 		panel.style.cssText = 'max-width:560px;padding:24px;border:1px solid #555;background:#252526';
 		const heading = mainWindow.document.createElement('h1');
 		heading.style.fontSize = '20px';
+		heading.id = DIALOG_TITLE_ID;
 		heading.textContent = title;
-		const paragraph = mainWindow.document.createElement('p');
-		paragraph.textContent = message;
-		panel.append(heading, paragraph);
+		const message = mainWindow.document.createElement('div');
+		message.id = DIALOG_MESSAGE_ID;
+		for (const text of paragraphs) {
+			const paragraph = mainWindow.document.createElement('p');
+			paragraph.textContent = text;
+			message.append(paragraph);
+		}
+		panel.append(heading, message);
 		let firstButton: HTMLButtonElement | undefined;
 		for (const [label, value] of choices) {
 			const button = mainWindow.document.createElement('button');

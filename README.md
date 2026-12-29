@@ -118,12 +118,28 @@ options.
 
 Settings, keybindings, profiles, and UI/extension state are stored on the server
 by default, so browsers and devices using the same server share them. On first
-use, Hucode offers to migrate supported data from the current browser or start
-with an empty server profile. Pass `--user-data-storage=browser` to keep this
-data browser-local instead. Secrets, sign-ins, cookies, and connection
-credentials always remain in each browser. Server mode stores non-secret user
-data below the server data directory, so back up that directory with the rest
-of the server.
+use, Hucode keeps any user data that is already in `data/WebUser` below the
+server data directory. If the current browser has data of its own, Hucode asks
+whether to use the server's data, copy the browser's data to the server, or
+start fresh. Pass `--user-data-storage=browser` to keep this data browser-local
+instead. Secrets, sign-ins, cookies, and connection credentials always remain in
+each browser. Server mode stores non-secret user data below the server data
+directory, so back up that directory with the rest of the server.
+
+If you replace the server's data during this setup, Hucode moves the old data to
+a dated folder in `data/WebUser/backups`. Hucode never removes these backups, and
+they may contain sensitive settings, so delete the ones you no longer need. To
+restore a backup:
+
+1. Stop the server.
+2. In `data/WebUser`, move `User`, `State`, `profiles.json`, and `manifest.json`
+   aside.
+3. Move everything from the backup folder into `data/WebUser`.
+4. Start the server, open it in a browser, and choose **Use Server Data** if
+   Hucode asks.
+
+If you use symbolic links for these entries, note that a relative link points
+elsewhere while it is inside a backup folder.
 
 ## Build From Source
 
