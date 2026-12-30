@@ -328,9 +328,9 @@ or a retry, it shows a status without buttons. The status goes away when setup
 ends or another dialog opens. A failure opens a dialog with
 Retry and Cancel. Every Cancel during setup leads to a page with
 **Try Again**, which claims only what is known about the server: not changed by
-this page, already set up, or unknown after a failure. A request that gets no response is reported as an unreachable
-server, without a claim about the server's data, because the server may still
-have carried the request out.
+the cancel, already set up, or unknown after a failure. A request that gets no
+response is reported as an unreachable server, without a claim about the
+server's data, because the server may still have carried the request out.
 
 The prompt must state that secrets and sign-ins stay in this browser and that
 the browser copy is retained. It must not depend on `IStorageService` or the

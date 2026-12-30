@@ -71,8 +71,8 @@ export interface HucodeWebUserDataSetupHost {
 
 /**
  * What is known about the server when the user cancels. `unchanged` covers only
- * this page, because another browser can set the server up at any time. After an
- * error, setup may have finished there.
+ * the cancel itself, because an earlier choice that failed, or another browser,
+ * can have changed data there. After an error, setup may have finished there.
  */
 export type HucodeWebUserDataCancelledServerState = 'unchanged' | 'alreadySetUp' | 'unknown';
 
@@ -145,9 +145,9 @@ export async function setUpHucodeWebUserData(
 				const migration = await host.collectMigration();
 				const askUser = hasMeaningfulData(migration);
 				let choice: HucodeWebUserDataChoice = 'server';
+				choiceOutcome = undefined;
 				if (askUser) {
 					showStatus(undefined);
-					choiceOutcome = undefined;
 					choice = await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete);
 					if (choice === 'cancel') {
 						choiceOutcome = 'refused';
@@ -545,7 +545,7 @@ export function showHucodeWebUserDataCancelled(serverState: HucodeWebUserDataCan
 
 function getCancelledMessage(serverState: HucodeWebUserDataCancelledServerState): string {
 	switch (serverState) {
-		case 'unchanged': return localize('hucode web user data cancelled message', "Hucode has not started. This page did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.");
+		case 'unchanged': return localize('hucode web user data cancelled message', "Hucode has not started. Cancelling did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.");
 		case 'alreadySetUp': return localize('hucode web user data not started message', "This server is already set up. The user data in this browser was not changed. To use Hucode with the user data on the server, try again. You can also close this page and come back later.");
 		case 'unknown': return localize('hucode web user data cancelled after error message', "Hucode has not started. The user data in this browser was not changed, but setup may already have finished on the server. To check and continue, try again. You can also close this page and come back later.");
 	}
@@ -557,6 +557,12 @@ function showBootstrapDialog<T>(title: string, paragraphs: readonly string[], ch
 		overlay.setAttribute('aria-modal', 'true');
 		overlay.setAttribute('aria-labelledby', DIALOG_TITLE_ID);
 		overlay.setAttribute('aria-describedby', DIALOG_MESSAGE_ID);
+		// A key held down in the previous dialog must not also answer this one.
+		overlay.onkeydown = event => {
+			if (event.repeat && event.key === 'Enter') {
+				event.preventDefault();
+			}
+		};
 		const heading = mainWindow.document.createElement('h1');
 		heading.style.fontSize = '20px';
 		heading.id = DIALOG_TITLE_ID;

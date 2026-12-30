@@ -116,6 +116,10 @@ import {
 import { toggleProjectTreeItemCollapsed } from
 	'./projectSwitcherCollapse.js';
 import {
+	focusNormalWindowByPathBestEffort,
+	focusWorkspaceBestEffort,
+} from './openProjectSwitcherTarget.js';
+import {
 	getOmniHostedWorkspaceState,
 	openProjectSwitcherTarget,
 	setLastActiveWorktreeBestEffort,
@@ -3170,7 +3174,7 @@ registerAction2(class extends Action2 {
 			if (await shellService.focusHostedWorkspaceByPath(
 				target.worktreePath,
 				target.projectId
-			) || await shellService.focusNormalWindowByPath(target.worktreePath)
+			) || await focusNormalWindowByPathBestEffort(shellService, target.worktreePath)
 			) {
 				return;
 			}
@@ -3182,7 +3186,7 @@ registerAction2(class extends Action2 {
 			} else {
 				await shellService.retainAndOpenWorkbench(uri.toJSON());
 			}
-			await shellService.focusWorkspace();
+			await focusWorkspaceBestEffort(shellService);
 		} catch (error) {
 			if (folderName) {
 				notifyOpenFailed(notificationService, folderName, error);

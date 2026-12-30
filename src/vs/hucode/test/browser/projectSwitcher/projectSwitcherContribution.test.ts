@@ -15,6 +15,7 @@ import { ElementsDragAndDropData, ListViewTargetSector } from
 import { ITreeNode } from '../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { errorHandler } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
@@ -2405,6 +2406,48 @@ suite('ProjectSwitcherContribution', () => {
 		assert.deepStrictEqual({ calls, errors }, {
 			calls: ['retainAndOpenWorkbench:/tmp/gone'],
 			errors: [`Could not open 'gone': The folder is missing.`],
+		});
+	});
+
+	test('does not report an added workbench that cannot be focused as failed', async () => {
+		const notifications: unknown[] = [];
+		const calls: string[] = [];
+		const services = new Map<unknown, unknown>([
+			[IFileDialogService, {
+				showOpenDialog: async () => [URI.file('/repo/scratch')],
+			}],
+			[IProjectManagerService, {
+				getProjects: async () => [],
+				setLastActiveWorktree: async () => undefined,
+			}],
+			[IHucodeShellControllerService, {
+				focusHostedWorkspaceByPath: async () => false,
+				focusNormalWindowByPath: async () => { throw new Error('No reply.'); },
+				retainAndOpenWorkbench: async (folder: UriComponents) => {
+					calls.push(`retainAndOpenWorkbench:${folder.path}`);
+				},
+				focusWorkspace: async () => { throw new Error('No reply.'); },
+			}],
+			[INotificationService, {
+				error: (message: unknown) => { notifications.push(message); },
+				warn: (message: unknown) => { notifications.push(message); },
+			}],
+		]);
+		const logged: string[] = [];
+		const originalHandler = errorHandler.getUnexpectedErrorHandler();
+		errorHandler.setUnexpectedErrorHandler(error => logged.push(error.message));
+		try {
+			await CommandsRegistry.getCommand(ADD_WORKBENCH_COMMAND_ID)!.handler({
+				get: (service: unknown) => services.get(service),
+			} as ServicesAccessor);
+		} finally {
+			errorHandler.setUnexpectedErrorHandler(originalHandler);
+		}
+
+		assert.deepStrictEqual({ calls, notifications, logged }, {
+			calls: ['retainAndOpenWorkbench:/repo/scratch'],
+			notifications: [],
+			logged: ['No reply.', 'No reply.'],
 		});
 	});
 

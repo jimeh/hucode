@@ -45,11 +45,15 @@ suite('HucodeWebUserDataBootstrap', () => {
 		const choices = [...options.choices ?? []];
 		let retries = options.retries ?? 0;
 		let cancelNotice = options.cancelFirstNotice ?? false;
+		let unexpectedRequest: string | undefined;
 		const result = await setUpHucodeWebUserData('/api', URI.parse('vscode-remote://server/user'), {
 			fetch: async (url, init) => {
 				log.push(init.body ? [`${init.method} ${url}`, JSON.parse(String(init.body))] : url);
 				const response = responses.shift();
-				assert.ok(response, `Unexpected request to ${url}`);
+				if (!response) {
+					unexpectedRequest = url;
+					throw new Error();
+				}
 				if (response instanceof Error) {
 					throw response;
 				}
@@ -72,17 +76,23 @@ suite('HucodeWebUserDataBootstrap', () => {
 				return continueWithServer;
 			},
 			showError: async error => {
+				// Setup reports a failed request here, and could retry it forever.
+				assert.strictEqual(unexpectedRequest, undefined, 'Unexpected request');
 				log.push({ error: (error as Error).message });
 				return retries-- > 0;
 			},
-			showCancelled: async serverState => { log.push(`cancelled, server ${serverState}`); },
+			showCancelled: async serverState => {
+				log.push(`cancelled, server ${serverState}`);
+				await Promise.resolve();
+				log.push('try again');
+			},
 		});
 		return { log, profiles: result.profiles.map(profile => profile.id), unusedResponses: responses.length };
 	}
 
 	const prompt = { prompt: { hasServerData: true, workspaceInventoryComplete: true } };
 	/** What follows a cancel when the server is set up by the time the user tries again. */
-	const tryAgain = (serverState: HucodeWebUserDataCancelledServerState) => [`cancelled, server ${serverState}`, 'show waiting', '/api/bootstrap', 'hide waiting'];
+	const tryAgain = (serverState: HucodeWebUserDataCancelledServerState) => [`cancelled, server ${serverState}`, 'try again', 'show waiting', '/api/bootstrap', 'hide waiting'];
 
 	test('sends the requests that belong to each choice', async () => {
 		const adopt = [uninitialized, { body: ready('adopted', true) }];
@@ -187,6 +197,7 @@ suite('HucodeWebUserDataBootstrap', () => {
 			atStart: await run({ responses: [noResponse, winner] }),
 			whileSaving: await run({ choices: ['migrate'], responses: [uninitialized, claimed, noResponse, winner, winner] }),
 			whileWaiting: await run({ choices: ['migrate'], retries: 1, responses: [uninitialized, refused, noResponse, winner, winner] }),
+			cancelAfterRetry: await run({ choices: ['server', 'cancel', 'server'], retries: 1, responses: [uninitialized, { status: 500, body: { error: 'Reported by the server.' } }, uninitialized, uninitialized, { body: ready('adopted', true) }] }),
 			replacement: await run({ choices: ['server', 'server'], responses: [uninitialized, { status: 500, body: { error: 'Reported by the server.' } }, uninitialized, { body: ready('adopted', true) }] }),
 		}, {
 			atStart: { log: ['/api/bootstrap', unreachable, ...tryAgain('unknown')], profiles: ['winner'], unusedResponses: 0 },
@@ -198,6 +209,11 @@ suite('HucodeWebUserDataBootstrap', () => {
 			whileWaiting: {
 				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/claim', {}], '/api/bootstrap', 'hide saving', unreachable, 'show waiting', '/api/bootstrap', 'hide waiting', 'already set up, choice refused', 'show waiting', '/api/bootstrap', 'hide waiting'],
 				profiles: ['winner'],
+				unusedResponses: 0,
+			},
+			cancelAfterRetry: {
+				log: ['/api/bootstrap', prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving', { error: 'Reported by the server.' }, 'show waiting', '/api/bootstrap', 'hide waiting', prompt, ...tryAgain('unchanged'), prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving'],
+				profiles: ['adopted'],
 				unusedResponses: 0,
 			},
 			replacement: {
@@ -322,10 +338,25 @@ suite('HucodeWebUserDataBootstrap', () => {
 			await describeDialog(showHucodeWebUserDataCancelled('alreadySetUp'), 0),
 			await describeDialog(showHucodeWebUserDataCancelled('unknown'), 0),
 		], [
-			{ ...expected, description: ['Hucode has not started. This page did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.'] },
+			{ ...expected, description: ['Hucode has not started. Cancelling did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.'] },
 			{ ...expected, label: 'Hucode was not started', description: ['This server is already set up. The user data in this browser was not changed. To use Hucode with the user data on the server, try again. You can also close this page and come back later.'] },
 			{ ...expected, description: ['Hucode has not started. The user data in this browser was not changed, but setup may already have finished on the server. To check and continue, try again. You can also close this page and come back later.'] },
 		]);
+	});
+
+	test('ignores Enter while it is still held down from the previous dialog', async () => {
+		const cancelled = showHucodeWebUserDataCancelled('unchanged');
+		const button = mainWindow.document.querySelector<HTMLButtonElement>('[role="dialog"] button')!;
+		const isIgnored = (init: KeyboardEventInit) => !button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+		const ignored = {
+			heldEnter: isIgnored({ key: 'Enter', repeat: true }),
+			enter: isIgnored({ key: 'Enter' }),
+			heldTab: isIgnored({ key: 'Tab', repeat: true }),
+		};
+		button.click();
+		await cancelled;
+
+		assert.deepStrictEqual(ignored, { heldEnter: true, enter: false, heldTab: false });
 	});
 
 	test('shows a focused status without buttons until it is disposed', () => {
