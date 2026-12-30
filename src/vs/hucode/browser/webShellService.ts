@@ -10,6 +10,7 @@ import {
 	isHTMLElement,
 } from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
+import { raceCancellation } from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import {
 	CancellationToken,
@@ -67,6 +68,7 @@ import {
 	HUCODE_HOSTED_SHELL_PROTOCOL_VERSION,
 	HucodeHostedShellCapability,
 	HucodeHostedShellOperationOutcome,
+	HucodeHostedShellOperationResult,
 	IHucodeHostedAppearanceSnapshot,
 	IHucodeHostedNavigationRequest,
 	IHucodeHostedShellAuthorityState,
@@ -165,6 +167,14 @@ interface IHostedLoadWatchdog {
 	readonly connectionGeneration: number;
 }
 
+/** A question that the user has not answered yet. */
+interface IHostedQuestion {
+	/** Cancelling it withdraws the question. */
+	readonly source: CancellationTokenSource;
+	/** Gives focus back to the workbench that had it before the question. */
+	readonly restoreFocus: () => void;
+}
+
 interface IHostedIframeInstance {
 	instanceId: string;
 	projectId?: string;
@@ -188,6 +198,7 @@ interface IHostedIframeInstance {
 	bootstrapId?: string;
 	bootstrapAttempt?: number;
 	retiredBootstrapIds?: Set<string>;
+	/** Covers the handshake, the question that can follow, and the removal. */
 	pendingUnload?: Promise<boolean>;
 	pendingUnloadDisposition?: HostedUnloadDisposition;
 	timedOutLegacyUnload?: ITimedOutLegacyUnloadClaim;
@@ -197,8 +208,8 @@ interface IHostedIframeInstance {
 	 * that is only `loading` for one without unsaved edits.
 	 */
 	pendingReload?: Promise<void>;
-	/** Open while the user is asked whether to reload anyway. */
-	reloadQuestion?: CancellationTokenSource;
+	/** Open while the user is asked whether to close or reload anyway. */
+	question?: IHostedQuestion;
 	loadWatchdog?: IHostedLoadWatchdog;
 	/** Automatic iframe replacements made for the current load. */
 	loadWatchdogReplacements: number;
@@ -422,11 +433,12 @@ type WebHucodeShellTimer = ReturnType<typeof setTimeout>;
  *
  * The two phases fail in opposite directions, so an unknown outcome means
  * something different in each. Before the commit there is a live workbench to
- * protect, so `prepare-failed` and `prepare-timeout` keep it. After the commit
- * has been sent there is not: it is irreversible and preparation already found
- * no objection, so `commit-failed` and `commit-timeout` remove the workbench
- * rather than leave the page wrapping one that has gone. Only `refused` is an
- * answer rather than a silence, and it keeps the workbench.
+ * protect, so after `prepare-failed` and `prepare-timeout` only the user can
+ * decide to go on. After the commit has been sent there is not: it is
+ * irreversible and preparation already found no objection, so `commit-failed`
+ * and `commit-timeout` remove the workbench rather than leave the page wrapping
+ * one that has gone. Only `refused` is an answer rather than a silence, and it
+ * leads to a question like a veto.
  */
 type HostedUnloadResult =
 	| 'ready'
@@ -468,24 +480,29 @@ function strongestUnloadDisposition(
 		: b;
 }
 
-/** Why a hosted workbench is not reloaded without asking the user. */
-export type HostedReloadObjection = 'vetoed' | 'unresponsive';
+/** What the shell needs the agreement of a hosted workbench for. */
+export type HostedOperation = 'reload' | 'close';
+
+/** Why a hosted workbench is not reloaded or closed without asking the user. */
+export type HostedObjection = 'vetoed' | 'unresponsive';
 
 /**
- * Asks the user whether to reload a workbench whose unsaved edits may be lost.
- * Cancelling the token withdraws the question.
+ * Asks the user whether to go on with an operation that may lose the unsaved
+ * edits of a workbench. Cancelling the token withdraws the question.
  */
-export type ConfirmHostedReload = (
+export type ConfirmHostedOperation = (
+	operation: HostedOperation,
 	worktreePath: string,
-	objection: HostedReloadObjection,
+	objection: HostedObjection,
 	token: CancellationToken
 ) => Promise<boolean>;
 
-/** Most reloads need less, so only a slow answer shows progress. */
-const RELOAD_PROGRESS_DELAY_MS = 1000;
+/** Most workbenches need less, so only a slow answer shows progress. */
+const ANSWER_PROGRESS_DELAY_MS = 1000;
 
-/** Shows that a reload waits for its workbench, until `answered` resolves. */
-export type ShowHostedReloadProgress = (
+/** Shows that an operation waits for a workbench, until `answered` resolves. */
+export type ShowHostedOperationProgress = (
+	operation: HostedOperation,
 	worktreePath: string,
 	answered: Promise<void>
 ) => void;
@@ -724,9 +741,9 @@ export class WebHucodeShellController extends Disposable
 			silentWebShellLog,
 		private readonly navigationProjectManager?:
 			IWebHucodeHostedNavigationProjectManager,
-		private readonly confirmReload: ConfirmHostedReload =
+		private readonly confirmOperation: ConfirmHostedOperation =
 			async () => false,
-		private readonly showReloadProgress: ShowHostedReloadProgress =
+		private readonly showOperationProgress: ShowHostedOperationProgress =
 			() => { },
 	) {
 		super();
@@ -1317,9 +1334,7 @@ export class WebHucodeShellController extends Disposable
 			return this.getState();
 		}
 
-		await this.deferStateEmission(
-			() => this.unloadAndRemoveInstance(instance, 'suspend')
-		);
+		await this.unloadAndRemoveInstance(instance, 'suspend');
 		return this.getState();
 	}
 
@@ -1335,20 +1350,10 @@ export class WebHucodeShellController extends Disposable
 		if (!record) {
 			return this.getState();
 		}
-		await this.deferStateEmission(async () => {
-			const worktreePath = URI.revive(record.folderUri).fsPath;
-			const disposition = record.sessionOnly ? 'dismiss' : 'unload';
-			const instance = this.getInstanceByPath(worktreePath);
-			if (instance && instance.state !== 'dormant') {
-				await this.unloadAndRemoveInstance(instance, disposition);
-				return;
-			}
-			this.applyTerminalUnloadDisposition(
-				worktreePath,
-				disposition,
-				workbenchId
-			);
-		});
+		await this.unloadRetainedRecord(
+			record,
+			record.sessionOnly ? 'dismiss' : 'unload'
+		);
 		if (!this.retainedWorkbenches.getById(workbenchId) &&
 			this.globalWorkbenchIds.has(workbenchId)) {
 			await this.navigationProjectManager?.removeWorkbench?.(workbenchId);
@@ -1368,19 +1373,7 @@ export class WebHucodeShellController extends Disposable
 		if (!record) {
 			return this.getState();
 		}
-		await this.deferStateEmission(async () => {
-			const worktreePath = URI.revive(record.folderUri).fsPath;
-			const instance = this.getInstanceByPath(worktreePath);
-			if (instance && instance.state !== 'dormant') {
-				await this.unloadAndRemoveInstance(instance, 'dismiss');
-				return;
-			}
-			this.applyTerminalUnloadDisposition(
-				worktreePath,
-				'dismiss',
-				workbenchId
-			);
-		});
+		await this.unloadRetainedRecord(record, 'dismiss');
 		if (!this.retainedWorkbenches.getById(workbenchId) &&
 			this.globalWorkbenchIds.has(workbenchId)) {
 			await this.navigationProjectManager?.removeWorkbench?.(workbenchId);
@@ -1388,16 +1381,42 @@ export class WebHucodeShellController extends Disposable
 		return this.getState();
 	}
 
+	/** Unloads the workbench of a retained record, or only updates the record. */
+	private async unloadRetainedRecord(
+		record: IHucodeRetainedWorkbench,
+		disposition: 'unload' | 'dismiss'
+	): Promise<void> {
+		const worktreePath = URI.revive(record.folderUri).fsPath;
+		const instance = this.getInstanceByPath(worktreePath);
+		if (instance && instance.state !== 'dormant') {
+			await this.unloadAndRemoveInstance(instance, disposition);
+			return;
+		}
+		this.applyTerminalUnloadDisposition(
+			worktreePath,
+			disposition,
+			record.id
+		);
+	}
+
+	/**
+	 * Holds back state until `operation` settled. Never wrap a question to the
+	 * user in it: other workbenches keep loading while the user decides.
+	 */
 	private async deferStateEmission<T>(operation: () => Promise<T>): Promise<T> {
 		this.stateEmissionDeferrals++;
 		try {
 			return await operation();
 		} finally {
-			this.stateEmissionDeferrals--;
-			if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
-				this.stateEmissionPending = false;
-				this.emitState();
-			}
+			this.endStateEmissionDeferral();
+		}
+	}
+
+	private endStateEmissionDeferral(): void {
+		this.stateEmissionDeferrals--;
+		if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
+			this.stateEmissionPending = false;
+			this.emitState();
 		}
 	}
 
@@ -1687,9 +1706,7 @@ export class WebHucodeShellController extends Disposable
 			return this.getState();
 		}
 
-		await this.deferStateEmission(
-			() => this.unloadAndRemoveInstance(instance, 'unload')
-		);
+		await this.unloadAndRemoveInstance(instance, 'unload');
 		return this.getState();
 	}
 
@@ -1709,10 +1726,12 @@ export class WebHucodeShellController extends Disposable
 				if (!instance || instance.pendingUnload) {
 					return { committed: false };
 				}
-				const committed = await this.deferStateEmission(() =>
-					this.unloadAndRemoveInstance(instance, 'unload')
-				);
-				return { committed };
+				return {
+					committed: await this.unloadAndRemoveInstance(
+						instance,
+						'unload'
+					),
+				};
 			},
 			focusNormalWindowByPath: worktreePath =>
 				this.focusNormalWindowByPath(worktreePath),
@@ -1873,30 +1892,51 @@ export class WebHucodeShellController extends Disposable
 	/**
 	 * Reloads a hosted workbench without waiting for the result, because a
 	 * connected one can first ask the user. While a reload is being decided,
-	 * another request joins it.
+	 * another request joins it, and while the user is asked about this
+	 * workbench, a request does nothing.
 	 *
 	 * Only a workbench that agreed, or a user who confirmed, lets go of a
 	 * connected iframe. Without a connection there is nobody to ask, and a load
 	 * that hangs has to stay recoverable, so that iframe is replaced at once.
 	 */
 	private reloadInstance(instance: IHostedIframeInstance): void {
-		if (instance.pendingReload || instance.reloadQuestion) {
+		if (instance.pendingReload || instance.question) {
 			return;
 		}
 		if (!instance.connection && !instance.pendingUnload) {
 			this.swapReloadingIframe(instance);
 			return;
 		}
-		this.runReloadStep(
-			instance,
-			isCurrent => this.runReloadHandshake(instance, isCurrent)
+		this.runReloadStep(instance, isCurrent => {
+			const handshake = this.runReloadHandshake(instance, isCurrent);
+			this.showProgressUntil(handshake, 'reload', instance);
+			return handshake;
+		});
+	}
+
+	private showProgressUntil(
+		handshake: Promise<unknown>,
+		operation: HostedOperation,
+		instance: IHostedIframeInstance
+	): void {
+		this.showOperationProgress(
+			operation,
+			instance.worktreePath,
+			handshake.then(() => undefined, () => undefined)
 		);
-		if (instance.pendingReload) {
-			this.showReloadProgress(
-				instance.worktreePath,
-				instance.pendingReload
-			);
-		}
+	}
+
+	/**
+	 * Returns a check that `instance` still shows the document it shows now. An
+	 * instance that is still in the model also owns its path, because a
+	 * replacement for the same path evicts it.
+	 */
+	private captureDocument(instance: IHostedIframeInstance): () => boolean {
+		const { iframe, connectionGeneration } = instance;
+		return () =>
+			this.instancesById.get(instance.instanceId) === instance &&
+			instance.iframe === iframe &&
+			instance.connectionGeneration === connectionGeneration;
 	}
 
 	/**
@@ -1908,18 +1948,16 @@ export class WebHucodeShellController extends Disposable
 		instance: IHostedIframeInstance,
 		run: (
 			isCurrent: () => boolean
-		) => Promise<HostedReloadObjection | undefined>
+		) => Promise<HostedObjection | undefined>
 	): void {
-		const { iframe, connectionGeneration } = instance;
+		const isSameDocument = this.captureDocument(instance);
 		// A document that reloaded itself, or an instance that is gone, has
 		// nothing left to reload.
 		const isCurrent = () => !this._store.isDisposed &&
 			!this.versionMismatchBlocked &&
-			this.instancesById.get(instance.instanceId) === instance &&
-			instance.iframe === iframe &&
-			instance.connectionGeneration === connectionGeneration;
+			isSameDocument();
 		const runStep = async () => {
-			let objection: HostedReloadObjection | undefined;
+			let objection: HostedObjection | undefined;
 			try {
 				await instance.pendingUnload?.catch(() => undefined);
 				if (isCurrent()) {
@@ -1947,7 +1985,7 @@ export class WebHucodeShellController extends Disposable
 	private async runReloadHandshake(
 		instance: IHostedIframeInstance,
 		isCurrent: () => boolean
-	): Promise<HostedReloadObjection | undefined> {
+	): Promise<HostedObjection | undefined> {
 		const workbench = instance.connection?.workbench;
 		if (!workbench) {
 			this.swapReloadingIframe(instance);
@@ -1993,58 +2031,110 @@ export class WebHucodeShellController extends Disposable
 		return undefined;
 	}
 
-	/**
-	 * Asks the user whether to reload a workbench that did not agree. Cancel
-	 * leaves everything as it is. The user may be typing in another workbench by
-	 * then, so focus goes back to the one that had it.
-	 *
-	 * The dialog returns focus to the iframe itself. If it did not, the next
-	 * dialog or something else in the shell has focus and keeps it.
-	 */
+	/** Reloads a workbench that did not agree if the user wants that. */
 	private async askToReload(
 		instance: IHostedIframeInstance,
-		objection: HostedReloadObjection,
+		objection: HostedObjection,
 		isCurrent: () => boolean
 	): Promise<void> {
-		const focused = Array.from(this.instancesById.values()).find(
-			({ iframe }) => !!iframe && this.browser.isIframeFocused(iframe)
-		);
-		const restoreFocus = focused?.iframe &&
-			this.browser.captureIframeFocus(focused.iframe);
-		const question = new CancellationTokenSource();
-		instance.reloadQuestion = question;
-		let confirmed = false;
-		try {
-			confirmed = await this.confirmReload(
-				instance.worktreePath,
-				objection,
-				question.token
-			);
-		} catch (error) {
-			this.logService.warn(
-				'[hucode] Asking whether to reload the hosted workbench for ' +
-				`${instance.worktreePath} failed: ${String(error)}`
-			);
-		}
-		instance.reloadQuestion = undefined;
-		question.dispose();
-		if (this._store.isDisposed) {
-			return;
-		}
-
 		if (
-			focused?.iframe && focused.visible && restoreFocus &&
-			this.browser.isIframeFocused(focused.iframe)
+			await this.askToContinue(instance, 'reload', objection) &&
+			isCurrent()
 		) {
-			this.focusIframe(focused);
-			restoreFocus();
-		}
-		if (confirmed && isCurrent()) {
 			this.runReloadStep(instance, async () => {
 				this.swapReloadingIframe(instance);
 				return undefined;
 			});
 		}
+	}
+
+	/**
+	 * Asks the user whether to go on without the agreement of a workbench.
+	 * Cancel, a failed dialog and a withdrawn question all resolve to `false`.
+	 * The caller has to check what changed while the question was open.
+	 *
+	 * An instance has one question at most: an unload replaces that of a reload.
+	 * Withdrawing one takes effect at once, because its dialog can still wait
+	 * behind another one.
+	 */
+	private async askToContinue(
+		instance: IHostedIframeInstance,
+		operation: HostedOperation,
+		objection: HostedObjection
+	): Promise<boolean> {
+		if (
+			this._store.isDisposed ||
+			this.versionMismatchBlocked ||
+			this.shuttingDown // must never wait for a dialog
+		) {
+			return false;
+		}
+
+		// While another question is open, its dialog has focus.
+		const restoreFocus = Array.from(
+			this.instancesById.values(),
+			candidate => candidate.question?.restoreFocus
+		).find(restore => !!restore) ?? this.captureWorkbenchFocus();
+		instance.question?.source.cancel();
+		const source = new CancellationTokenSource();
+		const question: IHostedQuestion = { source, restoreFocus };
+		instance.question = question;
+		const ask = async () => {
+			try {
+				return await this.confirmOperation(
+					operation,
+					instance.worktreePath,
+					objection,
+					source.token
+				);
+			} catch (error) {
+				this.logService.warn(
+					`[hucode] Asking whether to ${operation} the hosted ` +
+					`workbench for ${instance.worktreePath} failed: ` +
+					String(error)
+				);
+				return false;
+			} finally {
+				restoreFocus();
+			}
+		};
+		const confirmed =
+			await raceCancellation(ask(), source.token, false) &&
+			!source.token.isCancellationRequested;
+		if (instance.question === question) {
+			instance.question = undefined;
+		}
+		source.dispose();
+		return confirmed;
+	}
+
+	/**
+	 * Remembers which workbench has focus, and where. The user may be typing in
+	 * another workbench than the one that a question is about.
+	 *
+	 * The dialog returns focus to the iframe itself. If it did not, the next
+	 * dialog or something else in the shell has focus and keeps it.
+	 */
+	private captureWorkbenchFocus(): () => void {
+		const focused = Array.from(this.instancesById.values()).find(
+			({ iframe }) => !!iframe && this.browser.isIframeFocused(iframe)
+		);
+		const iframe = focused?.iframe;
+		if (!iframe) {
+			return () => { };
+		}
+		const restoreContentFocus = this.browser.captureIframeFocus(iframe);
+		return () => {
+			if (
+				!this._store.isDisposed &&
+				focused.iframe === iframe &&
+				focused.visible &&
+				this.browser.isIframeFocused(iframe)
+			) {
+				this.focusIframe(focused);
+				restoreContentFocus();
+			}
+		};
 	}
 
 	/** Replaces the iframe of a reload that nothing stands in the way of. */
@@ -2145,6 +2235,9 @@ export class WebHucodeShellController extends Disposable
 		// Teardown must not rewrite the resident set used for the next startup.
 		this.shuttingDown = true;
 		const batch = [...this.instancesById.values()];
+		for (const instance of batch) {
+			instance.question?.source.cancel();
+		}
 		let taskFailure: { readonly error: unknown } | undefined;
 		let reconciliationFailure: { readonly error: unknown } | undefined;
 		let recoveryFailure: { readonly error: unknown } | undefined;
@@ -2272,6 +2365,7 @@ export class WebHucodeShellController extends Disposable
 		this.versionMismatchBlocked = true;
 		for (const candidate of this.instancesById.values()) {
 			this.disarmLoadWatchdog(candidate);
+			candidate.question?.source.cancel();
 		}
 		this.disposeConnection(instance);
 		this.browser.showVersionMismatch();
@@ -2338,7 +2432,7 @@ export class WebHucodeShellController extends Disposable
 				break;
 			}
 			case HucodeOmniWebChildMessageType.Focus:
-				// Separate from the state below, whose emission an unload in
+				// Separate from the state below, whose emission a shutdown in
 				// progress can hold back for seconds.
 				this.updatePageFocus();
 				instance.focused = message.focused && instance.visible;
@@ -2470,20 +2564,18 @@ export class WebHucodeShellController extends Disposable
 				if (!this.isCurrentHostedBinding(instance, current)) {
 					return false;
 				}
-				return this.deferStateEmission(() =>
-					this.unloadAndRemoveInstance(
-						instance,
-						'unload',
-						current.connectionGeneration
-					)
-				);
+				return await this.unloadAndRemoveInstance(
+					instance,
+					'unload',
+					current.connectionGeneration
+				) || this.getKeptHostedShellOutcome(instance, current);
 			},
 			reopenSelfInNormalWindow: async current => {
 				await this.initialization;
 				if (!this.isCurrentHostedBinding(instance, current)) {
 					return false;
 				}
-				return reopenHucodeHostedWorkspaceInNormalWindow({
+				return await reopenHucodeHostedWorkspaceInNormalWindow({
 					getState: () => this.getState(),
 					closeWorkspace: async targetInstanceId => {
 						if (targetInstanceId !== current.instanceId ||
@@ -2491,21 +2583,21 @@ export class WebHucodeShellController extends Disposable
 							instance.pendingUnload) {
 							return { committed: false };
 						}
-						const committed = await this.deferStateEmission(() =>
-							this.unloadAndRemoveInstance(
+						return {
+							committed: await this.unloadAndRemoveInstance(
 								instance,
 								'unload',
 								current.connectionGeneration
-							)
-						);
-						return { committed };
+							),
+						};
 					},
 					focusNormalWindowByPath: worktreePath =>
 						this.focusNormalWindowByPath(worktreePath),
 					openNormalWindow: worktreePath => {
 						this.browser.open(this.toNormalWorkbenchUrl(worktreePath));
 					},
-				}, current.instanceId);
+				}, current.instanceId) ||
+					this.getKeptHostedShellOutcome(instance, current);
 			},
 			reloadSelf: async current => {
 				if (!this.isCurrentHostedBinding(instance, current)) {
@@ -2550,6 +2642,20 @@ export class WebHucodeShellController extends Disposable
 			captureSelfScreenshot: async () => undefined,
 		};
 		return createBoundHucodeHostedShellFacade(binding, delegate);
+	}
+
+	/**
+	 * Outcome of a request that left its workbench running, for example because
+	 * the user cancelled. Nothing is wrong with the connection, so the request
+	 * must not read as unavailable.
+	 */
+	private getKeptHostedShellOutcome(
+		instance: IHostedIframeInstance,
+		binding: IHucodeHostedShellBinding
+	): HucodeHostedShellOperationResult {
+		return this.isCurrentHostedBinding(instance, binding)
+			? HucodeHostedShellOperationOutcome.Superseded
+			: false;
 	}
 
 	private getHostedAuthorityState(
@@ -2621,6 +2727,8 @@ export class WebHucodeShellController extends Disposable
 	}
 
 	private disposeConnection(instance: IHostedIframeInstance): void {
+		// An open question is about the document behind this connection.
+		instance.question?.source.cancel();
 		const connection = instance.connection;
 		if (!connection) {
 			return;
@@ -2646,7 +2754,6 @@ export class WebHucodeShellController extends Disposable
 		super.dispose();
 		for (const instance of this.instancesById.values()) {
 			this.disarmLoadWatchdog(instance);
-			instance.reloadQuestion?.cancel();
 		}
 		for (const pending of this.pendingWorkbenchAdoptions.values()) {
 			if (pending.timer) {
@@ -3412,7 +3519,6 @@ export class WebHucodeShellController extends Disposable
 		const hadFocus = !!instance.iframe &&
 			this.browser.isIframeFocused(instance.iframe);
 		instance.state = 'unloaded';
-		instance.reloadQuestion?.cancel();
 		this.disarmLoadWatchdog(instance);
 		this.clearReloadMarkers(instance);
 		this.disposeConnection(instance);
@@ -3435,13 +3541,13 @@ export class WebHucodeShellController extends Disposable
 	/**
 	 * Unloads a hosted workbench and removes it once removal is certain.
 	 *
-	 * Concurrent requests for the same workbench share one handshake and one
-	 * outcome. The commit sits between the shell's checks and the removal, so
-	 * without sharing two callers both pass the checks, both remove, the
-	 * workbench is asked to shut down twice, and each caller then applies its
-	 * own follow-up to a workbench the other has already disposed of
-	 * differently. The disposition each caller wants is merged here and
-	 * applied once, by the handshake that owns the claim.
+	 * Concurrent requests for the same workbench share one handshake, one
+	 * question to the user, and one outcome. The commit sits between the
+	 * shell's checks and the removal, so without sharing two callers both pass
+	 * the checks, both remove, the workbench is asked to shut down twice, and
+	 * each caller then applies its own follow-up to a workbench the other has
+	 * already disposed of differently. The disposition each caller wants is
+	 * merged here and applied once, by the handshake that owns the claim.
 	 */
 	private unloadAndRemoveInstance(
 		instance: IHostedIframeInstance,
@@ -3480,7 +3586,7 @@ export class WebHucodeShellController extends Disposable
 		}
 
 		instance.pendingUnloadDisposition = disposition;
-		const unload = this.runUnloadHandshake(
+		const unload = this.runUnload(
 			instance,
 			expectedConnectionGeneration
 		).finally(() => {
@@ -3495,18 +3601,59 @@ export class WebHucodeShellController extends Disposable
 		return unload;
 	}
 
-	private async runUnloadHandshake(
+	/**
+	 * Runs one unload as its owner. A workbench that objects is removed only if
+	 * the user wants that, and then without a second handshake.
+	 */
+	private async runUnload(
 		instance: IHostedIframeInstance,
 		expectedConnectionGeneration?: number
 	): Promise<boolean> {
 		const lifecycleGeneration = instance.lifecycleGeneration;
-		// A reload that is still being decided looks pending-ready below while
-		// its workbench can still refuse. Once it replaced the iframe, this
-		// unload removes the replacement, also when the replaced document
-		// asked for it.
+		// A reload that is still being decided makes the instance look
+		// pending-ready while its workbench can still refuse. Once it replaced
+		// the iframe, this unload removes the replacement, also when the
+		// replaced document asked for it.
 		if (instance.pendingReload) {
 			await instance.pendingReload;
+			if (expectedConnectionGeneration !== undefined &&
+				instance.connectionGeneration !== expectedConnectionGeneration) {
+				return false;
+			}
 		}
+		const isSameDocument = this.captureDocument(instance);
+		const handshake = this.runUnloadHandshake(
+			instance,
+			lifecycleGeneration,
+			isSameDocument
+		);
+		if (!this.shuttingDown) {
+			this.showProgressUntil(handshake, 'close', instance);
+		}
+		const result = await handshake;
+		if (result === 'abandoned') {
+			return false;
+		}
+		// The user answers last, so only another document makes the answer
+		// outdated.
+		if (result !== 'agreed' && !(
+			await this.askToContinue(instance, 'close', result) &&
+			isSameDocument()
+		)) {
+			return false;
+		}
+		return this.removeUnloadedInstance(instance);
+	}
+
+	/**
+	 * Resolves to `agreed` once nothing stands in the way of the removal, and to
+	 * `abandoned` if something newer than this request owns the workbench.
+	 */
+	private async runUnloadHandshake(
+		instance: IHostedIframeInstance,
+		lifecycleGeneration: number,
+		isSameDocument: () => boolean
+	): Promise<HostedObjection | 'agreed' | 'abandoned'> {
 		// Pending-ready workbenches close directly: a never-connected iframe
 		// cannot hold unsaved state and is not listening yet, and the document
 		// of a reloading one already shut down.
@@ -3518,75 +3665,58 @@ export class WebHucodeShellController extends Disposable
 			!isHostedWorkspacePendingReady(instance)
 			? instance.connection?.workbench
 			: undefined;
+		const isCurrent = () => isSameDocument() &&
+			instance.lifecycleGeneration === lifecycleGeneration;
 		// A workbench from before the handshake was split shuts itself down
 		// during preparation, so for those there is nothing left to decide
-		// afterwards and nothing to commit. Skipping the supersession
-		// re-check also gives up the guarantee it provides the disposition
-		// step — that this instance still owns its path — which is why the
-		// disposition is applied under its own identity check below.
+		// afterwards and nothing to commit, even if it was activated again
+		// meanwhile.
 		const singlePhase = this.isSinglePhaseUnload(instance);
-		if (
-			workbench &&
-			await this.prepareUnload(
+		if (workbench) {
+			const prepared = await this.prepareUnload(
 				instance,
 				workbench,
 				singlePhase
-			) !== 'ready'
-		) {
-			return false;
+			);
+			if (prepared !== 'ready') {
+				if (!isCurrent()) {
+					return 'abandoned';
+				}
+				return prepared === 'vetoed' ? 'vetoed' : 'unresponsive';
+			}
 		}
-		if (expectedConnectionGeneration !== undefined &&
-			(instance.connectionGeneration !== expectedConnectionGeneration ||
-				this.instancesById.get(instance.instanceId) !== instance)) {
-			return false;
+		if (singlePhase ? !isSameDocument() : !isCurrent()) {
+			return 'abandoned';
 		}
-		if (
-			!singlePhase && (
-				instance.lifecycleGeneration !== lifecycleGeneration ||
-				this.getInstanceByPath(instance.worktreePath) !== instance
-			)
-		) {
-			return false;
+		if (!workbench || singlePhase) {
+			return 'agreed';
 		}
 		// The workbench shuts down only now that its removal is decided: a
 		// preparation the shell abandons above leaves it running.
-		if (
-			workbench && !singlePhase &&
-			await this.commitUnload(instance, workbench) === 'refused'
-		) {
-			return false;
+		if (await this.commitUnload(instance, workbench) === 'refused') {
+			return isCurrent() ? 'vetoed' : 'abandoned';
 		}
-		if (expectedConnectionGeneration !== undefined &&
-			(instance.connectionGeneration !== expectedConnectionGeneration ||
-				this.instancesById.get(instance.instanceId) !== instance)) {
-			return false;
-		}
-
-		return this.removeUnloadedInstance(instance);
+		return isSameDocument() ? 'agreed' : 'abandoned';
 	}
 
 	/**
-	 * Removes an instance whose workbench has irreversibly shut down and applies
-	 * the strongest disposition requested for it.
+	 * Removes an instance and applies the strongest disposition requested for
+	 * it, as one change of state.
 	 */
 	private removeUnloadedInstance(
 		instance: IHostedIframeInstance,
 		disposition =
 			instance.pendingUnloadDisposition ?? 'shutdown'
 	): boolean {
-		// Applying the disposition needs an identity this old the checks above
-		// no longer vouch for: a replacement created during the handshake owns
-		// the path now, and parking a dormant placeholder over it would evict a
-		// live workbench from the model while leaving its iframe running.
-		const ownsPath =
-			this.getInstanceByPath(instance.worktreePath) === instance;
-		// Clear the shared handshake before removal so a request arriving from
-		// here on starts its own lifecycle operation. Once a current-protocol
-		// workbench commits, removal is unconditional; it has already shut down.
+		// Clear the shared unload before removal so a request arriving from
+		// here on starts its own lifecycle operation.
 		instance.pendingUnload = undefined;
-		this.removeInstance(instance);
-		if (ownsPath) {
+		this.stateEmissionDeferrals++;
+		try {
+			this.removeInstance(instance);
 			this.applyUnloadDisposition(instance, disposition);
+		} finally {
+			this.endStateEmissionDeferral();
 		}
 		return true;
 	}
@@ -3678,8 +3808,8 @@ export class WebHucodeShellController extends Disposable
 	/**
 	 * Asks a hosted workbench to prepare for unload. Preparation leaves the
 	 * lifecycle service untouched, so the shell can still abandon the unload
-	 * afterwards, and it fails closed: a veto, a lost answer or a silent
-	 * workbench all keep the workbench. Its shutdown listeners do run, and
+	 * afterwards, and it fails closed: after a veto, a lost answer or a silence
+	 * only the user can decide to go on. Its shutdown listeners do run, and
 	 * not all of them are idempotent.
 	 *
 	 * A single-phase reload that times out does not claim the late answer:
@@ -3722,7 +3852,7 @@ export class WebHucodeShellController extends Disposable
 			}
 			this.logService.warn(
 				'[hucode] Hosted workbench did not answer the unload ' +
-				`preparation for ${instance.worktreePath}; keeping it.`
+				`preparation for ${instance.worktreePath}.`
 			);
 			// The preparation cannot be called off, and the workbench being
 			// kept is not the untouched one the caller assumes: its shutdown
@@ -3768,7 +3898,7 @@ export class WebHucodeShellController extends Disposable
 		if (result === 'prepare-failed') {
 			this.logService.warn(
 				'[hucode] Hosted workbench unload preparation failed for ' +
-				`${instance.worktreePath}; keeping it.`
+				`${instance.worktreePath}.`
 			);
 		}
 		return result;
@@ -4169,24 +4299,29 @@ export class WebHucodeShellService extends WebHucodeShellController {
 				environmentService.remoteAuthority,
 				resource => fileService.stat(resource)
 			), logService, projectManagerService,
-			(worktreePath, objection, token) => confirmHostedReload(
-				dialogService,
-				worktreePath,
-				objection,
-				token
-			),
-			(worktreePath, answered) => void progressService.withProgress({
+			(operation, worktreePath, objection, token) =>
+				confirmHostedOperation(
+					dialogService,
+					operation,
+					worktreePath,
+					objection,
+					token
+				),
+			(operation, worktreePath, answered) => void progressService.withProgress({
 				location: ProgressLocation.Notification,
-				title: localize('hostedWebReloadWaiting', "Waiting for the workbench '{0}' to reload...", basename(worktreePath)),
-				delay: RELOAD_PROGRESS_DELAY_MS,
+				title: operation === 'reload'
+					? localize('hostedWebReloadWaiting', "Waiting for the workbench '{0}' to reload...", basename(worktreePath))
+					: localize('hostedWebCloseWaiting', "Waiting for the workbench '{0}' to close...", basename(worktreePath)),
+				delay: ANSWER_PROGRESS_DELAY_MS,
 			}, () => answered));
 	}
 }
 
-async function confirmHostedReload(
+async function confirmHostedOperation(
 	dialogService: IDialogService,
+	operation: HostedOperation,
 	worktreePath: string,
-	objection: HostedReloadObjection,
+	objection: HostedObjection,
 	token: CancellationToken
 ): Promise<boolean> {
 	const name = basename(worktreePath);
@@ -4198,10 +4333,14 @@ async function confirmHostedReload(
 				detail: localize('hostedWebWorkbenchStalled.detail', "Your most recent unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
 			}
 			: {
-				message: localize('confirmHostedWebReload', "Do you want to reload the workbench '{0}'?", name),
-				detail: localize('confirmHostedWebReload.detail', "Unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
+				message: operation === 'reload'
+					? localize('confirmHostedWebReload', "Do you want to reload the workbench '{0}'?", name)
+					: localize('confirmHostedWebClose', "Do you want to close the workbench '{0}'?", name),
+				detail: localize('confirmHostedWebOperation.detail', "Unsaved changes may be lost if you continue.\n\n{0}", worktreePath),
 			}),
-		primaryButton: localize({ key: 'confirmHostedWebReload.reload', comment: ['&& denotes a mnemonic'] }, "&&Reload Anyway"),
+		primaryButton: operation === 'reload'
+			? localize({ key: 'confirmHostedWebReload.reload', comment: ['&& denotes a mnemonic'] }, "&&Reload Anyway")
+			: localize({ key: 'confirmHostedWebClose.close', comment: ['&& denotes a mnemonic'] }, "&&Close Anyway"),
 		custom: { buttonFocus: 1 }, // Cancel
 		token,
 	});

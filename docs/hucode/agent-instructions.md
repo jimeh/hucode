@@ -604,31 +604,46 @@ human-facing guides rather than replacing them.
   `onBeforeShutdown` listeners run for real, and some do not reset themselves
   when the shutdown is abandoned.
 - The two unload phases fail in opposite directions, deliberately. Preparation
-  fails closed — a veto, a lost answer or a silent workbench all keep the
-  workbench, because it is still running and there is state to protect. The
-  commit fails open — the request is irreversible and already sent, so a
-  silence or a lost reply removes the workbench anyway; keeping its iframe
-  would leave the page wrapping a workbench that has already gone. An
-  *answered* refusal is not a silence and still keeps the workbench. Timeouts
+  fails closed: after a veto, a lost answer or a silence, only the user can
+  decide to go on, because the workbench is still running and there is state to
+  protect. The commit fails open — the request is irreversible and already sent,
+  so a silence or a lost reply removes the workbench anyway; keeping its iframe
+  would leave the page wrapping a workbench that has already gone. An *answered*
+  refusal is not a silence and leads to the same question as a veto. Timeouts
   never cancel the phase they gave up on, which is why neither budget can be
   tight: a preparation that lands late has already run shutdown listeners on a
   workbench the shell kept.
 - A serve-web reload of a connected workbench uses the same two phases, with the
   reason `reload`. The shell replaces the iframe only after the workbench agreed
-  or the user confirmed, and the workbench stays usable until the commit. Unlike
-  an unload, a veto or an unanswered preparation then leads to a question in the
-  shell, because a reload must still recover a hung workbench. Three cases
-  replace the iframe without a question. Without a connection there is nothing to
-  ask. A single-phase (protocol v1) request that gets no answer, and a commit that
-  gets no answer or fails, may already have shut the workbench down.
+  or the user confirmed, and the workbench stays usable until the commit. Three
+  cases replace the iframe without a question. Without a connection there is
+  nothing to ask. A single-phase (protocol v1) request that gets no answer, and a
+  commit that gets no answer or fails, may already have shut the workbench down.
+- `IHostService.reload()` in a hosted web workbench goes through the bound
+  `reloadSelf()` first, in `hucodeHostedReload.ts`. `stale` and `superseded` also
+  count as handled there: a commit that is still running can refuse because of a
+  new edit, so the page must not reload itself meanwhile.
+- When a serve-web workbench objects to a reload or an unload, or does not
+  answer, `askToContinue()` in `webShellService.ts` asks the user. "Close Anyway"
+  and "Reload Anyway" do not run a second handshake. An instance has one question
+  at most: that of an unload replaces that of a reload, and a reload request is
+  ignored while any question is open. A question belongs to the document behind
+  the connection, so `disposeConnection()` withdraws it. A shutdown of the shell
+  withdraws all questions and never asks, because it must not wait for a dialog.
+  Withdrawing has to take effect without an answer: the dialog may still wait in
+  the queue of the dialog service. An unload that was superseded before the
+  question does not ask, but activating the workbench while the question is open
+  does not make the answer outdated.
 - `pendingUnload` and `pendingReload` each own a hosted iframe in
-  `webShellService.ts`. A reload waits once for an unload that is already
-  running, and an unload waits for a running reload handshake, but not for its
-  question. Do not make the reload wait in a loop, or the two wait for each
-  other. Every `await` in a reload is followed by a check that the instance, its
-  iframe and its connection generation are unchanged. Do not set the `loading`
-  state before the workbench agreed: an unload removes a loading iframe without
-  asking.
+  `webShellService.ts`. `pendingUnload` covers the handshake, the question and
+  the removal; `pendingReload` does not cover its question. A reload waits once
+  for an unload that is already running, and an unload waits for a running reload
+  handshake. Do not make the reload wait in a loop, or the two wait for each
+  other. Every `await` in a reload or an unload is followed by a check that the
+  instance, its iframe and its connection generation are unchanged
+  (`captureDocument()`); an unload takes them after it waited for the reload. Do
+  not set the `loading` state before the workbench agreed: an unload removes a
+  loading iframe without asking.
 - A serve-web workbench settles its pending edits in both phases, before
   `onBeforeShutdown` fires and again after the last storage flush of the commit.
   Otherwise the backup tracker vetoes every shutdown in the one or two seconds
@@ -638,14 +653,15 @@ human-facing guides rather than replacing them.
   shell sends with the request, one second before its own timeout. Do not start
   the clock in the workbench: a request that arrives late would then be answered
   after the shell gave up, and a commit timeout replaces the iframe.
-- Concurrent unload requests for one hosted workbench share a single handshake
-  and a single outcome. Each caller declares a disposition — `suspend`,
-  `unload`, `dismiss`, or `shutdown` for page teardown — and the strongest one
-  requested is applied once, centrally, after the handshake. Do not give call
-  sites their own follow-up after the await: the commit sits between the
-  shell's checks and the removal, so two callers otherwise each apply their own
-  outcome and the result depends on arrival order, typically leaving a dormant
-  record offering to restore a workbench the user closed.
+- Concurrent unload requests for one hosted workbench share a single handshake,
+  on serve-web also a single question, and a single outcome. Each caller
+  declares a disposition — `suspend`, `unload`, `dismiss`, or `shutdown` for
+  page teardown — and the strongest one requested is applied once, centrally,
+  when the workbench is removed. Do not give call sites their own follow-up
+  after the await: the commit sits between the shell's checks and the removal,
+  so two callers otherwise each apply their own outcome and the result depends
+  on arrival order, typically leaving a dormant record offering to restore a
+  workbench the user closed.
 - On desktop, each window runs its hosted close, suspend, unload, dismiss,
   reload, and transfer handshakes one at a time through
   `HostedLifecycleQueue`, so two prompts never compete. An operation reads its
@@ -659,7 +675,8 @@ human-facing guides rather than replacing them.
 - Run a hosted handshake outside `deferStateEmission`, and defer only the
   synchronous removal after it. A prompt can stay open for any length of time,
   and a deferral around it freezes Projects, readiness waits, and the window's
-  restore state.
+  restore state. Only the shutdown of a serve-web shell defers around its
+  handshakes, because it never asks.
 - A desktop before-unload answer has no time limit, because it can wait for the
   user. `HostedWorkbenchUnloadHandshake` pings the renderer every second
   instead, and five unanswered pings in a row mean that it is unresponsive.
@@ -715,28 +732,26 @@ human-facing guides rather than replacing them.
   a backup held in memory is lost with the renderer. Closing one hosted
   workbench is never "closing the last window", even when `getWindowCount()`
   is 1.
-- Removing an unloaded workbench and applying its disposition are separate
-  decisions with separate rules. Removal after a successful commit is
-  unconditional — the workbench is shut down, and refusing to remove it strands
-  a dead iframe. Applying the disposition first re-checks that the instance
-  still owns its path, because the commit is awaited and a crash-and-reopen can
-  put a live replacement there in the meantime; parking a dormant placeholder
-  over it would evict a live workbench from the model and leave its iframe
-  orphaned in the page. For the same reason a terminal disposition resolves its
-  retained record by the id the caller captured, not by path: a record that has
-  since been dismissed must be a no-op rather than a hit on whatever record
-  holds the folder now.
-- Hosted workbenches announce `HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION` in
-  their ready message, and a workbench that announces nothing is from before
-  the unload split, where `prepareUnload` *was* the whole shutdown. This
-  pairing is reachable: `reloadWorkspace` reloads one hosted iframe without
-  touching the shell document, so a long-lived shell whose server rolled back
-  can drive an older workbench. For those the shell treats a successful
-  preparation as already committed — it neither commits nor re-checks
-  supersession, because the workbench is already gone and abandoning it there
-  would strand a dead iframe. The reverse pairing is reachable after a server
-  upgrade: a long-lived old shell can load a new child. Keep the child's
-  `prepareUnload` method single-phase while newer shells use the distinct
+- After a commit on serve-web, the shell removes the workbench whatever its
+  `lifecycleGeneration` is, because it is shut down and keeping it strands a dead
+  iframe. The exception is a document that connected meanwhile, or a replacement
+  of the instance after a crash: those never agreed and stay. A replacement for
+  the same path evicts the old instance from the model, so an instance that is
+  still in the model also owns its path, and parking a dormant placeholder there
+  is safe. A terminal disposition resolves its retained record by the id the
+  caller captured, not by path: a record that has since been dismissed must be a
+  no-op rather than a hit on whatever record holds the folder now.
+- Hosted workbenches announce `HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION` in their
+  ready message, and a workbench that announces nothing is from before the
+  unload split, where `prepareUnload` *was* the whole shutdown. This pairing is
+  reachable: `reloadWorkspace` reloads one hosted iframe without touching the
+  shell document, so a long-lived shell whose server rolled back can drive an
+  older workbench. For those the shell treats a successful preparation as
+  already committed — it neither commits nor re-checks `lifecycleGeneration`,
+  because the workbench is already gone and abandoning it there would strand a
+  dead iframe. The reverse pairing is reachable after a server upgrade: a
+  long-lived old shell can load a new child. Keep the child's `prepareUnload`
+  method single-phase while newer shells use the distinct
   `prepareUnloadForCommit` method. Protocol version 2's RPC set was redefined
   during unreleased hardening; intermediate version 2 heads are not a deployed
   compatibility target.
