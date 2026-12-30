@@ -6,11 +6,21 @@
 import electron from 'electron';
 import { promises as fsPromises, Stats } from 'fs';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
-import { raceTimeout } from '../../base/common/async.js';
+import {
+	DeferredPromise,
+	disposableTimeout,
+	raceTimeout,
+} from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import { Emitter } from '../../base/common/event.js';
 import { Iterable } from '../../base/common/iterator.js';
-import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
+import {
+	Disposable,
+	DisposableStore,
+	IDisposable,
+	MutableDisposable,
+	toDisposable,
+} from '../../base/common/lifecycle.js';
 import { FileAccess } from '../../base/common/network.js';
 import { isLinux, isMacintosh } from '../../base/common/platform.js';
 import { URI } from '../../base/common/uri.js';
@@ -122,7 +132,11 @@ export interface IHostedWorkbenchViewFactory {
 }
 
 export interface IResidentHostedWorkspacesControllerOptions {
-	readonly restorePolicy?: HucodeHostedWorkbenchRestorePolicy;
+	/**
+	 * Reads the policy for a restore that starts before the shell has sent
+	 * one. Defaults to `active`.
+	 */
+	readonly restorePolicy?: () => HucodeHostedWorkbenchRestorePolicy;
 	/**
 	 * How long a renderer may give no sign of life after a before-unload
 	 * request before it counts as unresponsive.
@@ -292,6 +306,12 @@ interface IProjectCatalogSnapshot {
 	readonly projectIdsByPath: ReadonlyMap<string, string>;
 }
 
+/** A window reload whose new shell document has not loaded yet. */
+interface IShellReload extends IDisposable {
+	/** Settles when the document has loaded or nothing waits for it any more. */
+	readonly finished: Promise<void>;
+}
+
 interface ICrashRecoveryOperation {
 	readonly instance: IHostedWorkbenchInstance;
 	readonly completed: Promise<void>;
@@ -362,11 +382,25 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private globalCatalogHydrated = false;
 	private globalWorkbenchIds = new Set<string>();
 	private readonly pendingWorkbenchAdoptions = new Map<string, string>();
-	private restorePolicy: HucodeHostedWorkbenchRestorePolicy;
+	/** The policy that the current shell document sent, if it did yet. */
+	private shellRestorePolicy: HucodeHostedWorkbenchRestorePolicy | undefined;
+	private readonly readRestorePolicy:
+		() => HucodeHostedWorkbenchRestorePolicy;
 
 	private bounds: IRectangle = { x: 0, y: 0, width: 0, height: 0 };
 	private projectsSidebarOffset: Pick<IRectangle, 'x' | 'y'> | undefined;
 	private restored = false;
+	/**
+	 * Whether the instance maps hold everything that the restore list in the
+	 * window configuration names. Until then the list must not be overwritten.
+	 */
+	private holdsRestoreList = false;
+	/** Advances on every window reload, which abandons a running restore. */
+	private restoreGeneration = 0;
+	/** Set from a window reload until the new shell document has loaded. */
+	private readonly shellReload = this._register(
+		new MutableDisposable<IShellReload>()
+	);
 	private shuttingDown = false;
 	private windowUnload: Promise<boolean> | undefined;
 	private readonly lifecycleQueue = new HostedLifecycleQueue();
@@ -458,7 +492,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		super();
 		this.traceRestoreToStdout =
 			process.env.HUCODE_OMNI_RESTORE_TRACE === '1';
-		this.restorePolicy = options.restorePolicy ?? 'active';
+		this.readRestorePolicy = options.restorePolicy ?? (() => 'active');
 		this.unloadHandshake = new HostedWorkbenchUnloadHandshake({
 			windowId: this.window.id,
 			ipc: options.ipc ?? validatedIpcMain,
@@ -689,7 +723,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private writeWindowRestoreState(
 		activeInstance: IHostedWorkbenchInstance | undefined
 	): void {
-		if (!this.restored || !this.window.config) {
+		if (!this.holdsRestoreList || !this.window.config) {
 			return;
 		}
 
@@ -741,7 +775,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	setRestorePolicy(policy: HucodeHostedWorkbenchRestorePolicy): void {
 		if (!this.restored && !this.restorePromise) {
-			this.restorePolicy = policy;
+			this.shellRestorePolicy = policy;
 		}
 	}
 
@@ -1208,13 +1242,14 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		if (this.restored) {
 			return;
 		}
-		await this.beforeRestore();
-
-		this.restorePromise ??= this.restoreResidentWorkspaces().finally(() => {
-			this.restorePromise = undefined;
-		});
-
-		await this.restorePromise;
+		// A window reload abandons a restore, so wait for the one after it.
+		while (!this.restored) {
+			await this.beforeRestore();
+			while (this.shellReload.value) {
+				await this.shellReload.value.finished;
+			}
+			await (this.restorePromise ??= this.startRestore());
+		}
 		if (!this.catalogReconciledAfterRestore && this.authoritativeCatalog) {
 			this.catalogReconciledAfterRestore = true;
 			if (this.reconcileAuthoritativeProjectCatalog(
@@ -1225,11 +1260,25 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 	}
 
+	private startRestore(): Promise<void> {
+		const restore = this.restoreResidentWorkspaces().finally(() => {
+			if (this.restorePromise === restore) {
+				this.restorePromise = undefined;
+			}
+		});
+		return restore;
+	}
+
 	private async restoreResidentWorkspaces(): Promise<void> {
 		if (this.restored) {
 			return;
 		}
 
+		const restoreGeneration = this.restoreGeneration;
+		const isCurrentRestore = () =>
+			this.restoreGeneration === restoreGeneration;
+		const restorePolicy =
+			this.shellRestorePolicy ?? this.readRestorePolicy();
 		const restoreEntries = this.window.config?.omniResidentWorkspaces ?? [];
 		const adoptedLegacyPaths =
 			this.adoptLegacyRetainedWorkbenches(restoreEntries);
@@ -1249,7 +1298,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			...retainedRecords.map(({ worktreePath }) => worktreePath),
 			...projectEntries.map(entry => entry.worktreePath),
 		], path => this.resolvePath(path));
-		if (await this.isRestoreAbandoned()) {
+		if (await this.isRestoreAbandoned(restoreGeneration)) {
 			return;
 		}
 		const legacyCandidateIds = new Map(adoptedLegacyPaths.map(path => [
@@ -1279,7 +1328,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			})),
 		];
 		const selected = await this.selectRestoreCandidates(restoreCandidates);
-		if (await this.isRestoreAbandoned()) {
+		if (await this.isRestoreAbandoned(restoreGeneration)) {
 			return;
 		}
 		// A catalog synchronization during the awaits above can remap a
@@ -1316,6 +1365,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const candidates = [...projectCandidates, ...retainedCandidates];
 		if (!candidates.length) {
 			this.traceRestore('restore:start entries=0');
+			this.holdsRestoreList = true;
 			this.restored = true;
 			this.emitState();
 			return;
@@ -1324,7 +1374,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const plan = createHostedWorkbenchRestorePlan(
 			candidates,
 			configuredActiveWorktreePath,
-			this.restorePolicy,
+			restorePolicy,
 			(a, b) => getProjectManagerPathComparisonKey(a, isLinux) ===
 				getProjectManagerPathComparisonKey(b, isLinux)
 		);
@@ -1339,6 +1389,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			activeWorktreePath,
 			resolvePath
 		);
+		this.holdsRestoreList = true;
 
 		for (const [index, entry] of plan.eager.entries()) {
 			try {
@@ -1350,7 +1401,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				const folderStat = await this.getHostedWorkspaceFolderStat(
 					entry.worktreePath
 				);
-				if (await this.isRestoreAbandoned()) {
+				if (await this.isRestoreAbandoned(restoreGeneration)) {
 					return;
 				}
 				await this.createOrRestoreInstance(
@@ -1358,7 +1409,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					folderStat,
 					resolvePath(entry.worktreePath),
 					entry.projectId,
-					entry.worktreePath === activeWorktreePath
+					entry.worktreePath === activeWorktreePath,
+					undefined,
+					undefined,
+					isCurrentRestore
 				);
 			} catch (error) {
 				this.logService.warn(
@@ -1366,8 +1420,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					`workspace ${entry.worktreePath}: ${error}`
 				);
 			}
+			if (!isCurrentRestore()) {
+				return;
+			}
 		}
-		if (!this.getActiveInstance() && this.restorePolicy === 'active') {
+		if (!this.getActiveInstance() && restorePolicy === 'active') {
 			for (const entry of [...plan.dormant].sort((a, b) =>
 				(b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
 			)) {
@@ -1375,7 +1432,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					const folderStat = await this.getHostedWorkspaceFolderStat(
 						entry.worktreePath
 					);
-					if (await this.isRestoreAbandoned()) {
+					if (await this.isRestoreAbandoned(restoreGeneration)) {
 						return;
 					}
 					const instance = await this.createOrRestoreInstance(
@@ -1383,7 +1440,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 						folderStat,
 						resolvePath(entry.worktreePath),
 						entry.projectId,
-						true
+						true,
+						undefined,
+						undefined,
+						isCurrentRestore
 					);
 					if (instance) {
 						break;
@@ -1394,6 +1454,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 						`workspace ${entry.worktreePath}: ${error}`
 					);
 				}
+			}
+			if (!isCurrentRestore()) {
+				return;
 			}
 		}
 
@@ -1408,15 +1471,22 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	 * disposed or its window unloaded. Continuing would create reservations
 	 * that nothing settles, and other windows waiting on them would hang. A
 	 * window unload that is still undecided is awaited first, because the
-	 * restore has to go on when the user cancels it.
+	 * restore has to go on when the user cancels it. After a reload, `restored`
+	 * stays `false` for the restore that follows it.
 	 */
-	private async isRestoreAbandoned(): Promise<boolean> {
+	private async isRestoreAbandoned(
+		restoreGeneration: number
+	): Promise<boolean> {
 		const unloading = this.windowUnload;
 		const unloaded = !!unloading &&
 			!await unloading.catch(() => true /* vetoed */);
+		if (this.restoreGeneration !== restoreGeneration) {
+			return true;
+		}
 		if (!unloaded && !this._store.isDisposed && !this.shuttingDown) {
 			return false;
 		}
+		this.holdsRestoreList = true;
 		this.restored = true;
 		return true;
 	}
@@ -1618,6 +1688,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 
 		await this.ensureRestored();
+		// A window reload drops an open that already started.
+		const restoreGeneration = this.restoreGeneration;
+		const requestCanApply = canApply;
+		canApply = () => this.restoreGeneration === restoreGeneration &&
+			requestCanApply();
 		if (this.shuttingDown || !canApply()) {
 			return true;
 		}
@@ -1864,7 +1939,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.markRetainedWorkbenchOwnershipConflict(worktreePath);
 			}
 		}
-		if (supersededOpenRolledBack) {
+		// After a window reload, the restore that follows it owns the record.
+		if (supersededOpenRolledBack &&
+			this.restoreGeneration === restoreGeneration) {
 			if (retainedSnapshot) {
 				const restored = this.updateRetainedWorkbenchFolderStatus(
 					retainedSnapshot,
@@ -3680,7 +3757,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	 * Unloads every hosted workbench because the window closes, quits or
 	 * reloads. Resolves to `true` when one of them vetoed; the window and all
 	 * its workbenches then stay usable. After `CLOSE` and `QUIT` the controller
-	 * accepts no further opens.
+	 * accepts no further opens. After `RELOAD` it restores the workbenches again
+	 * for the new shell document.
 	 */
 	unloadAllWorkspaces(reason: UnloadReason): Promise<boolean> {
 		return this.windowUnload ??= this.doUnloadAllWorkspaces(reason)
@@ -3732,6 +3810,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				([instance, decision]) =>
 					this.commitDecision(instance, decision, reason)));
 			this.destroyAllInstances();
+			if (reason === UnloadReason.RELOAD && !this._store.isDisposed) {
+				this.resetForWindowReload();
+			}
 			return false;
 		} finally {
 			if (!committed) {
@@ -3771,6 +3852,47 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				);
 			}
 		}
+	}
+
+	/**
+	 * Returns to the state before the first restore, so that the reloaded shell
+	 * gets its workbenches back the way an app start restores them.
+	 */
+	private resetForWindowReload(): void {
+		for (const instance of Array.from(this.instancesById.values())) {
+			this.hostedWorkspaces.removeInstance(instance);
+			// Failed native cleanup leaves the ownership in place.
+			this.releaseInstanceOwnership(instance);
+		}
+		this.restoreGeneration++;
+		this.restorePromise = undefined;
+		this.restored = false;
+		this.holdsRestoreList = false;
+		this.catalogReconciledAfterRestore = false;
+		this.shellRestorePolicy = undefined;
+		void this.setWorkspaceOverlayOcclusion(false);
+		this.shellReload.value = this.trackShellReload();
+	}
+
+	/**
+	 * Waits for the new shell document. `CodeWindow` replaces the window
+	 * configuration, from which hosted configurations derive, in its own
+	 * earlier `did-finish-load` listener. The wait is bounded because opens in
+	 * other windows depend on it.
+	 */
+	private trackShellReload(): IShellReload {
+		const store = new DisposableStore();
+		const finished = new DeferredPromise<void>();
+		const finish = () => this.shellReload.clear();
+		store.add(toDisposable(() => void finished.complete()));
+		store.add(disposableTimeout(finish, this.readyTimeoutMs));
+		const webContents = this.window.win?.webContents;
+		if (webContents) {
+			webContents.on('did-finish-load', finish);
+			store.add(toDisposable(() =>
+				webContents.off('did-finish-load', finish)));
+		}
+		return { finished: finished.p, dispose: () => store.dispose() };
 	}
 
 	focusWorkspace(): void {
