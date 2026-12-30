@@ -133,8 +133,10 @@ and there are unsaved edits, when a backup cannot be written, when something els
 in the workbench objects, or when the workbench does not respond to the request
 within a few seconds. **Cancel** keeps the workbench and its text. **Close
 Anyway** and **Reload Anyway** go on without asking the workbench again, and the
-edits that were not backed up are lost. Closing or reloading the browser tab is
-still up to the browser's own prompt.
+edits that were not backed up are lost. Automatic backups also run while
+`files.hotExit` is `off`, so the folder can open again with a slightly older
+version of the unsaved text. Closing or reloading the browser tab is still up to
+the browser's own prompt.
 
 Hucode does not ask, and cannot protect new text, while the workbench is still
 loading and has not connected to Omni yet. It also does not ask when a workbench
