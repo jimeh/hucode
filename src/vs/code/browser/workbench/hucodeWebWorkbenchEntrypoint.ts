@@ -11,7 +11,6 @@ import {
 } from '../../../platform/environment/common/hucodeWebConfiguration.js';
 import type { IWorkbenchConstructionOptions } from
 	'../../../workbench/browser/web.api.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
 import { bootstrapHucodeWebUserData } from './hucodeWebUserDataBootstrap.js';
 
 type CreateWorkbench = typeof import(
@@ -31,9 +30,7 @@ export async function resolveHucodeWebWorkbenchCreate(
 	defaultCreate: CreateWorkbench
 ): Promise<CreateWorkbench> {
 	if (isHucodeServerUserDataConfiguration(config)) {
-		if (!await bootstrapHucodeWebUserData(config)) {
-			return () => Disposable.None;
-		}
+		await bootstrapHucodeWebUserData(config);
 	}
 	const create = await resolveCreate(config, defaultCreate);
 	return (domElement, options) => create(
