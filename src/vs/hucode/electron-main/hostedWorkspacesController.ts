@@ -2383,24 +2383,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		try {
 			operation();
 		} finally {
-			this.endStateEmissionDeferral();
-		}
-	}
-
-	private async deferStateEmission<T>(operation: () => Promise<T>): Promise<T> {
-		this.stateEmissionDeferrals++;
-		try {
-			return await operation();
-		} finally {
-			this.endStateEmissionDeferral();
-		}
-	}
-
-	private endStateEmissionDeferral(): void {
-		this.stateEmissionDeferrals--;
-		if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
-			this.stateEmissionPending = false;
-			this.emitState();
+			this.stateEmissionDeferrals--;
+			if (this.stateEmissionDeferrals === 0 && this.stateEmissionPending) {
+				this.stateEmissionPending = false;
+				this.emitState();
+			}
 		}
 	}
 
@@ -2859,8 +2846,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				throw error;
 			}
 
-			await this.deferStateEmission(async () => {
-				const crashRecorded = this.markRetainedWorkbenchCrashed(
+			let crashRecorded: Promise<void> | undefined;
+			this.batchStateEmission(() => {
+				crashRecorded = this.markRetainedWorkbenchCrashed(
 					instance.worktreePath
 				);
 				this.destroyInstance(instance, true);
@@ -2870,9 +2858,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 							? previousActiveInstanceId
 							: undefined;
 				}
-				await crashRecorded;
 				this.emitState();
 			});
+			await crashRecorded;
 			throw error;
 		}
 	}

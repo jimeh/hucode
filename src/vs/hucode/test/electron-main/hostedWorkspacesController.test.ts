@@ -9469,6 +9469,52 @@ suite('ResidentHostedWorkspacesController', () => {
 				});
 		}
 
+		test('a failed attach that a reload abandoned does not hold back state',
+			async () => {
+				const heldStat = new HeldStat();
+				const load = new DeferredPromise<void>();
+				const harness = createReloadHarness({
+					stat: heldStat.stat,
+					loadUrlPromises: [Promise.resolve(), Promise.resolve(), load.p],
+				});
+				const waiting = harness.controller.ensureRestored();
+				await timeout(0);
+				assert.strictEqual(harness.viewFactory.views.length, 3);
+				// The next stat of Charlie is the check after the failed attach.
+				heldStat.hold(harness.paths.charlie);
+				void load.error(new Error('attach failed'));
+				const folderCheck = await heldStat.next(harness.paths.charlie);
+
+				await reload(harness);
+				finishShellLoad(harness);
+				await waiting;
+				markReady(harness);
+				const lastState = () => Object.fromEntries(
+					harness.stateChanges.at(-1)!.instances.map(instance =>
+						[basename(instance.worktreePath), instance.state]));
+				const restored = lastState();
+				const bravo = harness.controller.getState().instances.find(
+					instance => instance.worktreePath === harness.paths.bravo)!;
+				await harness.controller.closeWorkspace(bravo.instanceId);
+				const closed = lastState();
+				const list = harness.window.config?.omniResidentWorkspaces?.map(
+					entry => basename(entry.worktreePath));
+				folderCheck.release();
+				await timeout(0);
+
+				assert.deepStrictEqual({
+					restored,
+					closed,
+					list,
+					afterCheck: lastState(),
+				}, {
+					restored: { alpha: 'active', bravo: 'loaded' },
+					closed: { alpha: 'active' },
+					list: ['alpha'],
+					afterCheck: { alpha: 'active' },
+				});
+			});
+
 		for (const { policy, states } of [
 			{
 				policy: 'active',
