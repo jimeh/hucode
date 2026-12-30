@@ -2,6 +2,12 @@
 
 All notable changes to Hucode are documented in this file.
 
+## 0.0.110 - 2026-12-30
+
+### Bug Fixes
+
+- **server:** create profiles together with their workspace (#258)
+
 ## 0.0.109 - 2026-12-29
 
 ### Bug Fixes
