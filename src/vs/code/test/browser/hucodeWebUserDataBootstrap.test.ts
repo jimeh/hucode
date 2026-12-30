@@ -109,7 +109,7 @@ suite('HucodeWebUserDataBootstrap', () => {
 				unusedResponses: 0,
 			},
 			cancel: {
-				log: ['/api/bootstrap', prompt, ...tryAgain('notSetUp'), prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving'],
+				log: ['/api/bootstrap', prompt, ...tryAgain('unchanged'), prompt, 'show saving', ['POST /api/initialize', {}], 'hide saving'],
 				profiles: ['adopted'],
 				unusedResponses: 0,
 			},
@@ -142,7 +142,7 @@ suite('HucodeWebUserDataBootstrap', () => {
 				profiles: ['latest'],
 				unusedResponses: 0,
 			},
-			putOff: { log: ['/api/bootstrap', prompt, ...tryAgain('notSetUp'), 'already set up, choice refused', ...reread], profiles: ['latest'], unusedResponses: 0 },
+			putOff: { log: ['/api/bootstrap', prompt, ...tryAgain('unchanged'), 'already set up, choice refused', ...reread], profiles: ['latest'], unusedResponses: 0 },
 			cancel: { log: [...lost(claim), ...tryAgain('alreadySetUp'), 'already set up, choice refused', ...reread], profiles: ['latest'], unusedResponses: 0 },
 		});
 	});
@@ -318,11 +318,11 @@ suite('HucodeWebUserDataBootstrap', () => {
 		const expected = { label: 'Setup was cancelled', buttons: ['Try Again'], focused: 'Try Again', choice: undefined, closed: true };
 
 		assert.deepStrictEqual([
-			await describeDialog(showHucodeWebUserDataCancelled('notSetUp'), 0),
+			await describeDialog(showHucodeWebUserDataCancelled('unchanged'), 0),
 			await describeDialog(showHucodeWebUserDataCancelled('alreadySetUp'), 0),
 			await describeDialog(showHucodeWebUserDataCancelled('unknown'), 0),
 		], [
-			{ ...expected, description: ['Hucode has not started, and no user data was changed in this browser or on the server. To choose which user data to use, try again. You can also close this page and set up Hucode later.'] },
+			{ ...expected, description: ['Hucode has not started. This page did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.'] },
 			{ ...expected, label: 'Hucode was not started', description: ['This server is already set up. The user data in this browser was not changed. To use Hucode with the user data on the server, try again. You can also close this page and come back later.'] },
 			{ ...expected, description: ['Hucode has not started. The user data in this browser was not changed, but setup may already have finished on the server. To check and continue, try again. You can also close this page and come back later.'] },
 		]);

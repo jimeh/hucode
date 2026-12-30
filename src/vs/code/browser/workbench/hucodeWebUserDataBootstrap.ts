@@ -69,8 +69,12 @@ export interface HucodeWebUserDataSetupHost {
 	showCancelled(serverState: HucodeWebUserDataCancelledServerState): Promise<void>;
 }
 
-/** What is known about the server when the user cancels. After an error, setup may have finished there. */
-export type HucodeWebUserDataCancelledServerState = 'notSetUp' | 'alreadySetUp' | 'unknown';
+/**
+ * What is known about the server when the user cancels. `unchanged` covers only
+ * this page, because another browser can set the server up at any time. After an
+ * error, setup may have finished there.
+ */
+export type HucodeWebUserDataCancelledServerState = 'unchanged' | 'alreadySetUp' | 'unknown';
 
 /** The user data to start with, or `cancel` to leave the server as it is and not start for now. */
 export type HucodeWebUserDataChoice = 'server' | 'migrate' | 'fresh' | 'cancel';
@@ -147,7 +151,7 @@ export async function setUpHucodeWebUserData(
 					choice = await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete);
 					if (choice === 'cancel') {
 						choiceOutcome = 'refused';
-						await waitToTryAgain('notSetUp');
+						await waitToTryAgain('unchanged');
 						continue;
 					}
 					choiceOutcome = 'failed';
@@ -541,7 +545,7 @@ export function showHucodeWebUserDataCancelled(serverState: HucodeWebUserDataCan
 
 function getCancelledMessage(serverState: HucodeWebUserDataCancelledServerState): string {
 	switch (serverState) {
-		case 'notSetUp': return localize('hucode web user data cancelled message', "Hucode has not started, and no user data was changed in this browser or on the server. To choose which user data to use, try again. You can also close this page and set up Hucode later.");
+		case 'unchanged': return localize('hucode web user data cancelled message', "Hucode has not started. This page did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.");
 		case 'alreadySetUp': return localize('hucode web user data not started message', "This server is already set up. The user data in this browser was not changed. To use Hucode with the user data on the server, try again. You can also close this page and come back later.");
 		case 'unknown': return localize('hucode web user data cancelled after error message', "Hucode has not started. The user data in this browser was not changed, but setup may already have finished on the server. To check and continue, try again. You can also close this page and come back later.");
 	}
