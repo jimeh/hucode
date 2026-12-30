@@ -162,6 +162,10 @@ export interface IHucodeShellControllerService {
 	/** Force-crashes one hosted renderer in an enabled desktop smoke test. */
 	crashWorkspaceRendererForSmokeTest(instanceId: string): Promise<void>;
 	suspendWorkspace(instanceId: string): Promise<IHucodeHostedWorkspaceState>;
+	/**
+	 * Retains and opens a folder, rejecting when it could not be opened. The
+	 * folder then stays retained.
+	 */
 	retainAndOpenWorkbench(
 		folderUri: UriComponents
 	): Promise<IHucodeHostedWorkspaceState>;

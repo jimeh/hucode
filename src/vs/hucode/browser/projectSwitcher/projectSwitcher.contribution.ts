@@ -328,6 +328,28 @@ function getItemSelectionTarget(
 		: undefined;
 }
 
+function notifyOpenFailed(
+	notificationService: INotificationService,
+	label: string,
+	error: unknown
+): void {
+	// The shell can still complete an open whose reply timed out.
+	if (error instanceof HucodeShellControllerTimeoutError) {
+		notificationService.warn(localize(
+			'openProjectSwitcherItemSlow',
+			"Opening '{0}' is taking longer than expected.",
+			label
+		));
+		return;
+	}
+	notificationService.error(localize(
+		'openProjectSwitcherItemFailed',
+		"Could not open '{0}': {1}",
+		label,
+		getErrorMessage(error)
+	));
+}
+
 function toHandleArg(item: ProjectSwitcherItem): TreeViewItemHandleArg {
 	return {
 		$treeViewId: PROJECT_SWITCHER_VIEW_ID,
@@ -1723,22 +1745,7 @@ export class ProjectSwitcherWidget extends Disposable {
 		item: ProjectSwitcherItem | undefined,
 		error: unknown
 	): void {
-		const label = item?.label ?? '';
-		// The shell can still complete an open whose reply timed out.
-		if (error instanceof HucodeShellControllerTimeoutError) {
-			this.notificationService.warn(localize(
-				'openProjectSwitcherItemSlow',
-				"Opening '{0}' is taking longer than expected.",
-				label
-			));
-			return;
-		}
-		this.notificationService.error(localize(
-			'openProjectSwitcherItemFailed',
-			"Could not open '{0}': {1}",
-			label,
-			getErrorMessage(error)
-		));
+		notifyOpenFailed(this.notificationService, item?.label ?? '', error);
 	}
 
 	private async navigateWorktreeHistory(delta: -1 | 1): Promise<void> {
@@ -3143,11 +3150,13 @@ registerAction2(class extends Action2 {
 		const shellService = accessor.get(IHucodeShellControllerService);
 		const projectManagerService = accessor.get(IProjectManagerService);
 		const notificationService = accessor.get(INotificationService);
+		let folderName: string | undefined;
 		try {
 			const result = await pickProjectSwitcherFolder('workbench', fileDialogService, projectManagerService, shellService, true);
 			if (result.kind === 'failed') { throw result.error; }
 			if (result.kind === 'cancelled') { return; }
 			const uri = result.folder;
+			folderName = basename(uri.fsPath);
 			const target = canonicalizeProjectSwitcherTarget(
 				{ worktreePath: uri.fsPath },
 				await projectManagerService.getProjects(),
@@ -3175,7 +3184,11 @@ registerAction2(class extends Action2 {
 			}
 			await shellService.focusWorkspace();
 		} catch (error) {
-			notificationService.error(getErrorMessage(error));
+			if (folderName) {
+				notifyOpenFailed(notificationService, folderName, error);
+			} else {
+				notificationService.error(getErrorMessage(error));
+			}
 		}
 	}
 });

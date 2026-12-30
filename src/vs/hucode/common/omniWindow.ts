@@ -179,7 +179,10 @@ export interface IHucodeShellService {
 		windowId: number,
 		instanceId: string,
 	): Promise<IHucodeHostedWorkspaceState>;
-	/** Retains, loads, and activates an arbitrary folder workbench. */
+	/**
+	 * Retains, loads, and activates an arbitrary folder workbench. Rejects when
+	 * it could not be opened, and then still retains the folder.
+	 */
 	retainAndOpenWorkbench(
 		windowId: number,
 		folderUri: UriComponents,

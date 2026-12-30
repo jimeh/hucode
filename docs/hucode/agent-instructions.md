@@ -914,9 +914,10 @@ human-facing guides rather than replacing them.
 - While the Projects tree has focus, `list.*` commands run in the shell. A
   hosted workbench would apply them to whichever list it focused last, so the
   tree would ignore arrow keys and Enter.
-- `IHucodeShellControllerService.openWorkspace()` and `openAndFocusWorkspace()`
-  reject when the target could not be opened, including a missing folder. Do not
-  return the current state for a failed open; the caller would report nothing.
+- `IHucodeShellControllerService.openWorkspace()`, `openAndFocusWorkspace()`, and
+  `retainAndOpenWorkbench()` reject when the target could not be opened,
+  including a missing folder. Do not return the current state for a failed open;
+  the caller would report nothing.
 - `NotificationsToasts` shows no toast under `--enable-smoke-test-driver`. To
   check a toast in a running app, launch without that flag.
 - Hosted Omni paste cannot rely on `targetWindowId` alone:

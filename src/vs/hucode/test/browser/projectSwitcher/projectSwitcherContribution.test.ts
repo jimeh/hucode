@@ -28,6 +28,8 @@ import { IConfigurationChangeEvent, IConfigurationService } from
 	'../../../../platform/configuration/common/configuration.js';
 import { IContext, IContextKeyService } from
 	'../../../../platform/contextkey/common/contextkey.js';
+import { IFileDialogService } from
+	'../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from
 	'../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from
@@ -104,6 +106,8 @@ import {
 	ProjectSwitcherWidget,
 } from
 	'../../../browser/projectSwitcher/projectSwitcher.contribution.js';
+import { ADD_WORKBENCH_COMMAND_ID } from
+	'../../../browser/projectSwitcher/projectSwitcherCommon.js';
 import {
 	getActiveWorkbenchWorktreePath,
 	getCombinedSwitchWorkbenchPicks,
@@ -2367,6 +2371,41 @@ suite('ProjectSwitcherContribution', () => {
 			`Could not open 'Bravo': The folder is missing.`
 		);
 		assert.deepStrictEqual(calls, ['openWorkspace:/repo/bravo:project-1']);
+	});
+
+	test('names a folder that cannot be added as a workbench', async () => {
+		const errors: unknown[] = [];
+		const calls: string[] = [];
+		const services = new Map<unknown, unknown>([
+			[IFileDialogService, {
+				showOpenDialog: async () => [URI.file('/tmp/gone')],
+			}],
+			[IProjectManagerService, {
+				getProjects: async () => [],
+				setLastActiveWorktree: async () => undefined,
+			}],
+			[IHucodeShellControllerService, {
+				focusHostedWorkspaceByPath: async () => false,
+				focusNormalWindowByPath: async () => false,
+				retainAndOpenWorkbench: async (folder: UriComponents) => {
+					calls.push(`retainAndOpenWorkbench:${folder.path}`);
+					throw new Error('The folder is missing.');
+				},
+				focusWorkspace: async () => { calls.push('focusWorkspace'); },
+			}],
+			[INotificationService, {
+				error: (message: unknown) => { errors.push(message); },
+			}],
+		]);
+
+		await CommandsRegistry.getCommand(ADD_WORKBENCH_COMMAND_ID)!.handler({
+			get: (service: unknown) => services.get(service),
+		} as ServicesAccessor);
+
+		assert.deepStrictEqual({ calls, errors }, {
+			calls: ['retainAndOpenWorkbench:/tmp/gone'],
+			errors: [`Could not open 'gone': The folder is missing.`],
+		});
 	});
 
 	test('does not report an open whose reply timed out as failed', async () => {

@@ -7004,10 +7004,14 @@ suite('WebHucodeShellService', () => {
 			{ exists: async () => false }
 		);
 
-		const state = await service.retainAndOpenWorkbench(
-			browser.windowId,
-			URI.file('/tmp/missing').toJSON()
+		await assert.rejects(
+			service.retainAndOpenWorkbench(
+				browser.windowId,
+				URI.file('/tmp/missing').toJSON()
+			),
+			/'\/tmp\/missing'/
 		);
+		const state = await service.getWindowState(browser.windowId);
 		assert.deepStrictEqual({
 			instances: state.instances,
 			folderStatus: state.retainedWorkbenches?.[0].folderStatus,

@@ -1275,25 +1275,23 @@ export class WebHucodeShellController extends Disposable
 			this.navigationProjectManager.getCatalog) {
 			const ensured = await this.navigationProjectManager.ensureWorkbench(folder);
 			if (ensured.kind === 'projectWorktree') {
-				await this.doOpenWorkspace(
+				return this.openWorkspaceOrThrow(
 					windowId,
 					ensured.worktree.path,
 					ensured.projectId,
 					false
 				);
-				return this.getState();
 			}
 			this.applyGlobalCatalog(
 				await this.navigationProjectManager.getCatalog()
 			);
 		}
-		await this.doOpenWorkspace(
+		return this.openWorkspaceOrThrow(
 			windowId,
 			folder.fsPath,
 			undefined,
 			false
 		);
-		return this.getState();
 	}
 
 	private assertWorkbenchMigrationComplete(): void {
