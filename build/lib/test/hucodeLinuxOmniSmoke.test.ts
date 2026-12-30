@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { spawn } from 'child_process';
 import { once } from 'events';
-import { suite, test } from 'node:test';
+import { suite, test, type TestContext } from 'node:test';
 import {
 	assertLinuxOmniLifecycleObservation,
 	buildLinuxOmniSmokeArguments,
@@ -31,6 +31,30 @@ import {
 	waitForHostedWorkbenchSmokeCommandCompletion,
 } from
 	'../../hucode/omni-hosted-command-smoke.ts';
+
+/**
+ * Starts a detached shell that dies on SIGTERM and one descendant running the
+ * script, and resolves once the script has printed its first output.
+ */
+async function startProcessGroup(t: TestContext, descendantScript: string) {
+	const leader = spawn(
+		'/bin/sh',
+		['-c', `(${descendantScript}) & wait`],
+		{ detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+	);
+	t.after(() => {
+		try {
+			process.kill(-leader.pid!, 'SIGKILL');
+		} catch {
+			// The group is gone, as expected.
+		}
+	});
+	let output = '';
+	leader.stdout.on('data', chunk => output += chunk);
+	const stdoutClosed = once(leader.stdout, 'close');
+	await once(leader.stdout, 'data');
+	return { leader, stdoutClosed, getOutput: () => output };
+}
 
 suite('Hucode Linux Omni lifecycle smoke', () => {
 	test('shares the hosted command contract with the serve-web smoke', () => {
@@ -271,25 +295,34 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		async t => {
 			// The descendant ignores SIGTERM and holds the leader's stdout, so
 			// stdout can close early only when the descendant is killed.
-			const leader = spawn(
-				'/bin/sh',
-				['-c', '(trap "" TERM; echo ready; exec sleep 60) & wait'],
-				{ detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+			const { leader, stdoutClosed } = await startProcessGroup(
+				t,
+				'trap "" TERM; echo ready; exec sleep 60'
 			);
-			t.after(() => {
-				try {
-					process.kill(-leader.pid!, 'SIGKILL');
-				} catch {
-					// The group is gone, as expected.
-				}
-			});
-			const stdoutClosed = once(leader.stdout, 'close');
-			await once(leader.stdout, 'data');
 
 			await terminateProcessGroup(leader, 500);
 			await stdoutClosed;
 
 			assert.strictEqual(leader.signalCode, 'SIGTERM');
+		}
+	);
+
+	test('lets a descendant finish its cleanup after the leader exits',
+		{ skip: process.platform === 'win32', timeout: 20_000 },
+		async t => {
+			const { leader, stdoutClosed, getOutput } = await startProcessGroup(
+				t,
+				'trap "echo restored; exit" TERM; echo ready; ' +
+					'while :; do sleep 60; done'
+			);
+
+			await terminateProcessGroup(leader);
+			await stdoutClosed;
+
+			assert.deepStrictEqual(
+				{ signal: leader.signalCode, output: getOutput() },
+				{ signal: 'SIGTERM', output: 'ready\nrestored\n' }
+			);
 		}
 	);
 

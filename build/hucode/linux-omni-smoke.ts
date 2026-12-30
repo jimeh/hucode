@@ -50,7 +50,9 @@ const pollIntervalMs = 100;
 // Bounds the wait for stdio to close after the process group is gone; output
 // that arrived before then is still checked.
 const outputStreamEndWaitMs = 5_000;
-const processGroupGraceMs = 3_000;
+// Launched through `scripts/hucode.sh`, the group includes the wrapper that
+// restores the product overlay, so SIGKILL must leave it time to finish.
+const processGroupGraceMs = 10_000;
 const processGroupKillWaitMs = 1_000;
 const workbenchLabels = ['Alpha', 'Bravo'] as const;
 const repoRoot = path.resolve(
