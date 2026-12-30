@@ -299,10 +299,13 @@ Important lifecycle rules:
   releases their ownership, and returns the controller to its state before the
   first restore; the normal restore path then runs again, and a vetoed reload
   changes nothing
-- that restore waits, within a bound, until the new shell document has loaded,
-  because the window configuration is replaced only then
+- that restore starts only after the new shell document has loaded, because the
+  window configuration is replaced only then
+- callers wait for that document within a bound; after it they go on without a
+  restore, and an open then creates nothing
 - a reload abandons a restore or an open that is still running; callers that
-  waited for the abandoned restore get the next one
+  waited for the abandoned restore wait for the next one instead, and the
+  abandoned work keeps no ownership and changes no retained record afterwards
 
 The `hucode.omni.restoreHostedWorkbenches` setting controls eager startup on
 desktop and serve-web. `active` (the default) restores the last selected

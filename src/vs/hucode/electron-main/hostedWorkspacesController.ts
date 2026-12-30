@@ -308,8 +308,11 @@ interface IProjectCatalogSnapshot {
 
 /** A window reload whose new shell document has not loaded yet. */
 interface IShellReload extends IDisposable {
-	/** Settles when the document has loaded or nothing waits for it any more. */
-	readonly finished: Promise<void>;
+	/**
+	 * Ends the wait for the document: it loaded, took too long, or nothing
+	 * waits for it any more.
+	 */
+	readonly waitEnded: Promise<void>;
 }
 
 interface ICrashRecoveryOperation {
@@ -411,7 +414,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private authoritativeCatalog: ProjectCatalogSnapshot | undefined;
 	private catalogReconciledAfterRestore = false;
 	private lifecycleGeneration = 0;
-	private restorePromise: Promise<void> | undefined;
+	/** The running restore. A reload or disposal settles it early. */
+	private runningRestore: DeferredPromise<void> | undefined;
 	/** Whether the active view is currently hidden for a shell overlay. */
 	private overlayOccluded = false;
 	/**
@@ -774,7 +778,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	setRestorePolicy(policy: HucodeHostedWorkbenchRestorePolicy): void {
-		if (!this.restored && !this.restorePromise) {
+		if (!this.restored && !this.runningRestore) {
 			this.shellRestorePolicy = policy;
 		}
 	}
@@ -1171,7 +1175,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return true;
 		}
 
-		while (!this.shuttingDown) {
+		const restoreGeneration = this.restoreGeneration;
+		while (!this.shuttingDown && !this._store.isDisposed &&
+			this.restoreGeneration === restoreGeneration) {
 			const outcome = this.ownershipCoordinator.reserve(
 				instance.ownershipPath,
 				this.getOwnershipOwner(instance.instanceId)
@@ -1238,17 +1244,37 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance.ownership = undefined;
 	}
 
+	/** Releases everything that this window's hosted workbenches own. */
+	private releaseWindowOwnership(): void {
+		this.ownershipCoordinator.releaseOwners(owner =>
+			owner.kind === 'hosted' && owner.windowId === this.window.id
+		);
+	}
+
+	/**
+	 * Restores the workbenches once. Returns without a restore when the
+	 * controller is disposed or a reloading shell takes too long to load. In
+	 * the latter case the restore follows when the shell has loaded.
+	 */
 	async ensureRestored(): Promise<void> {
 		if (this.restored) {
 			return;
 		}
 		// A window reload abandons a restore, so wait for the one after it.
 		while (!this.restored) {
-			await this.beforeRestore();
-			while (this.shellReload.value) {
-				await this.shellReload.value.finished;
+			if (this._store.isDisposed) {
+				return;
 			}
-			await (this.restorePromise ??= this.startRestore());
+			await this.beforeRestore();
+			const shellReload = this.shellReload.value;
+			if (shellReload) {
+				await shellReload.waitEnded;
+				if (this.shellReload.value === shellReload) {
+					return;
+				}
+			} else if (!this._store.isDisposed) {
+				await (this.runningRestore ??= this.startRestore()).p;
+			}
 		}
 		if (!this.catalogReconciledAfterRestore && this.authoritativeCatalog) {
 			this.catalogReconciledAfterRestore = true;
@@ -1260,12 +1286,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 	}
 
-	private startRestore(): Promise<void> {
-		const restore = this.restoreResidentWorkspaces().finally(() => {
-			if (this.restorePromise === restore) {
-				this.restorePromise = undefined;
+	private startRestore(): DeferredPromise<void> {
+		const restore = new DeferredPromise<void>();
+		void restore.settleWith(this.restoreResidentWorkspaces().finally(() => {
+			if (this.runningRestore === restore) {
+				this.runningRestore = undefined;
 			}
-		});
+		}));
 		return restore;
 	}
 
@@ -1419,6 +1446,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					`[HucodeShellMainService] Failed to restore hosted ` +
 					`workspace ${entry.worktreePath}: ${error}`
 				);
+				if (isCurrentRestore()) {
+					this.makePendingInstanceDormant(entry);
+				}
 			}
 			if (!isCurrentRestore()) {
 				return;
@@ -1550,6 +1580,24 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				continue;
 			}
 			this.hostedWorkspaces.addInstance(instance);
+		}
+	}
+
+	/** Settles an instance that its restore could not start. */
+	private makePendingInstanceDormant(entry: {
+		readonly worktreePath: string;
+		readonly lastActiveAt?: number;
+	}): void {
+		const instance =
+			this.hostedWorkspaces.getInstanceByPath(entry.worktreePath);
+		if (instance?.state !== 'restore-pending') {
+			return;
+		}
+		instance.state = 'dormant';
+		instance.lastActiveAt = entry.lastActiveAt;
+		this.publishInstanceOwnership(instance);
+		if (this.activeInstanceId === instance.instanceId) {
+			this.activeInstanceId = undefined;
 		}
 	}
 
@@ -1693,7 +1741,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const requestCanApply = canApply;
 		canApply = () => this.restoreGeneration === restoreGeneration &&
 			requestCanApply();
-		if (this.shuttingDown || !canApply()) {
+		if (!this.restored || this.shuttingDown || !canApply()) {
 			return true;
 		}
 
@@ -1928,6 +1976,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.finishCrashRecovery(pathKey, recoveryOperation);
 			}
 		}
+		if (this.restoreGeneration !== restoreGeneration) {
+			// The restore after the window reload owns the record now.
+			return admission.stat !== undefined;
+		}
 		if (!created) {
 			const ownership = this.ownershipCoordinator.lookup(
 				admission.ownershipPath
@@ -1939,9 +1991,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.markRetainedWorkbenchOwnershipConflict(worktreePath);
 			}
 		}
-		// After a window reload, the restore that follows it owns the record.
-		if (supersededOpenRolledBack &&
-			this.restoreGeneration === restoreGeneration) {
+		if (supersededOpenRolledBack) {
 			if (retainedSnapshot) {
 				const restored = this.updateRetainedWorkbenchFolderStatus(
 					retainedSnapshot,
@@ -2668,10 +2718,18 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 		if (instance.ownership) {
 			this.ownershipCoordinator.markRecovering(instance.ownership);
-		} else if (!await this.reserveInstanceOwnership(instance)) {
-			this.markRetainedWorkbenchOwnershipConflict(worktreePath);
-			this.emitState();
-			return undefined;
+		} else {
+			const restoreGeneration = this.restoreGeneration;
+			const reserved = await this.reserveInstanceOwnership(instance);
+			if (this.restoreGeneration !== restoreGeneration) {
+				// A window reload abandoned this request.
+				return undefined;
+			}
+			if (!reserved) {
+				this.markRetainedWorkbenchOwnershipConflict(worktreePath);
+				this.emitState();
+				return undefined;
+			}
 		}
 
 		try {
@@ -3631,24 +3689,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance.focused = false;
 		instance.visible = false;
 
-		if (instance.view) {
-			const view = instance.view;
-			const webContents = this.getLiveWebContents(instance);
-			if (webContents) {
-				this.browserViewMainService
-					.destroyBrowserViewsForHostedWebContents(webContents.id);
-			}
-			this.untrustView(instance);
-			view.setVisible(false);
-			this.detachInstanceView(instance);
-			if (webContents) {
-				webContents.close({ waitForBeforeUnload: false });
-			}
-			instance.view = undefined;
+		for (const step of this.getNativeTeardownSteps(instance)) {
+			step();
 		}
-
-		instance.configObjectUrl?.dispose();
-		instance.configObjectUrl = undefined;
 
 		if (removeFromMaps) {
 			this.hostedWorkspaces.removeInstance(instance);
@@ -3656,6 +3699,31 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		if (releaseOwnership) {
 			this.releaseInstanceOwnership(instance);
 		}
+	}
+
+	/** What removes the native side of an instance, in order. */
+	private getNativeTeardownSteps(
+		instance: IHostedWorkbenchInstance
+	): readonly (() => void)[] {
+		const view = instance.view;
+		const webContents = this.getLiveWebContents(instance);
+		return [
+			...(webContents ? [
+				() => this.browserViewMainService
+					.destroyBrowserViewsForHostedWebContents(webContents.id),
+			] : []),
+			...(view ? [
+				() => this.untrustView(instance),
+				() => view.setVisible(false),
+				() => this.detachInstanceView(instance),
+				() => webContents?.close({ waitForBeforeUnload: false }),
+				() => { instance.view = undefined; },
+			] : []),
+			() => {
+				instance.configObjectUrl?.dispose();
+				instance.configObjectUrl = undefined;
+			},
+		];
 	}
 
 	private getPendingWorkbenchPathKey(worktreePath: string): string {
@@ -3845,13 +3913,20 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.destroyInstance(instance, false);
 			} catch (error) {
 				// The workbenches already shut down, so the window goes on.
-				this.logService.error(
-					'[HucodeShellMainService] Failed to remove hosted ' +
-					`workspace ${instance.worktreePath}`,
-					error
-				);
+				this.logTeardownFailure(instance, error);
 			}
 		}
+	}
+
+	private logTeardownFailure(
+		instance: IHostedWorkbenchInstance,
+		error: unknown
+	): void {
+		this.logService.error(
+			'[HucodeShellMainService] Failed to remove hosted ' +
+			`workspace ${instance.worktreePath}`,
+			error
+		);
 	}
 
 	/**
@@ -3861,11 +3936,24 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	private resetForWindowReload(): void {
 		for (const instance of Array.from(this.instancesById.values())) {
 			this.hostedWorkspaces.removeInstance(instance);
-			// Failed native cleanup leaves the ownership in place.
-			this.releaseInstanceOwnership(instance);
+			// Nothing retries a teardown that failed, so each step that is left
+			// has to run even when another one fails again.
+			for (const step of this.getNativeTeardownSteps(instance)) {
+				try {
+					step();
+				} catch (error) {
+					this.logTeardownFailure(instance, error);
+				}
+			}
+		}
+		// Includes the reservation of an open that has no instance yet.
+		this.releaseWindowOwnership();
+		for (const [pathKey, recovery] of Array.from(this.crashRecoveries)) {
+			this.finishCrashRecovery(pathKey, recovery);
 		}
 		this.restoreGeneration++;
-		this.restorePromise = undefined;
+		void this.runningRestore?.complete();
+		this.runningRestore = undefined;
 		this.restored = false;
 		this.holdsRestoreList = false;
 		this.catalogReconciledAfterRestore = false;
@@ -3878,21 +3966,33 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	 * Waits for the new shell document. `CodeWindow` replaces the window
 	 * configuration, from which hosted configurations derive, in its own
 	 * earlier `did-finish-load` listener. The wait is bounded because opens in
-	 * other windows depend on it.
+	 * other windows depend on it, but nothing is restored before the document
+	 * has loaded.
 	 */
 	private trackShellReload(): IShellReload {
 		const store = new DisposableStore();
-		const finished = new DeferredPromise<void>();
-		const finish = () => this.shellReload.clear();
-		store.add(toDisposable(() => void finished.complete()));
-		store.add(disposableTimeout(finish, this.readyTimeoutMs));
+		const waitEnded = new DeferredPromise<void>();
+		const endWait = () => void waitEnded.complete();
+		store.add(toDisposable(endWait));
+		store.add(disposableTimeout(endWait, this.readyTimeoutMs));
+		const onDidFinishLoad = () => {
+			const timedOut = waitEnded.isSettled;
+			this.shellReload.clear();
+			if (timedOut) {
+				// The callers are gone. The shell gets the state as a change.
+				this.ensureRestored().catch(error => this.logService.warn(
+					'[HucodeShellMainService] Failed to restore hosted ' +
+					`workspaces after a window reload: ${error}`
+				));
+			}
+		};
 		const webContents = this.window.win?.webContents;
 		if (webContents) {
-			webContents.on('did-finish-load', finish);
+			webContents.on('did-finish-load', onDidFinishLoad);
 			store.add(toDisposable(() =>
-				webContents.off('did-finish-load', finish)));
+				webContents.off('did-finish-load', onDidFinishLoad)));
 		}
-		return { finished: finished.p, dispose: () => store.dispose() };
+		return { waitEnded: waitEnded.p, dispose: () => store.dispose() };
 	}
 
 	focusWorkspace(): void {
@@ -4668,14 +4768,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	override dispose(): void {
-		this.ownershipCoordinator.releaseOwners(owner =>
-			owner.kind === 'hosted' && owner.windowId === this.window.id
-		);
+		this.releaseWindowOwnership();
 		for (const instance of Array.from(this.instancesById.values())) {
 			this.destroyInstance(instance, true);
 		}
 
 		super.dispose();
+		void this.runningRestore?.complete();
 	}
 }
 
