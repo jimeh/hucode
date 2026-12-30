@@ -152,11 +152,6 @@ interface IHostedIframeConnection {
 	readonly disposables: DisposableStore;
 }
 
-interface ITimedOutLegacyUnloadClaim {
-	readonly workbench: IHucodeOmniWebWorkbenchClient;
-	disposition: HostedUnloadDisposition;
-}
-
 /**
  * Deadline for one hosted iframe to connect, bound to the iframe and the
  * connection generation it was armed for.
@@ -200,8 +195,18 @@ interface IHostedIframeInstance {
 	retiredBootstrapIds?: Set<string>;
 	/** Covers the handshake, the question that can follow, and the removal. */
 	pendingUnload?: Promise<boolean>;
+	/**
+	 * The strongest disposition requested since the workbench was asked to shut
+	 * down. Only meaningful while `pendingUnload` or `timedOutLegacyUnload` is set.
+	 */
 	pendingUnloadDisposition?: HostedUnloadDisposition;
-	timedOutLegacyUnload?: ITimedOutLegacyUnloadClaim;
+	/**
+	 * The connected single-phase workbench that was asked to shut down and has
+	 * not answered in time. It can still do so, also after the user cancelled.
+	 */
+	timedOutLegacyUnload?: IHucodeOmniWebWorkbenchClient;
+	/** Set when an unload removed the instance, not a reopen after a crash. */
+	removedByUnload?: boolean;
 	/**
 	 * A reload that has neither replaced the iframe nor given up. It never
 	 * rejects, and an unload waits for it, so that it does not take a workbench
@@ -1970,7 +1975,7 @@ export class WebHucodeShellController extends Disposable
 				);
 			}
 			instance.pendingReload = undefined;
-			if (objection) {
+			if (objection && isCurrent()) {
 				void this.askToReload(instance, objection, isCurrent);
 			}
 		};
@@ -2734,11 +2739,7 @@ export class WebHucodeShellController extends Disposable
 			return;
 		}
 
-		if (
-			instance.timedOutLegacyUnload?.workbench === connection.workbench
-		) {
-			instance.timedOutLegacyUnload = undefined;
-		}
+		instance.timedOutLegacyUnload = undefined;
 		instance.connection = undefined;
 		// Closing a workspace over its own shell channel must not close the
 		// port before the pending response has been flushed to the iframe.
@@ -3559,33 +3560,19 @@ export class WebHucodeShellController extends Disposable
 				this.instancesById.get(instance.instanceId) !== instance)) {
 			return Promise.resolve(false);
 		}
+		// A workbench that can still shut down late keeps what was asked of it.
 		const pending = instance.pendingUnload;
+		instance.pendingUnloadDisposition =
+			pending || instance.timedOutLegacyUnload
+				? strongestUnloadDisposition(
+					instance.pendingUnloadDisposition ?? disposition,
+					disposition
+				)
+				: disposition;
 		if (pending) {
-			instance.pendingUnloadDisposition = strongestUnloadDisposition(
-				instance.pendingUnloadDisposition ?? disposition,
-				disposition
-			);
 			return pending;
 		}
 
-		const timedOutLegacyUnload = instance.timedOutLegacyUnload;
-		if (timedOutLegacyUnload) {
-			if (
-				this.instancesById.get(instance.instanceId) === instance &&
-				instance.connection?.workbench ===
-				timedOutLegacyUnload.workbench
-			) {
-				timedOutLegacyUnload.disposition =
-					strongestUnloadDisposition(
-						timedOutLegacyUnload.disposition,
-						disposition
-					);
-				return Promise.resolve(false);
-			}
-			instance.timedOutLegacyUnload = undefined;
-		}
-
-		instance.pendingUnloadDisposition = disposition;
 		const unload = this.runUnload(
 			instance,
 			expectedConnectionGeneration
@@ -3604,6 +3591,10 @@ export class WebHucodeShellController extends Disposable
 	/**
 	 * Runs one unload as its owner. A workbench that objects is removed only if
 	 * the user wants that, and then without a second handshake.
+	 *
+	 * Every check here sits in the same synchronous step as the question or the
+	 * removal it allows. A late answer of a single-phase workbench can remove the
+	 * instance at any `await`, which completes this unload as well.
 	 */
 	private async runUnload(
 		instance: IHostedIframeInstance,
@@ -3621,39 +3612,6 @@ export class WebHucodeShellController extends Disposable
 				return false;
 			}
 		}
-		const isSameDocument = this.captureDocument(instance);
-		const handshake = this.runUnloadHandshake(
-			instance,
-			lifecycleGeneration,
-			isSameDocument
-		);
-		if (!this.shuttingDown) {
-			this.showProgressUntil(handshake, 'close', instance);
-		}
-		const result = await handshake;
-		if (result === 'abandoned') {
-			return false;
-		}
-		// The user answers last, so only another document makes the answer
-		// outdated.
-		if (result !== 'agreed' && !(
-			await this.askToContinue(instance, 'close', result) &&
-			isSameDocument()
-		)) {
-			return false;
-		}
-		return this.removeUnloadedInstance(instance);
-	}
-
-	/**
-	 * Resolves to `agreed` once nothing stands in the way of the removal, and to
-	 * `abandoned` if something newer than this request owns the workbench.
-	 */
-	private async runUnloadHandshake(
-		instance: IHostedIframeInstance,
-		lifecycleGeneration: number,
-		isSameDocument: () => boolean
-	): Promise<HostedObjection | 'agreed' | 'abandoned'> {
 		// Pending-ready workbenches close directly: a never-connected iframe
 		// cannot hold unsaved state and is not listening yet, and the document
 		// of a reloading one already shut down.
@@ -3665,60 +3623,105 @@ export class WebHucodeShellController extends Disposable
 			!isHostedWorkspacePendingReady(instance)
 			? instance.connection?.workbench
 			: undefined;
+		const isSameDocument = this.captureDocument(instance);
 		const isCurrent = () => isSameDocument() &&
 			instance.lifecycleGeneration === lifecycleGeneration;
-		// A workbench from before the handshake was split shuts itself down
-		// during preparation, so for those there is nothing left to decide
-		// afterwards and nothing to commit, even if it was activated again
-		// meanwhile.
-		const singlePhase = this.isSinglePhaseUnload(instance);
-		if (workbench) {
-			const prepared = await this.prepareUnload(
-				instance,
-				workbench,
-				singlePhase
-			);
-			if (prepared !== 'ready') {
-				if (!isCurrent()) {
-					return 'abandoned';
-				}
-				return prepared === 'vetoed' ? 'vetoed' : 'unresponsive';
+		if (!workbench) {
+			// Without an `await`, so that an open right after this request
+			// creates a new instance instead of reusing this one.
+			if (isCurrent()) {
+				this.removeUnloadedInstance(instance);
+			}
+			return !!instance.removedByUnload;
+		}
+
+		const handshake = this.runUnloadHandshake(
+			instance,
+			workbench,
+			isCurrent
+		);
+		if (!this.shuttingDown) {
+			this.showProgressUntil(handshake, 'close', instance);
+		}
+		const result = await handshake;
+		if (result === 'shut-down') {
+			// Even if it was activated meanwhile: there is no way back.
+			if (isSameDocument()) {
+				this.removeUnloadedInstance(instance);
+			}
+		} else if (result !== 'abandoned' && isCurrent()) {
+			// The user answers last, so only another document makes the answer
+			// outdated.
+			if (
+				await this.askToContinue(instance, 'close', result) &&
+				isSameDocument()
+			) {
+				this.removeUnloadedInstance(instance);
 			}
 		}
-		if (singlePhase ? !isSameDocument() : !isCurrent()) {
+		return !!instance.removedByUnload;
+	}
+
+	/**
+	 * Asks a connected workbench to shut down. Resolves to `shut-down` once it
+	 * did, or may have done so without an answer, and to `abandoned` if something
+	 * newer than this request kept the commit from being sent. The caller has to
+	 * check what changed before it acts on the result.
+	 */
+	private async runUnloadHandshake(
+		instance: IHostedIframeInstance,
+		workbench: IHucodeOmniWebWorkbenchClient,
+		isCurrent: () => boolean
+	): Promise<HostedObjection | 'shut-down' | 'abandoned'> {
+		if (instance.timedOutLegacyUnload === workbench) {
+			// It is still busy with an earlier request, which was the shutdown
+			// itself and must not be repeated.
+			return 'unresponsive';
+		}
+		// A workbench from before the handshake was split shuts itself down
+		// during preparation, so for those there is nothing left to decide
+		// afterwards and nothing to commit.
+		const singlePhase = this.isSinglePhaseUnload(instance);
+		const prepared = await this.prepareUnload(
+			instance,
+			workbench,
+			singlePhase
+		);
+		if (prepared !== 'ready') {
+			return prepared === 'vetoed' ? 'vetoed' : 'unresponsive';
+		}
+		if (singlePhase) {
+			return 'shut-down';
+		}
+		// The workbench shuts down only once its removal is decided: a
+		// preparation the shell abandons here leaves it running.
+		if (!isCurrent()) {
 			return 'abandoned';
 		}
-		if (!workbench || singlePhase) {
-			return 'agreed';
-		}
-		// The workbench shuts down only now that its removal is decided: a
-		// preparation the shell abandons above leaves it running.
-		if (await this.commitUnload(instance, workbench) === 'refused') {
-			return isCurrent() ? 'vetoed' : 'abandoned';
-		}
-		return isSameDocument() ? 'agreed' : 'abandoned';
+		return await this.commitUnload(instance, workbench) === 'refused'
+			? 'vetoed'
+			: 'shut-down';
 	}
 
 	/**
 	 * Removes an instance and applies the strongest disposition requested for
 	 * it, as one change of state.
 	 */
-	private removeUnloadedInstance(
-		instance: IHostedIframeInstance,
-		disposition =
-			instance.pendingUnloadDisposition ?? 'shutdown'
-	): boolean {
+	private removeUnloadedInstance(instance: IHostedIframeInstance): void {
 		// Clear the shared unload before removal so a request arriving from
 		// here on starts its own lifecycle operation.
 		instance.pendingUnload = undefined;
+		instance.removedByUnload = true;
 		this.stateEmissionDeferrals++;
 		try {
 			this.removeInstance(instance);
-			this.applyUnloadDisposition(instance, disposition);
+			this.applyUnloadDisposition(
+				instance,
+				instance.pendingUnloadDisposition ?? 'shutdown'
+			);
 		} finally {
 			this.endStateEmissionDeferral();
 		}
-		return true;
 	}
 
 	/**
@@ -3773,11 +3776,11 @@ export class WebHucodeShellController extends Disposable
 		if (dormant?.state === 'dormant') {
 			this.hostedWorkspaces.removeInstance(dormant);
 		}
-		// Resolve the record the caller meant, not whichever record holds
-		// this path by the time the handshake ends. A record that has since
-		// been dismissed leaves nothing to act on, which is the safe answer;
-		// acting by path would instead unload or dismiss a record somebody
-		// created for the same folder in the meantime.
+		// Resolve the record that belongs to the workbench, not whichever
+		// record holds this path by the time the handshake ends. A record that
+		// has since been dismissed leaves nothing to act on, which is the safe
+		// answer; acting by path would instead unload or dismiss a record
+		// somebody created for the same folder in the meantime.
 		const retained = retainedWorkbenchId
 			? this.retainedWorkbenches.getById(retainedWorkbenchId)
 			: this.retainedWorkbenches.getByUri(URI.file(worktreePath));
@@ -3839,16 +3842,11 @@ export class WebHucodeShellController extends Disposable
 			WebHucodeShellController.PREPARE_UNLOAD_TIMEOUT_MS
 		);
 		if (result === REQUEST_TIMEOUT) {
-			const legacyClaim: ITimedOutLegacyUnloadClaim | undefined =
-				singlePhase && reason !== 'reload'
-					? {
-						workbench,
-						disposition:
-							instance.pendingUnloadDisposition ?? 'shutdown',
-					}
-					: undefined;
-			if (legacyClaim) {
-				instance.timedOutLegacyUnload = legacyClaim;
+			const awaitsLateShutdown = singlePhase &&
+				reason !== 'reload' &&
+				instance.connection?.workbench === workbench;
+			if (awaitsLateShutdown) {
+				instance.timedOutLegacyUnload = workbench;
 			}
 			this.logService.warn(
 				'[hucode] Hosted workbench did not answer the unload ' +
@@ -3867,11 +3865,12 @@ export class WebHucodeShellController extends Disposable
 				// eventually succeeds, keeping the iframe would retain a dead
 				// workbench. Only the exact connection asked to shut down may
 				// remove the instance; a reloaded child must survive an old
-				// connection's delayed answer. Do not release a newer unload
-				// claim that may now own the same instance.
+				// connection's delayed answer. An unload that is pending by now,
+				// for example because the user is still being asked, completes
+				// with this removal.
 				if (
-					legacyClaim &&
-					instance.timedOutLegacyUnload === legacyClaim
+					awaitsLateShutdown &&
+					instance.timedOutLegacyUnload === workbench
 				) {
 					instance.timedOutLegacyUnload = undefined;
 					if (
@@ -3880,10 +3879,7 @@ export class WebHucodeShellController extends Disposable
 						instance &&
 						instance.connection?.workbench === workbench
 					) {
-						this.removeUnloadedInstance(
-							instance,
-							legacyClaim.disposition
-						);
+						this.removeUnloadedInstance(instance);
 					}
 				}
 			});

@@ -639,11 +639,15 @@ human-facing guides rather than replacing them.
   the removal; `pendingReload` does not cover its question. A reload waits once
   for an unload that is already running, and an unload waits for a running reload
   handshake. Do not make the reload wait in a loop, or the two wait for each
-  other. Every `await` in a reload or an unload is followed by a check that the
-  instance, its iframe and its connection generation are unchanged
-  (`captureDocument()`); an unload takes them after it waited for the reload. Do
-  not set the `loading` state before the workbench agreed: an unload removes a
-  loading iframe without asking.
+  other. Every question, commit, removal and iframe replacement needs a check in
+  the same synchronous step that the instance, its iframe and its connection
+  generation are unchanged (`captureDocument()`); an unload takes them after it
+  waited for the reload. An `async` helper that checks and then returns is not
+  enough, because its caller resumes a microtask later. Before the commit is sent
+  and before the question, an unload also checks `lifecycleGeneration`. Do not set
+  the `loading` state before the workbench agreed: an unload removes a loading
+  iframe without asking, and synchronously, so that an open right after the close
+  creates a new instance.
 - A serve-web workbench settles its pending edits in both phases, before
   `onBeforeShutdown` fires and again after the last storage flush of the commit.
   Otherwise the backup tracker vetoes every shutdown in the one or two seconds
@@ -738,9 +742,11 @@ human-facing guides rather than replacing them.
   of the instance after a crash: those never agreed and stay. A replacement for
   the same path evicts the old instance from the model, so an instance that is
   still in the model also owns its path, and parking a dormant placeholder there
-  is safe. A terminal disposition resolves its retained record by the id the
-  caller captured, not by path: a record that has since been dismissed must be a
-  no-op rather than a hit on whatever record holds the folder now.
+  is safe. A terminal disposition resolves its retained record by the id that the
+  instance has at the removal, not by path: a record that has since been
+  dismissed must be a no-op rather than a hit on whatever record holds the folder
+  now. Do not capture that id when the request starts, because the catalog sync
+  renames a new local record to its global id.
 - Hosted workbenches announce `HUCODE_OMNI_WEB_UNLOAD_PROTOCOL_VERSION` in their
   ready message, and a workbench that announces nothing is from before the
   unload split, where `prepareUnload` *was* the whole shutdown. This pairing is
@@ -749,7 +755,13 @@ human-facing guides rather than replacing them.
   older workbench. For those the shell treats a successful preparation as
   already committed — it neither commits nor re-checks `lifecycleGeneration`,
   because the workbench is already gone and abandoning it there would strand a
-  dead iframe. The reverse pairing is reachable after a server upgrade: a
+  dead iframe. A preparation that timed out can still succeed later, so
+  `timedOutLegacyUnload` stays set until the answer arrives or the connection
+  goes. Meanwhile the instance keeps the strongest disposition requested, and a
+  new unload asks the user again without a second preparation. A late success
+  removes the instance with that disposition. If an unload is pending then, for
+  example because the user is being asked, it withdraws the question and the
+  unload succeeds. The reverse pairing is reachable after a server upgrade: a
   long-lived old shell can load a new child. Keep the child's `prepareUnload`
   method single-phase while newer shells use the distinct
   `prepareUnloadForCommit` method. Protocol version 2's RPC set was redefined
