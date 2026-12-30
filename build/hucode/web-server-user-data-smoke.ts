@@ -11,6 +11,7 @@ import path from 'path';
 import {
 	chromium,
 	type Browser,
+	type ConsoleMessage,
 	type Frame,
 	type Page,
 	type Response,
@@ -30,7 +31,10 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
-import { isServiceRegistrationError } from './service-registration-smoke.ts';
+import {
+	findServiceRegistrationErrors,
+	isServiceRegistrationError,
+} from './service-registration-smoke.ts';
 
 // Leaves room for one hosted load watchdog recovery on top of a healthy run.
 const timeoutMs = 300_000;
@@ -112,11 +116,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			{ origin: new URL(launch.url).origin }
 		);
 		page.on('pageerror', error => pageErrors.push(error.stack ?? error.message));
-		page.on('console', message => {
-			if (message.type() === 'error') {
-				consoleErrors.push(message.text());
-			}
-		});
+		page.on('console', message => recordConsoleError(message, consoleErrors));
 		page.on('request', request => {
 			const url = new URL(request.url());
 			if (request.method() === 'GET' &&
@@ -436,11 +436,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		const secondTabPage = await firstTabPage.context().newPage();
 		secondTabPage.on('pageerror', error =>
 			pageErrors.push(error.stack ?? error.message));
-		secondTabPage.on('console', message => {
-			if (message.type() === 'error') {
-				consoleErrors.push(message.text());
-			}
-		});
+		secondTabPage.on('console', message =>
+			recordConsoleError(message, consoleErrors));
 		const secondTabReadiness = Promise.all([
 			observeServerUserDataBootstrap(secondTabPage, deadline),
 			secondTabPage.waitForSelector(omniWorkbenchSelector, {
@@ -1183,6 +1180,21 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 /**
+ * Keeps console errors, and the instantiation service's warning about an
+ * unregistered service. The warning can be the only trace, because the error
+ * thrown after it reaches the console only when its catcher logs it.
+ */
+function recordConsoleError(
+	message: ConsoleMessage,
+	consoleErrors: string[]
+): void {
+	const text = message.text();
+	if (message.type() === 'error' || isServiceRegistrationError(text)) {
+		consoleErrors.push(text);
+	}
+}
+
+/**
  * Fails when a page logged a dependency the instantiation service could not
  * resolve. The workbench catches these per contribution and keeps running, so
  * no lifecycle assertion notices the features that never started.
@@ -1190,13 +1202,12 @@ function delay(milliseconds: number): Promise<void> {
 function assertNoServiceRegistrationErrors(
 	consoleErrors: readonly string[]
 ): void {
-	const failures = consoleErrors.filter(message =>
-		isServiceRegistrationError(message));
+	const failures = findServiceRegistrationErrors(consoleErrors.join('\n'));
 	if (failures.length) {
 		throw new Error(
 			`Expected every injected service to be registered, observed ` +
 			`${failures.length} instantiation failure(s):\n` +
-			failures.map(message => message.split('\n', 1)[0]).join('\n')
+			failures.join('\n')
 		);
 	}
 }

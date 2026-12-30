@@ -50,6 +50,8 @@ const pollIntervalMs = 100;
 // Bounds the wait for stdio to close after the process group is gone; output
 // that arrived before then is still checked.
 const outputStreamEndWaitMs = 5_000;
+const processGroupGraceMs = 3_000;
+const processGroupKillWaitMs = 1_000;
 const workbenchLabels = ['Alpha', 'Bravo'] as const;
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -1990,13 +1992,11 @@ async function launchLinuxOmni(
 	serviceRegistrationScanner: ServiceRegistrationOutputScanner
 ): Promise<ILinuxOmniLaunch> {
 	// Mirrors every renderer's console, the shell and each hosted workbench,
-	// to stderr from the first line, before CDP can attach a listener. An
-	// inherited log file would divert it away from the scanned output.
+	// to stderr from the first line, before CDP can attach a listener.
 	const environment: NodeJS.ProcessEnv = {
 		...createLinuxOmniLaunchEnvironment(process.env),
 		ELECTRON_ENABLE_LOGGING: '1',
 	};
-	delete environment.ELECTRON_LOG_FILE;
 	let connectionError: Error | undefined;
 	for (
 		let attempt = 1;
@@ -2857,6 +2857,8 @@ export function createLinuxOmniLaunchEnvironment(
 ): NodeJS.ProcessEnv {
 	const result = { ...environment };
 	delete result.ELECTRON_RUN_AS_NODE;
+	// Would divert the renderer console away from the output smokes scan.
+	delete result.ELECTRON_LOG_FILE;
 	for (const key of Object.keys(result)) {
 		if (key.startsWith('VSCODE_')) {
 			delete result[key];
@@ -3017,31 +3019,53 @@ function ensureChildIsRunning(
 }
 
 /**
- * Stops a detached launch's process group, escalating to SIGKILL after 3s.
+ * Stops a detached launch's process group, escalating to SIGKILL when any
+ * member, not only the group leader, is still running after the grace period.
  */
-export async function terminateProcessGroup(child: ChildProcess): Promise<void> {
-	if (child.pid) {
-		try {
-			process.kill(-child.pid, 'SIGTERM');
-		} catch {
-			child.kill('SIGTERM');
-		}
+export async function terminateProcessGroup(
+	child: ChildProcess,
+	graceMs = processGroupGraceMs
+): Promise<void> {
+	if (!child.pid || !signalProcessGroup(child.pid, 'SIGTERM')) {
+		return;
 	}
+	if (await waitForProcessGroupExit(child.pid, graceMs)) {
+		return;
+	}
+	signalProcessGroup(child.pid, 'SIGKILL');
+	await waitForProcessGroupExit(child.pid, processGroupKillWaitMs);
+}
 
-	if (child.exitCode === null && child.signalCode === null) {
-		await Promise.race([
-			new Promise<void>(resolve => child.once('exit', () => resolve())),
-			delay(3_000),
-		]);
+/**
+ * Signals a process group, or only probes it with signal 0. Returns whether
+ * the group still has members.
+ */
+function signalProcessGroup(
+	groupId: number,
+	signal: NodeJS.Signals | 0
+): boolean {
+	try {
+		return process.kill(-groupId, signal);
+	} catch (error) {
+		// EPERM means members remain that this user may not signal, such as
+		// Chromium's setuid sandbox helper.
+		return (error as NodeJS.ErrnoException).code !== 'ESRCH';
 	}
+}
 
-	if (child.exitCode === null && child.signalCode === null && child.pid) {
-		try {
-			process.kill(-child.pid, 'SIGKILL');
-		} catch {
-			child.kill('SIGKILL');
+async function waitForProcessGroupExit(
+	groupId: number,
+	timeoutMs: number
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (signalProcessGroup(groupId, 0)) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) {
+			return false;
 		}
+		await delay(Math.min(pollIntervalMs, remaining));
 	}
+	return true;
 }
 
 function delay(milliseconds: number): Promise<void> {

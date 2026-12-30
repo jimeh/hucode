@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spawn } from 'child_process';
+import { once } from 'events';
 import { suite, test } from 'node:test';
 import {
 	assertLinuxOmniLifecycleObservation,
@@ -22,6 +24,7 @@ import {
 	resolveLinuxOmniExecutable,
 	runLinuxOmniBoundedProbe,
 	summarizeLinuxOmniRenderers,
+	terminateProcessGroup,
 } from '../../hucode/linux-omni-smoke.ts';
 import {
 	hostedWorkbenchSmokeCommands,
@@ -252,6 +255,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('sanitizes inherited launch state without rerunning prelaunch', () => {
 		assert.deepStrictEqual(createLinuxOmniLaunchEnvironment({
+			ELECTRON_LOG_FILE: '/tmp/electron.log',
 			ELECTRON_RUN_AS_NODE: '1',
 			PATH: '/usr/bin',
 			VSCODE_ESM_ENTRYPOINT: 'out/main.js',
@@ -261,6 +265,33 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			VSCODE_SKIP_PRELAUNCH: '1',
 		});
 	});
+
+	test('kills a descendant that outlives its process group leader',
+		{ skip: process.platform === 'win32', timeout: 20_000 },
+		async t => {
+			// The descendant ignores SIGTERM and holds the leader's stdout, so
+			// stdout can close early only when the descendant is killed.
+			const leader = spawn(
+				'/bin/sh',
+				['-c', '(trap "" TERM; echo ready; exec sleep 60) & wait'],
+				{ detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+			);
+			t.after(() => {
+				try {
+					process.kill(-leader.pid!, 'SIGKILL');
+				} catch {
+					// The group is gone, as expected.
+				}
+			});
+			const stdoutClosed = once(leader.stdout, 'close');
+			await once(leader.stdout, 'data');
+
+			await terminateProcessGroup(leader, 500);
+			await stdoutClosed;
+
+			assert.strictEqual(leader.signalCode, 'SIGTERM');
+		}
+	);
 
 	test('formats the deterministic two-workbench lifecycle fixture', () => {
 		const fixture = createLinuxOmniSmokeFixture(
