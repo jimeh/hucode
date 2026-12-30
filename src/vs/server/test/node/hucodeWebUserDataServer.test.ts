@@ -342,6 +342,113 @@ suite('HucodeWebUserDataServer', () => {
 		);
 	});
 
+	for (const kind of ['folder', 'empty window'] as const) {
+		test(`creates a profile together with its ${kind} association`, async () => {
+			await invoke(server, 'POST', '/initialize', {});
+			const channel = server.createProfilesChannel(() => createURITransformer('test'));
+			const folder = join(testHome, 'workspace');
+			const readCatalog = async () => JSON.parse(await fs.readFile(join(testHome, 'WebUser', 'profiles.json'), 'utf8'));
+
+			const created = await channel.call<{ id: string }>(null, 'createNamedProfile', [
+				'Work',
+				undefined,
+				kind === 'folder' ? { id: 'window', uri: remoteUri(folder).toJSON() } : { id: 'window' },
+			]);
+			const catalogAfterCreate = await readCatalog();
+			await reopenServer();
+			await invoke(server, 'GET', '/bootstrap');
+			const associated = server.profilesService!.getProfileForWorkspace(kind === 'folder' ? { id: 'window', uri: URI.file(folder) } : { id: 'window' });
+			await server.createProfilesChannel(() => createURITransformer('test')).call(null, 'removeProfile', [{ id: created.id }]);
+
+			assert.deepStrictEqual({
+				catalogAfterCreate,
+				associatedAfterRestart: associated?.id,
+				catalogAfterRemove: await readCatalog(),
+			}, {
+				catalogAfterCreate: {
+					profiles: [{ id: created.id, name: 'Work' }],
+					associations: kind === 'folder'
+						? { workspaces: { [URI.file(folder).toString()]: created.id }, emptyWindows: {} }
+						: { workspaces: {}, emptyWindows: { window: created.id } },
+				},
+				associatedAfterRestart: created.id,
+				catalogAfterRemove: { profiles: [], associations: { workspaces: {}, emptyWindows: {} } },
+			});
+		});
+	}
+
+	const failedCreations: { failure: string; options?: object; failWrite?: boolean; expected: (error: Error) => boolean }[] = [
+		{ failure: 'before it is saved', options: { workspaces: [null] }, expected: error => error instanceof TypeError },
+		{ failure: 'when its catalog is validated', options: { icon: 1 }, expected: error => error.message === 'Invalid stored profile icon.' },
+		{ failure: 'when its catalog is written', failWrite: true, expected: error => (error as NodeJS.ErrnoException).code === 'EBUSY' },
+	];
+	for (const { failure, options, failWrite, expected } of failedCreations) {
+		test(`a profile creation that fails ${failure} does not affect later changes`, async () => {
+			await invoke(server, 'POST', '/initialize', {});
+			const channel = server.createProfilesChannel(() => DefaultURITransformer);
+			const folder = URI.file(join(testHome, 'workspace'));
+			const restore = failWrite ? failCatalogReplacement() : () => { };
+
+			try {
+				await assert.rejects(channel.call(null, 'createNamedProfile', ['Work', options, { id: 'window' }]), expected);
+			} finally {
+				restore();
+			}
+			const associatedAfterFailure = server.profilesService!.getProfileForWorkspace({ id: 'window' });
+			await channel.call(null, 'setProfileForWorkspace', [{ id: 'folder', uri: folder }, { id: '__default__profile__' }]);
+
+			assert.deepStrictEqual({
+				associatedAfterFailure,
+				catalog: JSON.parse(await fs.readFile(join(testHome, 'WebUser', 'profiles.json'), 'utf8')),
+			}, {
+				associatedAfterFailure: undefined,
+				catalog: { profiles: [], associations: { workspaces: { [folder.toString()]: '__default__profile__' }, emptyWindows: {} } },
+			});
+		});
+	}
+
+	test('a temporary profile that could not be saved keeps its files and window, and can be saved again', async () => {
+		await invoke(server, 'POST', '/initialize', {});
+		const channel = server.createProfilesChannel(() => DefaultURITransformer);
+		const service = server.profilesService!;
+		const created = await channel.call<{ id: string }>(null, 'createTransientProfile', [{ id: 'window' }]);
+		const settingsPath = join(testHome, 'WebUser', 'User', 'profiles', created.id, 'settings.json');
+		await fs.writeFile(settingsPath, '{}');
+		const saveProfile = () => channel.call(null, 'updateProfile', [{ id: created.id }, { transient: false }]);
+		const readState = () => ({
+			profiles: service.profiles.filter(profile => !profile.isDefault).map(({ id, isTransient }) => ({ id, isTransient: !!isTransient })),
+			associated: service.getProfileForWorkspace({ id: 'window' })?.id,
+		});
+		const events: DidChangeProfilesEvent[] = [];
+		const listener = channel.listen<DidChangeProfilesEvent>(null, 'onDidChangeProfiles')(event => events.push(event));
+		const restore = failCatalogReplacement();
+
+		try {
+			await assert.rejects(saveProfile(), error => (error as NodeJS.ErrnoException).code === 'EBUSY');
+		} finally {
+			listener.dispose();
+			restore();
+		}
+		const afterFailure = readState();
+		await channel.call(null, 'cleanUp');
+		const settingsAfterCleanUp = await fs.readFile(settingsPath, 'utf8');
+		await saveProfile();
+
+		assert.deepStrictEqual({
+			afterFailure,
+			published: events.map(event => event.updated.map(({ id, isTransient }) => ({ id, isTransient: !!isTransient }))),
+			settingsAfterCleanUp,
+			afterRetry: readState(),
+			catalog: JSON.parse(await fs.readFile(join(testHome, 'WebUser', 'profiles.json'), 'utf8')),
+		}, {
+			afterFailure: { profiles: [{ id: created.id, isTransient: true }], associated: created.id },
+			published: [[{ id: created.id, isTransient: false }], [{ id: created.id, isTransient: true }]],
+			settingsAfterCleanUp: '{}',
+			afterRetry: { profiles: [{ id: created.id, isTransient: false }], associated: created.id },
+			catalog: { profiles: [{ id: created.id, name: 'Temp 1' }], associations: { workspaces: {}, emptyWindows: { window: created.id } } },
+		});
+	});
+
 	test('rejects case-folded migrated profile collisions before staging files', async () => {
 		const claim = await invoke(server, 'POST', '/claim', {});
 		const lease = claim.value as { owner: string; generation: number };
@@ -1666,7 +1773,7 @@ suite('HucodeWebUserDataServer', () => {
 		});
 	});
 
-	test('accepts a profile change whose final catalog write persists after an earlier write fails', async () => {
+	test('accepts a profile change whose catalog write also persists an earlier change that failed to write', async () => {
 		let failNextWrite = false;
 		let catalogWrites = 0;
 		await reopenServer({
@@ -1683,9 +1790,10 @@ suite('HucodeWebUserDataServer', () => {
 		const events: DidChangeProfilesEvent[] = [];
 		const listener = channel.listen<DidChangeProfilesEvent>(null, 'onDidChangeProfiles')(event => events.push(event));
 		const writesBefore = catalogWrites;
-		// Creating a profile saves associations, then profiles. Only the first
-		// of those two writes fails; the second persists the complete catalog.
+		// A direct service call does not wait for its write. That write fails,
+		// but the write of the next change persists the complete catalog.
 		failNextWrite = true;
+		await server.profilesService!.createProfile('earlier', 'Earlier');
 
 		const outcome = await channel.call(null, 'createProfile', ['work', 'Work'])
 			.then(() => 'resolved', error => (error as Error).message);
@@ -1701,9 +1809,9 @@ suite('HucodeWebUserDataServer', () => {
 		}, {
 			outcome: 'resolved',
 			catalogWrites: 2,
-			published: [{ added: ['work'], removed: [] }],
-			cachedProfiles: ['__default__profile__', 'work'],
-			diskProfiles: ['work'],
+			published: [{ added: ['earlier'], removed: [] }, { added: ['work'], removed: [] }],
+			cachedProfiles: ['__default__profile__', 'earlier', 'work'],
+			diskProfiles: ['earlier', 'work'],
 		});
 	});
 

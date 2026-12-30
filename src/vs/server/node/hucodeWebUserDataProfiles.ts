@@ -19,6 +19,7 @@ import {
 	IUserDataProfile,
 	StoredProfileAssociations,
 	StoredUserDataProfile,
+	UserDataProfilesObject,
 	UserDataProfilesService,
 } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
@@ -48,10 +49,13 @@ export interface StoredWebProfileCatalog {
  * catalog is loaded asynchronously into memory first, like upstream's
  * electron-main `StateService`. The read hooks serve that cache, and the save
  * hooks update it synchronously and queue a serialized write of the latest
- * snapshot. Callers that trigger saves await {@link flushCatalogWrites} so a
- * failed write still rejects them. A failed write also restores the cache to
- * the catalog on disk and publishes the reverted profiles, so subscribers
- * never keep a change that was not persisted.
+ * snapshot. Upstream saves the associations of a change before its profiles,
+ * so the associations wait for the profiles that they can refer to, and both
+ * are validated and written together. Callers that trigger saves use
+ * {@link applyChange}, or await {@link flushCatalogWrites}, so a failed write
+ * still rejects them. A failed write also restores the cache to the catalog on
+ * disk and publishes the reverted profiles, so subscribers never keep a change
+ * that was not persisted.
  */
 export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	private readonly catalogPath: string;
@@ -64,6 +68,8 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	private persistedCatalog: StoredWebProfileCatalog | undefined;
 	private readonly catalogWrites = new Queue<void>();
 	private pendingCatalogWrites: Promise<void>[] = [];
+	/** Saved associations that wait for the profiles of the same change. */
+	private unsavedAssociations: StoredProfileAssociations | undefined;
 
 	constructor(
 		webUserHome: string,
@@ -248,13 +254,41 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	}
 
 	/**
+	 * Runs one profile change and resolves once its catalog write is durable.
+	 * Upstream changes its profile objects before it saves them, so a change
+	 * that fails at any point restores them. Otherwise later saves would
+	 * include the failed change, and `cleanUp()` would delete the folder of a
+	 * transient profile that the failed change removed. Changes must not overlap.
+	 */
+	async applyChange<T>(change: () => Promise<T>): Promise<T> {
+		const transientProfiles: UserDataProfilesObject = {
+			profiles: this.transientProfilesObject.profiles.map(profile => ({ ...profile })),
+			emptyWindows: new Map(this.transientProfilesObject.emptyWindows),
+		};
+		let result: T;
+		try {
+			result = await change();
+		} catch (error) {
+			// Settle saves queued before the failure so a later change does not
+			// report them; the original failure is the result of this change.
+			await this.flushCatalogWrites(transientProfiles).catch(() => undefined);
+			this.restoreTransientProfiles(transientProfiles);
+			this.init();
+			throw error;
+		}
+		await this.flushCatalogWrites(transientProfiles);
+		return result;
+	}
+
+	/**
 	 * Waits for every catalog write queued so far. Each write stores the
 	 * newest catalog, so a failed write is superseded when a later one
 	 * persisted the current catalog. Otherwise the cache reverts to the
 	 * catalog on disk, the reverted profiles are published as a change, and
-	 * this rejects with the write failure.
+	 * this rejects with the write failure. The catalog does not hold transient
+	 * profiles, so callers pass the ones to go back to.
 	 */
-	async flushCatalogWrites(): Promise<void> {
+	async flushCatalogWrites(transientProfiles?: UserDataProfilesObject): Promise<void> {
 		const writes = this.pendingCatalogWrites;
 		this.pendingCatalogWrites = [];
 		const results = await Promise.allSettled(writes);
@@ -266,7 +300,7 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 			this.logService.warn('A later serve-web profile catalog write superseded a failed write.', failure.reason);
 			return;
 		}
-		this.restorePersistedCatalog();
+		this.restorePersistedCatalog(transientProfiles);
 		throw failure.reason;
 	}
 
@@ -280,6 +314,8 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 	}
 
 	protected override saveStoredProfiles(profiles: StoredUserDataProfile[]): void {
+		const associations = this.unsavedAssociations;
+		this.unsavedAssociations = undefined;
 		const existing = this.requireCatalog();
 		this.setCatalog(validateWebProfileCatalog({
 			profiles: profiles.map(profile => {
@@ -289,7 +325,7 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 				}
 				return { id, name: profile.name, icon: profile.icon, useDefaultFlags: profile.useDefaultFlags };
 			}),
-			associations: existing.associations,
+			associations: associations ?? existing.associations,
 		}, 'stored'));
 		this.queueCatalogWrite();
 	}
@@ -298,14 +334,21 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		return this.requireCatalog().associations;
 	}
 
+	/** Takes effect with the {@link saveStoredProfiles} call that upstream makes next. */
 	protected override saveStoredProfileAssociations(associations: StoredProfileAssociations): void {
-		const existing = this.requireCatalog();
-		this.setCatalog(validateWebProfileCatalog({ profiles: existing.profiles, associations }, 'stored'));
-		this.queueCatalogWrite();
+		this.unsavedAssociations = associations;
 	}
 
-	private restorePersistedCatalog(): void {
+	private restoreTransientProfiles(transientProfiles: UserDataProfilesObject): void {
+		this.transientProfilesObject.profiles = transientProfiles.profiles;
+		this.transientProfilesObject.emptyWindows = transientProfiles.emptyWindows;
+	}
+
+	private restorePersistedCatalog(transientProfiles: UserDataProfilesObject | undefined): void {
 		const previous = this.profiles;
+		if (transientProfiles) {
+			this.restoreTransientProfiles(transientProfiles);
+		}
 		if (this.persistedCatalog) {
 			this.setCatalog(this.persistedCatalog);
 		} else {
@@ -318,7 +361,7 @@ export class HucodeWebUserDataProfilesService extends UserDataProfilesService {
 		const removed = previous.filter(profile => !current.some(candidate => candidate.id === profile.id));
 		const updated = current.filter(profile => {
 			const before = previous.find(candidate => candidate.id === profile.id);
-			return !!before && !isSameStoredProfile(before, profile);
+			return !!before && !isSameProfile(before, profile);
 		});
 		if (added.length || removed.length || updated.length) {
 			this.triggerProfilesChanges(added, removed, updated);
@@ -406,34 +449,32 @@ export class HucodeWebUserDataProfilesChannel<TContext = unknown> implements ISe
 			await this.service.ensureCatalogReady();
 			const transformer = this.getUriTransformer(context);
 			const incoming = transformAndReviveIncomingURIs(args, transformer) as unknown[];
-			let result: unknown;
-			try {
+			// Profile changes save the catalog through synchronous upstream hooks.
+			// Resolve only after those writes are durable, and reject if one failed.
+			const result = await this.service.applyChange<unknown>(async () => {
 				switch (command) {
-					case 'createNamedProfile': result = await this.service.createNamedProfile(incoming[0] as string, incoming[1] as never, reviveWorkspaceIdentifier(incoming[2], transformer)); break;
+					case 'createNamedProfile': return this.service.createNamedProfile(incoming[0] as string, incoming[1] as never, reviveWorkspaceIdentifier(incoming[2], transformer));
 					case 'createProfile': {
 						const id = incoming[0];
 						if (!isSafeProfileId(id) || this.service.profiles.some(profile => profile.id.toLowerCase() === id.toLowerCase())) {
 							throw new Error('Invalid web user-data profile identifier.');
 						}
-						result = await this.service.createProfile(id, incoming[1] as string, incoming[2] as never, reviveWorkspaceIdentifier(incoming[3], transformer));
-						break;
+						return this.service.createProfile(id, incoming[1] as string, incoming[2] as never, reviveWorkspaceIdentifier(incoming[3], transformer));
 					}
-					case 'createTransientProfile': result = await this.service.createTransientProfile(reviveWorkspaceIdentifier(incoming[0], transformer)); break;
+					case 'createTransientProfile': return this.service.createTransientProfile(reviveWorkspaceIdentifier(incoming[0], transformer));
 					case 'setProfileForWorkspace': {
 						const requested = incoming[1] as IUserDataProfile;
 						const profile = this.service.profiles.find(candidate => candidate.id === requested.id);
 						if (!profile) { throw new Error('Unknown web user-data profile.'); }
 						const workspaceIdentifier = reviveWorkspaceIdentifier(incoming[0], transformer);
 						if (!workspaceIdentifier) { throw new Error('Invalid web user-data workspace identifier.'); }
-						result = await this.service.setProfileForWorkspace(workspaceIdentifier, profile);
-						break;
+						return this.service.setProfileForWorkspace(workspaceIdentifier, profile);
 					}
 					case 'removeProfile': {
 						const requested = incoming[0] as IUserDataProfile;
 						const profile = this.service.profiles.find(candidate => candidate.id === requested.id);
 						if (!profile) { throw new Error('Unknown web user-data profile.'); }
-						result = await this.service.removeProfile(profile);
-						break;
+						return this.service.removeProfile(profile);
 					}
 					case 'updateProfile': {
 						const requested = incoming[0] as IUserDataProfile;
@@ -443,23 +484,14 @@ export class HucodeWebUserDataProfilesChannel<TContext = unknown> implements ISe
 						if (options.name !== undefined && (typeof options.name !== 'string' || options.name.length === 0)) {
 							throw new Error('Invalid web user-data profile name.');
 						}
-						result = await this.service.updateProfile(profile, incoming[1] as never);
-						break;
+						return this.service.updateProfile(profile, incoming[1] as never);
 					}
-					case 'resetWorkspaces': result = await this.service.resetWorkspaces(); break;
-					case 'cleanUp': result = await this.service.cleanUp(); break;
-					case 'cleanUpTransientProfiles': result = await this.service.cleanUpTransientProfiles(); break;
+					case 'resetWorkspaces': return this.service.resetWorkspaces();
+					case 'cleanUp': return this.service.cleanUp();
+					case 'cleanUpTransientProfiles': return this.service.cleanUpTransientProfiles();
 					default: throw new Error(`Invalid call ${command}`);
 				}
-			} catch (error) {
-				// Settle saves queued before the failure so a later call does not
-				// report them; the original failure is the result of this call.
-				await this.service.flushCatalogWrites().catch(() => undefined);
-				throw error;
-			}
-			// Profile changes save the catalog through synchronous upstream hooks.
-			// Resolve only after those writes are durable, and reject if one failed.
-			await this.service.flushCatalogWrites();
+			});
 			return isProfileResultCommand(command)
 				? transformProfile(result as IUserDataProfile, transformer) as T
 				: transformOutgoingURIs(result, transformer) as T;
@@ -535,11 +567,12 @@ export function validateWebProfileCatalog(value: unknown, source: 'stored' | 'mi
 	return { profiles, associations };
 }
 
-/** Compares the persisted fields of two profiles, including workspace associations. */
-function isSameStoredProfile(a: IUserDataProfile, b: IUserDataProfile): boolean {
+/** Compares the fields of two profiles that a change can set, including workspace associations. */
+function isSameProfile(a: IUserDataProfile, b: IUserDataProfile): boolean {
 	const workspaces = (profile: IUserDataProfile) => (profile.workspaces ?? []).map(workspace => workspace.toString()).sort();
 	return a.name === b.name &&
 		a.icon === b.icon &&
+		!!a.isTransient === !!b.isTransient &&
 		JSON.stringify(a.useDefaultFlags ?? {}) === JSON.stringify(b.useDefaultFlags ?? {}) &&
 		JSON.stringify(workspaces(a)) === JSON.stringify(workspaces(b));
 }
