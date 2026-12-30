@@ -314,8 +314,9 @@ The bootstrap prompt offers:
 3. **Start Fresh on Server**: atomically commit an empty server generation and
    start from it.
 4. **Cancel**: make no changes and do not start the workbench. The page then
-   says that setup was cancelled and offers **Try Again**, which reads the
-   server's state again. The choice is also offered on the next server-mode load.
+   says so and offers **Try Again**, which reads the server's state again. If
+   another browser has set up the server by then, the page says that before it
+   starts. The choice is also offered on the next server-mode load.
 
 Use Browser Data and Start Fresh on Server move existing server data to
 `WebUser/backups/<UTC time>/`. When there is such data, the prompt says that both
@@ -325,8 +326,9 @@ and that the choice applies to every browser that uses the server.
 While the choice is carried out, or while the page waits for an unfinished setup
 or a retry, it shows a status without buttons. The status goes away when setup
 ends or another dialog opens. A failure opens a dialog with
-Retry and Cancel. Every Cancel during setup leads to the same page with
-**Try Again**. A request that gets no response is reported as an unreachable
+Retry and Cancel. Every Cancel during setup leads to a page with
+**Try Again**, which claims only what is known about the server: not set up,
+already set up, or unknown after a failure. A request that gets no response is reported as an unreachable
 server, without a claim about the server's data, because the server may still
 have carried the request out.
 
