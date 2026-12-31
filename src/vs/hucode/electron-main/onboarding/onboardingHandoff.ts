@@ -17,12 +17,14 @@ export async function resolveOnboardingWorkspaceIdentifier(worktreePath: string)
 	return getSingleFolderWorkspaceIdentifier(URI.file(worktreePath), stat);
 }
 
-/** Routing may retry creation; a committed association must not compare against its old value again. */
-export function createOnboardingAssociationCommit(save: () => Promise<void>): () => Promise<void> {
+/**
+ * Routing may retry creation; a committed association must not compare against its old value again.
+ * `save` returns whether it saved, which is false when the open was dropped.
+ */
+export function createOnboardingAssociationCommit(save: (canApply: () => boolean) => Promise<boolean>): (canApply: () => boolean) => Promise<void> {
 	let committed = false;
-	return async () => {
+	return async canApply => {
 		if (committed) { return; }
-		await save();
-		committed = true;
+		committed = await save(canApply);
 	};
 }

@@ -554,6 +554,12 @@ human-facing guides rather than replacing them.
   the record with desired state `unloaded`; dismiss removes it only after the
   normal unload handshake succeeds. Desired-loaded startup entries may be
   `dormant`, which is restorable but not live and must not own a renderer.
+- Dismiss, unload, or suspend drops every open of that row that was requested
+  before it. Take a check from `ClosedWorkbenchRows.track()` when an open starts
+  and call it after each `await`, before the open changes a record, the catalog,
+  or an instance. On desktop, moving an open hosted workbench to a regular window
+  does not close its row. "Open in New Window" on a row with no live owner unloads
+  the row first, so it does.
 - Desktop stores the combined saved project/workbench catalog in application
   project-manager state; serve-web stores it in `hucode/projects.json`.
   Desktop window state and serve-web tab-local `sessionStorage` contain only

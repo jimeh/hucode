@@ -20,8 +20,12 @@ export interface HucodeOnboardingOpenRequest {
 	readonly expectedProfileId?: string;
 }
 
-/** Reports whether opening succeeded and whether an association was saved first. */
+/**
+ * Reports whether opening succeeded and whether an association was saved first.
+ * `dropped` means that the user closed the folder's row meanwhile, which is not an error.
+ */
 export type HucodeOnboardingOpenResult =
 	| { readonly kind: 'opened' | 'alreadyOpen'; readonly associationSaved: boolean }
 	| { readonly kind: 'conflict' }
+	| { readonly kind: 'dropped' }
 	| { readonly kind: 'failed'; readonly associationSaved: boolean; readonly message: string };

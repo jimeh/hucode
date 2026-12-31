@@ -667,6 +667,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly hostedWindowPaths?: readonly string[];
 		readonly hostedWindowFocusOutcome?: HucodeHostedShellOperationOutcome;
 		readonly normalWindowPaths?: readonly string[];
+		readonly normalWindowLookup?: () => Promise<void>;
 		readonly profiles?: readonly IUserDataProfile[];
 		readonly shellProfile?: IUserDataProfile;
 		readonly ownershipCoordinator?:
@@ -796,6 +797,9 @@ suite('ResidentHostedWorkspacesController', () => {
 			},
 			async path => {
 				focusNormalWindowByPathCalls.push(path);
+				if (options.normalWindowLookup) {
+					await options.normalWindowLookup();
+				}
 				return options.normalWindowPaths?.includes(path) ?? false;
 			},
 			async path => {
@@ -8018,6 +8022,522 @@ suite('ResidentHostedWorkspacesController', () => {
 					attachedProfile: 'first',
 				});
 			});
+
+		suite('closing the row of a waiting open', () => {
+			/** Creates a controller with one retained row that is not running. */
+			function createRow(
+				name: string,
+				options: Parameters<typeof createController>[0] = {}
+			) {
+				const folder = createWorktree(name);
+				const heldStat = new HeldStat();
+				const ownershipCoordinator =
+					new HucodeDesktopWorkbenchOwnershipCoordinator();
+				const created = createController({
+					ids: ['record', 'instance-1', 'instance-2', 'instance-3'],
+					ownershipCoordinator,
+					stat: heldStat.stat,
+					...options,
+				});
+				created.controller.retainWorkbench(URI.file(folder));
+				return { ...created, folder, heldStat, ownershipCoordinator };
+			}
+
+			function rows(controller: ResidentHostedWorkspacesController) {
+				const state = controller.getState();
+				return {
+					retained: retainedStatus(controller),
+					instances: state.instances.map(instance => ({
+						path: basename(instance.worktreePath),
+						state: instance.state,
+					})),
+				};
+			}
+
+			function catalog(
+				workbenches: readonly { readonly id: string; readonly path: string }[],
+				projectPath?: string
+			): ProjectCatalogSnapshot {
+				return {
+					epoch: 'test',
+					revision: 1,
+					projects: projectPath === undefined ? [] : [{
+						id: 'project',
+						label: 'Project',
+						rootUri: URI.file(projectPath),
+						pinned: false,
+						order: 0,
+						worktreeState: 'current',
+						worktrees: [],
+					}],
+					workbenches: workbenches.map((workbench, order) => ({
+						id: workbench.id,
+						folderUri: URI.file(workbench.path),
+						order,
+					})),
+				};
+			}
+
+			for (const outcome of ['existing', 'missing', 'EIO'] as const) {
+				test(`a dismissal drops an open during its folder check (${outcome})`,
+					async () => {
+						const { controller, folder, heldStat, ownershipCoordinator, viewFactory } =
+							createRow(`dismissed-${outcome}`);
+						heldStat.hold(folder);
+						const open = controller.openAdmittedWorkspace(folder);
+						const statCall = await heldStat.next(folder);
+
+						await controller.dismissRetainedWorkbench('record');
+						if (outcome === 'EIO') {
+							statCall.fail('EIO');
+						} else {
+							if (outcome === 'missing') {
+								rmSync(folder, { recursive: true, force: true });
+							}
+							statCall.release();
+						}
+						const result = await open.catch(error => error.code);
+
+						assert.deepStrictEqual({
+							result,
+							...rows(controller),
+							views: viewFactory.views.length,
+							owners: ownershipCoordinator.snapshot(),
+						}, {
+							result: true,
+							retained: [],
+							instances: [],
+							views: 0,
+							owners: [],
+						});
+					});
+			}
+
+			test('a failing folder check still rejects a current open', async () => {
+				const { controller, folder, heldStat } = createRow('current-eio');
+				heldStat.hold(folder);
+				const open = controller.openAdmittedWorkspace(folder);
+				(await heldStat.next(folder)).fail('EIO');
+
+				await assert.rejects(open, { code: 'EIO' });
+			});
+
+			for (const order of ['older first', 'newer first'] as const) {
+				test(`an open after the dismissal is not dropped (${order})`,
+					async () => {
+						const { controller, folder, heldStat, viewFactory } =
+							createRow(`reopened-${order}`);
+						heldStat.hold(folder, 2);
+						const older = controller.openAdmittedWorkspace(folder);
+						const olderStat = await heldStat.next(folder);
+						await controller.dismissRetainedWorkbench('record');
+						const newer = controller.openAdmittedWorkspace(folder);
+						const newerStat = await heldStat.next(folder);
+
+						if (order === 'older first') {
+							olderStat.release();
+							await older;
+							assert.deepStrictEqual({
+								...rows(controller),
+								views: viewFactory.views.length,
+							}, { retained: [], instances: [], views: 0 });
+							newerStat.release();
+						} else {
+							newerStat.release();
+							await newer;
+							olderStat.release();
+						}
+						await Promise.all([older, newer]);
+
+						assert.deepStrictEqual({
+							...rows(controller),
+							views: viewFactory.views.length,
+						}, {
+							retained: [
+								{ desiredState: 'loaded', folderStatus: undefined },
+							],
+							instances: [{ path: basename(folder), state: 'loading' }],
+							views: 1,
+						});
+					});
+			}
+
+			test('unloading a dormant row drops an open during its folder check',
+				async () => {
+					const folder = createWorktree('dormant-unloaded');
+					const heldStat = new HeldStat();
+					const { controller, viewFactory } = createController({
+						restorePolicy: 'none',
+						retainedWorkbenches: [retainedRecord('record', folder)],
+						stat: heldStat.stat,
+					});
+					await controller.ensureRestored();
+					assert.deepStrictEqual(rows(controller).instances, [
+						{ path: basename(folder), state: 'dormant' },
+					]);
+					heldStat.hold(folder);
+					const open = controller.openAdmittedWorkspace(folder);
+					const statCall = await heldStat.next(folder);
+
+					await controller.unloadRetainedWorkbench('record');
+					statCall.release();
+					await open;
+
+					assert.deepStrictEqual({
+						...rows(controller),
+						views: viewFactory.views.length,
+					}, {
+						retained: [
+							{ desiredState: 'unloaded', folderStatus: undefined },
+						],
+						instances: [],
+						views: 0,
+					});
+				});
+
+			/** Holds one open while a second one starts the workbench. */
+			async function openWithEarlierOpenHeld(name: string) {
+				const row = createRow(name);
+				const { controller, folder, heldStat } = row;
+				heldStat.hold(folder);
+				const earlier = controller.openAdmittedWorkspace(folder);
+				const statCall = await heldStat.next(folder);
+				await controller.openAdmittedWorkspace(folder);
+				controller.notifyHostedWorkspaceReady('instance-1');
+				return { ...row, earlier, statCall };
+			}
+
+			test('suspending a row drops an earlier open', async () => {
+				const { controller, earlier, folder, statCall } =
+					await openWithEarlierOpenHeld('suspended');
+
+				await controller.suspendWorkspace('instance-1');
+				statCall.release();
+				await earlier;
+
+				assert.deepStrictEqual(rows(controller).instances, [
+					{ path: basename(folder), state: 'dormant' },
+				]);
+			});
+
+			for (const dropsWaitingOpens of [true, false]) {
+				test(`closing a workbench ${dropsWaitingOpens ? 'for the user drops' : 'for a transfer keeps'} an earlier open`,
+					async () => {
+						const { controller, earlier, folder, statCall } =
+							await openWithEarlierOpenHeld(`closed-${dropsWaitingOpens}`);
+
+						assert.strictEqual(await controller.closeWorkspace(
+							'instance-1',
+							dropsWaitingOpens
+						), true);
+						statCall.release();
+						await earlier;
+
+						assert.deepStrictEqual(rows(controller), {
+							retained: [{
+								desiredState: dropsWaitingOpens ? 'unloaded' : 'loaded',
+								folderStatus: undefined,
+							}],
+							instances: dropsWaitingOpens
+								? []
+								: [{ path: basename(folder), state: 'loading' }],
+						});
+					});
+			}
+
+			for (const dropsWaitingOpens of [true, false]) {
+				test(`a hosted close ${dropsWaitingOpens ? 'for the user drops' : 'for a transfer keeps'} an earlier open`,
+					async () => {
+						const { controller, earlier, folder, statCall } =
+							await openWithEarlierOpenHeld(`hosted-closed-${dropsWaitingOpens}`);
+						const binding = controller.acquireHostedShellBinding(1)!;
+
+						assert.strictEqual(await controller.closeHostedShellSelf(
+							binding,
+							dropsWaitingOpens
+						), true);
+						statCall.release();
+						await earlier;
+
+						assert.deepStrictEqual(rows(controller), {
+							retained: [{
+								desiredState: dropsWaitingOpens ? 'unloaded' : 'loaded',
+								folderStatus: undefined,
+							}],
+							instances: dropsWaitingOpens
+								? []
+								: [{ path: basename(folder), state: 'loading' }],
+						});
+					});
+			}
+
+			test('a vetoed dismissal keeps an earlier open', async () => {
+				const { controller, earlier, folder, ipcMain, statCall, viewFactory } =
+					await openWithEarlierOpenHeld('vetoed');
+				const { rawWebContents } = viewFactory.views[0];
+				rawWebContents.autoBeforeUnloadReply = false;
+				rawWebContents.sendHook = (channel, request) => {
+					if (channel === 'vscode:onBeforeUnload') {
+						const { cancelChannel } = request as { cancelChannel: string };
+						queueMicrotask(() => ipcMain.emitReply(cancelChannel));
+					}
+					return false;
+				};
+
+				await controller.dismissRetainedWorkbench('record');
+				assert.deepStrictEqual(rows(controller).instances, [
+					{ path: basename(folder), state: 'active' },
+				]);
+				// A dropped open would not report the failed folder check.
+				statCall.fail('EIO');
+				await assert.rejects(earlier, { code: 'EIO' });
+			});
+
+			test('a dismissal in another window drops an open', async () => {
+				const folder = createWorktree('dismissed-elsewhere');
+				const heldStat = new HeldStat();
+				const { controller, viewFactory } = createController({
+					stat: heldStat.stat,
+				});
+				await controller.ensureRestored();
+				controller.synchronizeGlobalWorkbenchCatalog(
+					catalog([{ id: 'global', path: folder }])
+				);
+				heldStat.hold(folder);
+				const open = controller.openAdmittedWorkspace(folder);
+				const statCall = await heldStat.next(folder);
+
+				controller.synchronizeGlobalWorkbenchCatalog(catalog([]));
+				statCall.release();
+				await open;
+
+				assert.deepStrictEqual({
+					...rows(controller),
+					views: viewFactory.views.length,
+				}, { retained: [], instances: [], views: 0 });
+			});
+
+			test('a row kept for this session keeps its open', async () => {
+				const folder = createWorktree('session-only');
+				const heldStat = new HeldStat();
+				const { controller } = createController({
+					restorePolicy: 'none',
+					retainedWorkbenches: [retainedRecord('global', folder)],
+					stat: heldStat.stat,
+				});
+				await controller.ensureRestored();
+				controller.synchronizeGlobalWorkbenchCatalog(
+					catalog([{ id: 'global', path: folder }])
+				);
+				heldStat.hold(folder);
+				const open = controller.openAdmittedWorkspace(folder);
+				const statCall = await heldStat.next(folder);
+
+				controller.synchronizeGlobalWorkbenchCatalog(catalog([]));
+				assert.strictEqual(
+					controller.getState().retainedWorkbenches?.[0].sessionOnly,
+					true
+				);
+				statCall.release();
+				await open;
+
+				assert.deepStrictEqual(rows(controller).instances, [
+					{ path: basename(folder), state: 'loading' },
+				]);
+			});
+
+			test('promoting a row to a project worktree keeps its open', async () => {
+				const folder = createWorktree('promoted');
+				const heldStat = new HeldStat();
+				const { controller } = createController({ stat: heldStat.stat });
+				await controller.ensureRestored();
+				controller.synchronizeGlobalWorkbenchCatalog(
+					catalog([{ id: 'global', path: folder }])
+				);
+				heldStat.hold(folder);
+				const open = controller.openAdmittedWorkspace(folder);
+				const statCall = await heldStat.next(folder);
+
+				controller.synchronizeGlobalWorkbenchCatalog(catalog([], folder));
+				statCall.release();
+				await open;
+
+				assert.deepStrictEqual({
+					retained: controller.getState().retainedWorkbenches,
+					projectIds: controller.getState().instances.map(
+						instance => instance.projectId
+					),
+				}, { retained: [], projectIds: ['project'] });
+			});
+
+			for (const settlement of ['released', 'published'] as const) {
+				for (const action of ['dismiss', 'unload'] as const) {
+					test(`${action} drops an open that waits for another owner (${settlement})`,
+						async () => {
+							const { controller, folder, ownershipCoordinator, viewFactory } =
+								createRow(`waiting-${action}-${settlement}`);
+							const other = ownershipCoordinator.reserve(
+								resolvedPath(folder),
+								{ kind: 'regular', windowId: 42 }
+							);
+							assert.ok(other.kind === 'reserved');
+							let beforeCreateCalls = 0;
+							const open = controller.openAdmittedWorkspace(
+								folder,
+								undefined,
+								undefined,
+								undefined,
+								async () => { beforeCreateCalls++; }
+							);
+							await drainMicrotasks();
+							assert.strictEqual(
+								retainedStatus(controller)?.[0].desiredState,
+								'loaded'
+							);
+
+							if (action === 'dismiss') {
+								await controller.dismissRetainedWorkbench('record');
+							} else {
+								await controller.unloadRetainedWorkbench('record');
+							}
+							const closed = controller.getState().retainedWorkbenches;
+							if (settlement === 'released') {
+								ownershipCoordinator.release(other.reservation);
+							} else {
+								ownershipCoordinator.publish(other.reservation);
+							}
+
+							assert.deepStrictEqual({
+								result: await open,
+								beforeCreateCalls,
+								retained: controller.getState().retainedWorkbenches,
+								instances: controller.getState().instances,
+								views: viewFactory.views.length,
+								owners: ownershipCoordinator.snapshot().map(
+									ownership => ownership.owner.kind
+								),
+							}, {
+								result: true,
+								beforeCreateCalls: 0,
+								retained: closed,
+								instances: [],
+								views: 0,
+								owners: settlement === 'released' ? [] : ['regular'],
+							});
+						});
+				}
+			}
+
+			test('a dismissal drops an open during its last step before creation',
+				async () => {
+					const { controller, folder, ownershipCoordinator, viewFactory } =
+						createRow('dismissed-before-create');
+					const reached = new DeferredPromise<void>();
+					const release = new DeferredPromise<void>();
+					const checks: (boolean | undefined)[] = [];
+					const open = controller.openAdmittedWorkspace(
+						folder,
+						undefined,
+						undefined,
+						undefined,
+						async canApply => {
+							checks.push(canApply?.());
+							void reached.complete();
+							await release.p;
+							checks.push(canApply?.());
+						}
+					);
+					await reached.p;
+
+					await controller.dismissRetainedWorkbench('record');
+					void release.complete();
+
+					assert.deepStrictEqual({
+						result: await open,
+						checks,
+						...rows(controller),
+						views: viewFactory.views.length,
+						owners: ownershipCoordinator.snapshot(),
+					}, {
+						result: true,
+						checks: [true, false],
+						retained: [],
+						instances: [],
+						views: 0,
+						owners: [],
+					});
+				});
+
+			test('a dismissal that aborts the page load reports no error',
+				async () => {
+					const load = new DeferredPromise<void>();
+					const { controller, folder, heldStat, viewFactory } =
+						createRow('dismissed-while-loading', {
+							loadUrlPromises: [load.p],
+						});
+					heldStat.hold(folder);
+					const open = controller.openAdmittedWorkspace(folder);
+					(await heldStat.next(folder)).release();
+					await drainMicrotasks();
+					assert.strictEqual(viewFactory.views.length, 1);
+
+					await controller.dismissRetainedWorkbench('record');
+					void load.error(new Error('ERR_FAILED'));
+					const result = await open.catch(error => error.message);
+
+					assert.deepStrictEqual(
+						{ result, ...rows(controller) },
+						{ result: true, retained: [], instances: [] }
+					);
+				});
+
+			for (const wait of ['owner lookup', 'folder check'] as const) {
+				test(`a dismissal drops a hosted navigation during its ${wait}`,
+					async () => {
+						const caller = createWorktree(`navigation-caller-${wait}`);
+						const lookupStarted = new DeferredPromise<void>();
+						const lookup = new DeferredPromise<void>();
+						const { controller, folder, heldStat, lastActiveWorktreePathCalls } =
+							createRow(`navigation-target-${wait}`, {
+								normalWindowLookup: async () => {
+									void lookupStarted.complete();
+									await lookup.p;
+								},
+							});
+						await controller.openAdmittedWorkspace(caller, 'project');
+						controller.notifyHostedWorkspaceReady('instance-1');
+						const binding = controller.acquireHostedShellBinding(1)!;
+						if (wait === 'folder check') {
+							heldStat.hold(folder);
+							void lookup.complete();
+						}
+						const navigation = controller.navigateHostedShellToFolder(
+							binding,
+							{ folderUri: URI.file(folder).toJSON() },
+							{ isCurrentAndActiveVisible: async () => true }
+						);
+						await lookupStarted.p;
+						const statCall = wait === 'folder check'
+							? await heldStat.next(folder)
+							: undefined;
+
+						await controller.dismissRetainedWorkbench('record');
+						void lookup.complete();
+						statCall?.release();
+
+						assert.deepStrictEqual({
+							outcome: await navigation,
+							...rows(controller),
+							lastActive: lastActiveWorktreePathCalls,
+						}, {
+							outcome: HucodeHostedShellOperationOutcome.Superseded,
+							retained: [],
+							instances: [{ path: basename(caller), state: 'active' }],
+							lastActive: [],
+						});
+					});
+			}
+		});
 	});
 	suite('unsaved edits', () => {
 		interface IPreparation {

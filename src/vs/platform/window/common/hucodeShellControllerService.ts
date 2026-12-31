@@ -144,10 +144,19 @@ export interface IHucodeShellControllerService {
 	/** Persists a validated navigation checkpoint and waits for database acknowledgement. */
 	checkpointOnboarding(record: string): Promise<void>;
 	getState(): Promise<IHucodeHostedWorkspaceState>;
+	/**
+	 * Focuses the hosted workbench of a folder, if any. Callers open the folder
+	 * when this returns false, so it also returns true when the folder's row was
+	 * closed in this window during the lookup.
+	 */
 	focusHostedWorkspaceByPath(
 		worktreePath: string,
 		projectId?: string
 	): Promise<boolean>;
+	/**
+	 * Focuses the regular window of a folder, if any. Also returns true when the
+	 * folder's row was closed meanwhile, like {@link focusHostedWorkspaceByPath}.
+	 */
 	focusNormalWindowByPath(worktreePath: string): Promise<boolean>;
 	/** Opens a workspace, rejecting when it could not be opened. */
 	openWorkspace(

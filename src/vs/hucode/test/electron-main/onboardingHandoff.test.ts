@@ -23,12 +23,26 @@ suite('Hucode onboarding native folder identity', () => {
 			assert.strictEqual(association, 'original', 'the first successful save still validates the expected association');
 			if (attempts === 1) { throw new Error('save failed'); }
 			association = 'imported';
+			return true;
 		});
-		await assert.rejects(commit(), /save failed/);
+		const canApply = () => true;
+		await assert.rejects(commit(canApply), /save failed/);
 		assert.strictEqual(association, 'original');
-		await commit();
-		await commit();
+		await commit(canApply);
+		await commit(canApply);
 		assert.deepStrictEqual({ attempts, association }, { attempts: 2, association: 'imported' });
+	});
+
+	test('a dropped save is not remembered as committed', async () => {
+		const checks: boolean[] = [];
+		const commit = createOnboardingAssociationCommit(async canApply => {
+			checks.push(canApply());
+			return canApply();
+		});
+		await commit(() => false);
+		await commit(() => true);
+		await commit(() => true);
+		assert.deepStrictEqual(checks, [false, true]);
 	});
 
 	test('resolves the same local identity as ordinary native creation and rejects missing or non-folder targets', async () => {
