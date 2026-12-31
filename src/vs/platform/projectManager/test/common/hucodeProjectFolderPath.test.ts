@@ -23,11 +23,21 @@ suite('ProjectFolderPath', () => {
 	];
 
 	test('keeps the path of a POSIX server folder in a Windows browser', () => {
-		// On Linux and macOS fsPath gives the same result, so only a Windows
-		// host sees this fail when the rule is gone.
+		// Carries the fsPath that Windows computes, because on Linux and macOS
+		// fsPath equals the path and could not show that the rule is gone.
+		const folderFromWindows = {
+			scheme: 'file',
+			path: '/home/me/repo',
+			fsPath: '\\home\\me\\repo',
+		};
+		const folder = URI.revive(folderFromWindows);
 		deepStrictEqual(
-			posixFolders.map(uri => getProjectFolderPath(uri, true)),
-			['/home/me/repo', '/home/me/repo', '/']
+			[folder.fsPath, ...[folder, ...posixFolders]
+				.map(uri => getProjectFolderPath(uri, true))],
+			[
+				'\\home\\me\\repo',
+				'/home/me/repo', '/home/me/repo', '/home/me/repo', '/',
+			]
 		);
 	});
 

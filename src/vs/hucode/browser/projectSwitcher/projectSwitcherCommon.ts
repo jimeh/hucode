@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isEqual } from '../../../base/common/extpath.js';
+import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
-import { isLinux, isWeb } from '../../../base/common/platform.js';
+import { isLinux, isWeb, isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { RawContextKey } from
@@ -92,18 +93,23 @@ export function pathsEqual(pathA: string, pathB: string): boolean {
 }
 
 /**
- * Returns the label of a project, worktree or workbench path. Labels of `file`
- * folders use the separator of the browser's system by default, but on the web
- * these folders are on the server.
+ * Returns the label of a project, worktree or workbench path.
+ *
+ * Labels of `file` folders follow the browser's system: on Windows they have
+ * backslashes and no `~`. Labels of remote folders follow the server's system,
+ * once the server has reported it. Until then only the separator is known.
  */
 export function getProjectFolderPathLabel(
 	labelService: ILabelService,
-	path: string
+	path: string,
+	isWindowsBrowser = isWeb && isWindows
 ): string {
-	return labelService.getUriLabel(
-		URI.file(path),
-		path.startsWith('/') ? { separator: '/' } : undefined
-	);
+	return isWindowsBrowser && path.startsWith('/')
+		? labelService.getUriLabel(
+			URI.from({ scheme: Schemas.vscodeRemote, path }),
+			{ separator: '/' }
+		)
+		: labelService.getUriLabel(URI.file(path));
 }
 
 export function getWorktreeDisplayLabel(worktree: WorktreeRecord): string {

@@ -89,9 +89,10 @@ interface IMixinTargetSnapshot {
 /** Runs a browser smoke test for the server-authoritative user-data Omni shell. */
 export async function runWebServerUserDataSmoke(): Promise<void> {
 	const mixinSnapshot = await snapshotMixinTargets();
-	const temporaryRoot = await fs.mkdtemp(
+	// Git reports the real path of a worktree, and rows are matched by path.
+	const temporaryRoot = await fs.realpath(await fs.mkdtemp(
 		path.join(os.tmpdir(), 'hucode-web-server-user-data-smoke-')
-	);
+	));
 	const serverDataDir = path.join(temporaryRoot, 'server-data');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
@@ -525,7 +526,6 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		);
 		await exerciseServerPathsInWindowsBrowser(
 			page,
-			bootstrap.pathname.replace('/user-data/bootstrap', '/projects'),
 			charliePath,
 			deltaPath,
 			bridgeFileName,
@@ -751,7 +751,6 @@ async function openOmniPage(
  */
 async function exerciseServerPathsInWindowsBrowser(
 	page: Page,
-	projectsApi: string,
 	folderPath: string,
 	projectPath: string,
 	fileName: string,
@@ -784,7 +783,7 @@ async function exerciseServerPathsInWindowsBrowser(
 		{ label, state: 'unloaded', active: false },
 	]);
 
-	await addProject(page, projectsApi, projectPath);
+	await addProjectThroughDialog(page, projectPath, deadline);
 	// The main worktree of the only project in this server.
 	const worktreeRow = (state: string): Locator => page.locator(
 		`.monaco-list-row:has(.hucode-project-switcher-worktree-${state})`
@@ -834,30 +833,67 @@ async function exerciseServerPathsInWindowsBrowser(
 	}
 }
 
-/** Adds a project through the server endpoint that the shell uses. */
-async function addProject(
+/** Adds a project with the Add Project button and its folder dialog. */
+async function addProjectThroughDialog(
 	page: Page,
-	projectsApi: string,
-	rootPath: string
+	rootPath: string,
+	deadline: number
 ): Promise<void> {
-	const failure = await page.evaluate(async request => {
-		const response = await fetch(request.projectsApi, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ rootPath: request.rootPath }),
-		});
-		return response.ok
-			? undefined
-			: `${response.status} ${await response.text()}`;
-	}, { projectsApi, rootPath });
-	if (failure) {
-		throw new Error(`Failed to add project ${rootPath}: ${failure}`);
+	const section = page.locator(
+		'.monaco-list-row:has(.hucode-project-switcher-section)'
+	).filter({ hasText: 'Projects' });
+	await section.hover({ timeout: commandTimeout(deadline) });
+	await section.getByRole('button', { name: 'Add Project' })
+		.click({ timeout: commandTimeout(deadline) });
+
+	const quickInput = page.locator('.quick-input-widget');
+	const input = quickInput.locator('input').first();
+	// The dialog fills in its start folder before it accepts another one.
+	await waitForInputValue(input, value => value.endsWith('/'), deadline);
+	await input.fill(
+		`${path.dirname(rootPath)}/`,
+		{ timeout: commandTimeout(deadline) }
+	);
+	await quickInput.locator('.monaco-list-row')
+		.filter({ has: page.getByText(path.basename(rootPath), { exact: true }) })
+		.click({ timeout: commandTimeout(deadline) });
+	await waitForInputValue(input, value => value === `${rootPath}/`, deadline);
+	await input.press('Enter', { timeout: commandTimeout(deadline) });
+	await quickInput.waitFor({
+		state: 'hidden',
+		timeout: commandTimeout(deadline),
+	});
+	await page.locator(
+		'.monaco-list-row:has(.hucode-project-switcher-project)'
+	).filter({ hasText: path.basename(rootPath) }).waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+}
+
+async function waitForInputValue(
+	input: Locator,
+	matches: (value: string) => boolean,
+	deadline: number
+): Promise<void> {
+	const operationDeadline = Date.now() + commandTimeout(deadline);
+	let value = '<not read>';
+	while (Date.now() < operationDeadline) {
+		value = await input.inputValue({ timeout: commandTimeout(deadline) });
+		if (matches(value)) {
+			return;
+		}
+		await delay(pollIntervalMs);
 	}
+	throw new Error(`Unexpected folder dialog value ${JSON.stringify(value)}`);
 }
 
 async function createGitRepository(folderPath: string): Promise<void> {
 	const runGit = (...args: string[]) =>
-		promisify(execFile)('git', args, { cwd: folderPath });
+		promisify(execFile)('git', args, {
+			cwd: folderPath,
+			timeout: 30_000,
+		});
 	await runGit('init', '--quiet');
 	await runGit(
 		'-c', 'user.name=Hucode Smoke',
