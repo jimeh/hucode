@@ -48,7 +48,7 @@
 		{
 			"path": "src/vs/code/browser/workbench/workbench.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode explicitly keeps secret storage browser-local when non-secret user data is server-authoritative",
+			"reason": "Hucode explicitly keeps secret storage browser-local when non-secret user data is server-authoritative, and opens new windows from Omni pages in the regular workbench",
 			"upstream": {
 				"path": "src/vs/code/browser/workbench/workbench.ts",
 				"lastSyncedBaseline": "1.147.0",
