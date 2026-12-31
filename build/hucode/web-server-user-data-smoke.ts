@@ -833,31 +833,38 @@ async function exerciseServerPathsInWindowsBrowser(
 	}
 }
 
-/** Adds a project with the Add Project button and its folder dialog. */
+/** Adds a project with the landing's Add Project button and folder dialog. */
 async function addProjectThroughDialog(
 	page: Page,
 	rootPath: string,
 	deadline: number
 ): Promise<void> {
-	const section = page.locator(
-		'.monaco-list-row:has(.hucode-project-switcher-section)'
-	).filter({ hasText: 'Projects' });
-	await section.hover({ timeout: commandTimeout(deadline) });
-	await section.getByRole('button', { name: 'Add Project' })
+	await page.locator('.hucode-omni-host-empty-actions')
+		.getByRole('button', { name: 'Add Project' })
 		.click({ timeout: commandTimeout(deadline) });
 
 	const quickInput = page.locator('.quick-input-widget');
 	const input = quickInput.locator('input').first();
-	// The dialog fills in its start folder before it accepts another one.
-	await waitForInputValue(input, value => value.endsWith('/'), deadline);
+	const folderRow = (name: string): Locator => quickInput
+		.locator('.monaco-list-row')
+		.filter({ has: page.getByText(name, { exact: true }) });
+	// The dialog replaces the input when it has loaded its start folder.
+	await folderRow('..').waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
 	await input.fill(
 		`${path.dirname(rootPath)}/`,
 		{ timeout: commandTimeout(deadline) }
 	);
-	await quickInput.locator('.monaco-list-row')
-		.filter({ has: page.getByText(path.basename(rootPath), { exact: true }) })
-		.click({ timeout: commandTimeout(deadline) });
-	await waitForInputValue(input, value => value === `${rootPath}/`, deadline);
+	const targetRow = folderRow(path.basename(rootPath));
+	await targetRow.click({ timeout: commandTimeout(deadline) });
+	// The input changes before the list does. Until then, Enter would pick the
+	// same row again instead of accepting the folder.
+	await targetRow.waitFor({
+		state: 'hidden',
+		timeout: commandTimeout(deadline),
+	});
 	await input.press('Enter', { timeout: commandTimeout(deadline) });
 	await quickInput.waitFor({
 		state: 'hidden',
@@ -869,23 +876,6 @@ async function addProjectThroughDialog(
 		state: 'visible',
 		timeout: commandTimeout(deadline),
 	});
-}
-
-async function waitForInputValue(
-	input: Locator,
-	matches: (value: string) => boolean,
-	deadline: number
-): Promise<void> {
-	const operationDeadline = Date.now() + commandTimeout(deadline);
-	let value = '<not read>';
-	while (Date.now() < operationDeadline) {
-		value = await input.inputValue({ timeout: commandTimeout(deadline) });
-		if (matches(value)) {
-			return;
-		}
-		await delay(pollIntervalMs);
-	}
-	throw new Error(`Unexpected folder dialog value ${JSON.stringify(value)}`);
 }
 
 async function createGitRepository(folderPath: string): Promise<void> {
