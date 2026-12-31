@@ -33,18 +33,20 @@ export function getHucodeWebWorkspacePathname(
 }
 
 /**
- * Returns whether a workspace resource is on the connected server.
+ * Returns the URI of a folder to open, as a folder on the connected server when
+ * the Omni shell opens it from a server path.
  *
- * The Projects sidebar stores server paths, so the Omni shell uses `file` for
- * server folders. In every other page, including the workbenches that the shell
- * hosts, `file` means the browser's own file system.
+ * The Projects sidebar stores server paths, so the shell uses `file` for server
+ * folders. For workspace files, and on every other page, `file` means the
+ * browser's own file system.
  */
-export function isHucodeWebServerWorkspace(
+export function getHucodeWebFolderUri(
 	config: IWorkbenchConstructionOptions,
-	resource: URI
-): boolean {
-	return !!config.remoteAuthority && (
-		resource.scheme === Schemas.vscodeRemote ||
-		(resource.scheme === Schemas.file && isHucodeOmniWebConfiguration(config))
-	);
+	folderUri: URI
+): URI {
+	return config.remoteAuthority &&
+		folderUri.scheme === Schemas.file &&
+		isHucodeOmniWebConfiguration(config)
+		? folderUri.with({ scheme: Schemas.vscodeRemote, authority: config.remoteAuthority })
+		: folderUri;
 }

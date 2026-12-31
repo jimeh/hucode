@@ -22,7 +22,7 @@ import type { IWorkbenchConstructionOptions, IWorkspace, IWorkspaceProvider } fr
 import { AuthenticationSessionInfo } from '../../../workbench/services/authentication/browser/authenticationService.js';
 import type { IURLCallbackProvider } from '../../../workbench/services/url/browser/urlService.js';
 import { resolveHucodeWebWorkbenchCreate } from './hucodeWebWorkbenchEntrypoint.js';
-import { getHucodeWebWorkspacePathname, isHucodeWebServerWorkspace } from './hucodeWebWorkspaceOpen.js';
+import { getHucodeWebFolderUri, getHucodeWebWorkspacePathname } from './hucodeWebWorkspaceOpen.js';
 import { isHucodeServerUserDataConfiguration } from '../../../platform/environment/common/hucodeWebConfiguration.js';
 import { create } from '../../../workbench/workbench.web.main.internal.js';
 
@@ -529,7 +529,7 @@ class WorkspaceProvider implements IWorkspaceProvider {
 
 		// Folder
 		else if (isFolderToOpen(workspace)) {
-			const queryParamFolder = this.encodeWorkspacePath(workspace.folderUri);
+			const queryParamFolder = this.encodeWorkspacePath(getHucodeWebFolderUri(this.config, workspace.folderUri));
 			targetHref = `${document.location.origin}${pathname}?${WorkspaceProvider.QUERY_PARAM_FOLDER}=${queryParamFolder}`;
 		}
 
@@ -548,7 +548,7 @@ class WorkspaceProvider implements IWorkspaceProvider {
 	}
 
 	private encodeWorkspacePath(uri: URI): string {
-		if (isHucodeWebServerWorkspace(this.config, uri)) {
+		if (this.config.remoteAuthority && uri.scheme === Schemas.vscodeRemote) {
 
 			// when connected to a remote and having a folder
 			// or workspace for that remote, only use the path

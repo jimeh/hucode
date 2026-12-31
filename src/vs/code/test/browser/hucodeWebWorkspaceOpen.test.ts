@@ -12,8 +12,8 @@ import { IHucodeWebWorkbenchConfiguration } from
 import type { IWorkbenchConstructionOptions } from
 	'../../../workbench/browser/web.api.js';
 import {
+	getHucodeWebFolderUri,
 	getHucodeWebWorkspacePathname,
-	isHucodeWebServerWorkspace,
 } from '../../browser/workbench/hucodeWebWorkspaceOpen.js';
 
 type HucodeWebConstructionOptions =
@@ -50,27 +50,25 @@ suite('HucodeWebWorkspaceOpen', () => {
 		});
 	});
 
-	test('treats file resources as server folders only in the Omni shell', () => {
-		const resources = [
-			URI.file('/repo'),
-			URI.parse('vscode-remote://server:8080/repo'),
-			URI.parse('vscode-vfs://github/owner/repo'),
-		];
-		const schemesOnServer = (config: HucodeWebConstructionOptions) => {
-			const onServer = resources.filter(resource => isHucodeWebServerWorkspace(config, resource));
-			return onServer.map(resource => resource.scheme);
-		};
+	test('reads file folders as server folders only in the Omni shell', () => {
+		const folder = URI.file('/repo');
+		const open = (config: HucodeWebConstructionOptions, uri: URI) =>
+			getHucodeWebFolderUri(config, uri).toString(true);
 
 		assert.deepStrictEqual({
-			regular: schemesOnServer(regular),
-			shell: schemesOnServer(shell),
-			hosted: schemesOnServer(hosted),
-			withoutServer: schemesOnServer({ ...shell, remoteAuthority: undefined }),
+			shell: open(shell, folder),
+			hosted: open(hosted, folder),
+			regular: open(regular, folder),
+			withoutServer: open({ ...shell, remoteAuthority: undefined }, folder),
+			remoteInShell: open(shell, URI.parse('vscode-remote://server:8080/repo')),
+			virtualInShell: open(shell, URI.parse('vscode-vfs://github/owner/repo')),
 		}, {
-			regular: ['vscode-remote'],
-			shell: ['file', 'vscode-remote'],
-			hosted: ['vscode-remote'],
-			withoutServer: [],
+			shell: 'vscode-remote://server:8080/repo',
+			hosted: 'file:///repo',
+			regular: 'file:///repo',
+			withoutServer: 'file:///repo',
+			remoteInShell: 'vscode-remote://server:8080/repo',
+			virtualInShell: 'vscode-vfs://github/owner/repo',
 		});
 	});
 });
