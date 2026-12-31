@@ -115,7 +115,7 @@ import {
 	REFRESH_PROJECTS_COMMAND_ID,
 } from './projectSwitcherCommon.js';
 import {
-	IProjectSwitcherBackupRow,
+	getBackupRows,
 	ProjectSwitcherBackups,
 } from './projectSwitcherBackups.js';
 import { toggleProjectTreeItemCollapsed } from
@@ -1945,7 +1945,10 @@ export class ProjectSwitcherWidget extends Disposable {
 	private renderProjectsNow(projects: readonly ProjectRecord[]): void {
 		this.captureTreeExpansionState();
 		let model = this.buildRoots(projects);
-		if (this.backups?.update(this.getBackupRows(model.itemsById))) {
+		if (this.backups?.update(getBackupRows(
+			model.itemsById.values(),
+			this.omniHostedWorkspaceState.instances
+		))) {
 			model = this.buildRoots(projects);
 		}
 		const { roots, itemsById } = model;
@@ -1960,32 +1963,6 @@ export class ProjectSwitcherWidget extends Disposable {
 		}
 		this.updateEmptyState();
 		this.layout(this.width, this.height);
-	}
-
-	private getBackupRows(
-		itemsById: ReadonlyMap<string, ProjectSwitcherItem>
-	): readonly IProjectSwitcherBackupRow[] {
-		const reports = new Map(this.omniHostedWorkspaceState.instances.map(
-			instance => [instance.instanceId, instance.hasUnsavedEdits]
-		));
-		const rows: IProjectSwitcherBackupRow[] = [];
-		for (const item of itemsById.values()) {
-			if (!(isWorktreeItem(item) || isRetainedWorkbenchItem(item)) ||
-				item.desktopOwnershipLocation === 'another-omni' ||
-				item.desktopOwnershipLocation === 'regular') {
-				continue;
-			}
-			const instanceId = item.hostedWorkbenchInstanceId;
-			rows.push({
-				path: item.worktreePath,
-				instanceId,
-				state: item.hostedWorkbenchState,
-				hasUnsavedEdits: instanceId === undefined
-					? undefined
-					: reports.get(instanceId),
-			});
-		}
-		return rows;
 	}
 
 	private beginPrimaryPointerInteraction(event: PointerEvent): void {

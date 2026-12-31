@@ -358,6 +358,11 @@ suite('Remove Worktree', () => {
 				backups: [path],
 				isPathCaseSensitive: false,
 			}),
+			noReportInOtherCase: await check({
+				reports: { [path.toUpperCase()]: undefined },
+				backups: [path.toUpperCase()],
+				isPathCaseSensitive: false,
+			}),
 			noReport: await check({
 				reports: { [path]: undefined },
 				backups: [path],
@@ -374,6 +379,7 @@ suite('Remove Worktree', () => {
 			liveClean: [false],
 			otherCaseHosted: [true, lookup],
 			sameFolderInOtherCase: [false],
+			noReportInOtherCase: [true, `backups of ${path.toUpperCase()}`],
 			noReport: [true, lookup],
 			notHosted: [true, lookup],
 			nothing: [false, lookup],

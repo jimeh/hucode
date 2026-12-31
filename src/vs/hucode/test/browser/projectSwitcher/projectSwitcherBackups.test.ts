@@ -7,11 +7,17 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
+import { URI } from '../../../../base/common/uri.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import {
+	getBackupRows,
 	IProjectSwitcherBackupRow,
 	ProjectSwitcherBackups,
 } from '../../../browser/projectSwitcher/projectSwitcherBackups.js';
+import {
+	buildProjectSwitcherTreeModel,
+	isWorktreeItem,
+} from '../../../common/projectSwitcher/projectSwitcherTreeModel.js';
 
 suite('ProjectSwitcherBackups', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -66,6 +72,62 @@ suite('ProjectSwitcherBackups', () => {
 			},
 		};
 	}
+
+	test('keeps the mark of a workbench that spells its folder differently',
+		async () => {
+			const { backups, paths, answer } = createHarness();
+			const build = (hasUnsavedEdits?: boolean) => {
+				const instances = [{
+					instanceId: 'instance',
+					projectId: 'repo',
+					worktreePath: '/repo/Foo',
+					state: hasUnsavedEdits ? 'loaded' as const : 'dormant' as const,
+					visible: false,
+					focused: false,
+					hasUnsavedEdits,
+				}];
+				const { itemsById } = buildProjectSwitcherTreeModel({
+					projects: [{
+						id: 'repo',
+						label: 'repo',
+						rootUri: URI.file('/repo'),
+						pinned: false,
+						order: 0,
+						worktreeState: 'current',
+						worktrees: [{
+							path: '/repo/foo',
+							label: 'foo',
+							isMain: false,
+							isDetached: false,
+						}],
+					}],
+					collapsedProjectIds: new Set(),
+					getPathLabel: path => path,
+					isOmniWindow: true,
+					isPathCaseSensitive: false,
+					workbenchesWithBackups: backups.workbenchesWithBackups,
+					hostedWorkspaceState: {
+						activeInstanceId: undefined,
+						projectsSidebarVisible: true,
+						projectSwitcherCanGoBack: false,
+						projectSwitcherCanGoForward: false,
+						instances,
+					},
+				});
+				backups.update(getBackupRows(itemsById.values(), instances));
+				return [...itemsById.values()].filter(isWorktreeItem)
+					.map(item => [item.worktreePath, item.unsavedEdits]);
+			};
+			const loaded = build(true);
+			build(); // suspended
+			// The folder of the backups is named after the workbench's path.
+			await answer(-1, paths().at(-1)!.filter(path => path === '/repo/Foo'));
+
+			assert.deepStrictEqual({ loaded, suspended: build() }, {
+				loaded: [['/repo/foo', 'live']],
+				suspended: [['/repo/foo', 'backup']],
+			});
+		});
 
 	test('looks up rows without a report, and only when they changed',
 		async () => {

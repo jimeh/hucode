@@ -262,7 +262,10 @@ export interface IProjectSwitcherTreeModelOptions {
 	readonly omniSectionOrder?: readonly ProjectSwitcherOmniSection[];
 	readonly gitWorktreeObservations?: readonly GitWorktreeTargetObservation[];
 	readonly showWorktreePaths?: boolean;
-	/** Paths, as the rows spell them, of workbenches known to have backups. */
+	/**
+	 * Folders known to have backups. A folder with a hosted workbench is spelled
+	 * like that workbench does, because its backups are stored under that path.
+	 */
 	readonly workbenchesWithBackups?: ReadonlySet<string>;
 	/**
 	 * Whether folders can differ only in the case of their paths. Defaults to
@@ -274,6 +277,7 @@ export interface IProjectSwitcherTreeModelOptions {
 /** The options, with the hosted state indexed once for all rows. */
 interface IProjectSwitcherTreeModelInput
 	extends IProjectSwitcherTreeModelOptions {
+	readonly isPathCaseSensitive: boolean;
 	readonly instancesByPath: PathIndex<IHucodeHostedWorkbenchInstance>;
 	readonly ownershipsByPath: PathIndex<IHucodeDesktopWorkbenchOwnershipState>;
 	/** Compares folder paths like the shell does. */
@@ -576,6 +580,7 @@ export function buildProjectSwitcherTreeModel(
 	const isPathCaseSensitive = modelOptions.isPathCaseSensitive ?? isLinux;
 	const options: IProjectSwitcherTreeModelInput = {
 		...modelOptions,
+		isPathCaseSensitive,
 		instancesByPath: new PathIndex(
 			instances,
 			instance => instance.worktreePath,
@@ -1025,7 +1030,9 @@ function getUnsavedEdits(
 	if (instance?.hasUnsavedEdits !== undefined) {
 		return instance.hasUnsavedEdits ? 'live' : undefined;
 	}
-	return options.workbenchesWithBackups?.has(path) ? 'backup' : undefined;
+	return options.workbenchesWithBackups?.has(instance?.worktreePath ?? path)
+		? 'backup'
+		: undefined;
 }
 
 function combineUnsavedEdits(
@@ -1066,12 +1073,15 @@ function getMissingHostedWorkbenchInstances(
 		return [];
 	}
 
+	const worktrees = new PathIndex(
+		project.worktrees,
+		worktree => worktree.path,
+		options.isPathCaseSensitive
+	);
 	return options.hostedWorkspaceState.instances.filter(instance =>
 		instance.projectId === project.id &&
 		instance.state !== 'crashed' &&
 		instance.state !== 'unloaded' &&
-		!project.worktrees.some(worktree =>
-			options.isSameFolder(worktree.path, instance.worktreePath)
-		)
+		!worktrees.get(instance.worktreePath)
 	);
 }

@@ -52,14 +52,16 @@ export async function hasUnsavedWorktreeEdits(
 ): Promise<boolean> {
 	try {
 		const { instances } = await shellService.getState();
-		const reported = new PathIndex(
+		const instance = new PathIndex(
 			instances,
-			instance => instance.worktreePath,
+			candidate => candidate.worktreePath,
 			isPathCaseSensitive
-		).get(worktreePath)?.hasUnsavedEdits;
-		return reported ??
-			(await shellService.getWorkbenchesWithBackups([worktreePath]))
-				.length > 0;
+		).get(worktreePath);
+		// Backups are stored under the path as the workbench spells it.
+		return instance?.hasUnsavedEdits ??
+			(await shellService.getWorkbenchesWithBackups([
+				instance?.worktreePath ?? worktreePath,
+			])).length > 0;
 	} catch (error) {
 		logService.warn(
 			`[ProjectSwitcher] Failed to check "${worktreePath}" for unsaved edits: ${error}`

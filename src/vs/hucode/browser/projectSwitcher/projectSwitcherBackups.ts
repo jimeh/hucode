@@ -6,16 +6,53 @@
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
 import { ILogService } from '../../../platform/log/common/log.js';
-import { HucodeHostedWorkbenchLifecycleState } from
-	'../../common/omniWindow.js';
+import {
+	HucodeHostedWorkbenchLifecycleState,
+	IHucodeHostedWorkbenchInstance,
+} from '../../common/omniWindow.js';
+import {
+	isRetainedWorkbenchItem,
+	isWorktreeItem,
+	ProjectSwitcherItem,
+} from '../../common/projectSwitcher/projectSwitcherTreeModel.js';
 
 /** One workbench row that is not open in another desktop window. */
 export interface IProjectSwitcherBackupRow {
+	/** The folder as its hosted workbench spells it, if it has one. */
 	readonly path: string;
 	readonly instanceId: string | undefined;
 	readonly state: HucodeHostedWorkbenchLifecycleState | undefined;
 	/** What the loaded workbench reports, or undefined without a report. */
 	readonly hasUnsavedEdits: boolean | undefined;
+}
+
+/** Returns the rows of workbenches that are not open in another window. */
+export function getBackupRows(
+	items: Iterable<ProjectSwitcherItem>,
+	instances: readonly IHucodeHostedWorkbenchInstance[]
+): readonly IProjectSwitcherBackupRow[] {
+	const instancesById = new Map(instances.map(
+		instance => [instance.instanceId, instance]
+	));
+	const rows: IProjectSwitcherBackupRow[] = [];
+	for (const item of items) {
+		if (!(isWorktreeItem(item) || isRetainedWorkbenchItem(item)) ||
+			item.desktopOwnershipLocation === 'another-omni' ||
+			item.desktopOwnershipLocation === 'regular') {
+			continue;
+		}
+		const instanceId = item.hostedWorkbenchInstanceId;
+		const instance = instanceId === undefined
+			? undefined
+			: instancesById.get(instanceId);
+		rows.push({
+			path: instance?.worktreePath ?? item.worktreePath,
+			instanceId,
+			state: item.hostedWorkbenchState,
+			hasUnsavedEdits: instance?.hasUnsavedEdits,
+		});
+	}
+	return rows;
 }
 
 /**
@@ -43,7 +80,7 @@ export class ProjectSwitcherBackups extends Disposable {
 		super();
 	}
 
-	/** The paths of rows that are known to have backups. */
+	/** The `path` of each row that is known to have backups. */
 	get workbenchesWithBackups(): ReadonlySet<string> {
 		return this._workbenchesWithBackups;
 	}
