@@ -781,6 +781,7 @@ async function exerciseServerPathsInWindowsBrowser(
 		{ label, state: 'active', active: true },
 	]);
 	const folderFrame = await waitForHostedFrame(page, folderPath, deadline);
+	await waitForWelcomePageFocus(folderFrame, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		getWorkbenchRow(page, label),
@@ -810,6 +811,7 @@ async function exerciseServerPathsInWindowsBrowser(
 		timeout: Math.min(workbenchStatePhaseTimeoutMs, remainingTime(deadline)),
 	});
 	const projectFrame = await waitForHostedFrame(page, projectPath, deadline);
+	await waitForWelcomePageFocus(projectFrame, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		worktreeRow('loaded'),
@@ -874,12 +876,7 @@ async function suspendCaseVariantInWindowsBrowser(
 	]);
 	const inactiveFrame = await waitForHostedFrame(page, inactivePath, deadline);
 	const activeFrame = await waitForHostedFrame(page, activePath, deadline);
-	// The Welcome page takes the focus when it has loaded, which closes a menu
-	// that is open in the shell.
-	await activeFrame.locator('.gettingStartedContainer:focus-within').waitFor({
-		state: 'visible',
-		timeout: commandTimeout(deadline),
-	});
+	await waitForWelcomePageFocus(activeFrame, deadline);
 
 	await runRowContextMenuAction(
 		page,
@@ -995,6 +992,22 @@ async function openWorkbenchRowInNewWindow(
 		.first()
 		.waitFor({ state: 'visible', timeout: commandTimeout(deadline) });
 	await popup.close();
+}
+
+/**
+ * Waits until the Welcome page of an active workbench that has just opened has
+ * the focus. It takes the focus when it has loaded, which closes a menu that is
+ * open in the shell. A workbench that was in the background does not give its
+ * Welcome page the focus again.
+ */
+async function waitForWelcomePageFocus(
+	frame: Frame,
+	deadline: number
+): Promise<void> {
+	await frame.locator('.gettingStartedContainer:focus-within').waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
 }
 
 /** Runs an action from the context menu of a Projects row. */
