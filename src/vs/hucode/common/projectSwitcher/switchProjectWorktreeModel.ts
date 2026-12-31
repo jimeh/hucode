@@ -24,6 +24,8 @@ import { ProjectRecord, WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
 import { getProjectFolderPath } from
 	'../../../platform/projectManager/common/projectFolderPath.js';
+import { getProjectManagerPathComparisonKey } from
+	'../../../platform/projectManager/common/projectManagerState.js';
 import {
 	DEFAULT_PROJECT_SWITCHER_OMNI_SECTION_ORDER,
 	ProjectSwitcherOmniSection,
@@ -33,20 +35,24 @@ import { IHucodeHostedWorkspaceState } from '../omniWindow.js';
 /** Builds the identity-free hosted navigation projection owned by the shell. */
 export function createHucodeHostedNavigationSnapshot(
 	state: IHucodeHostedWorkspaceState,
+	isPathCaseSensitive: boolean,
 	projects?: readonly ProjectRecord[]
 ): IHucodeHostedNavigationSnapshot {
+	const toPathKey = (path: string) =>
+		getProjectManagerPathComparisonKey(path, isPathCaseSensitive);
 	const instancesByPath = new Map(state.instances.map(instance => [
-		instance.worktreePath,
+		toPathKey(instance.worktreePath),
 		instance,
 	]));
-	const retainedPaths = new Set<string>();
+	const retainedPathKeys = new Set<string>();
 	const targets: IHucodeHostedNavigationTarget[] = [];
 
 	for (const record of (state.retainedWorkbenches ?? [])
 		.toSorted((a, b) => a.order - b.order)) {
 		const path = getProjectFolderPath(URI.revive(record.folderUri));
-		retainedPaths.add(path);
-		const instance = instancesByPath.get(path);
+		const pathKey = toPathKey(path);
+		retainedPathKeys.add(pathKey);
+		const instance = instancesByPath.get(pathKey);
 		const lifecycleState = instance?.state ??
 			(record.folderStatus === 'missing'
 				? 'missing'
@@ -64,7 +70,7 @@ export function createHucodeHostedNavigationSnapshot(
 	}
 
 	for (const [order, instance] of state.instances.entries()) {
-		if (retainedPaths.has(instance.worktreePath)) {
+		if (retainedPathKeys.has(toPathKey(instance.worktreePath))) {
 			continue;
 		}
 		const lifecycleState = instance.state === 'restore-pending'
@@ -114,6 +120,7 @@ export function createHucodeHostedNavigationSnapshot(
  */
 export async function createHucodeHostedNavigationSnapshotWithCatalog(
 	getState: () => IHucodeHostedWorkspaceState,
+	isPathCaseSensitive: boolean,
 	getProjects: (() => Promise<readonly ProjectRecord[]>) | undefined,
 	onCatalogError?: (error: unknown) => void
 ): Promise<IHucodeHostedNavigationSnapshot> {
@@ -123,7 +130,11 @@ export async function createHucodeHostedNavigationSnapshotWithCatalog(
 	} catch (error) {
 		onCatalogError?.(error);
 	}
-	return createHucodeHostedNavigationSnapshot(getState(), projects);
+	return createHucodeHostedNavigationSnapshot(
+		getState(),
+		isPathCaseSensitive,
+		projects
+	);
 }
 
 /** Revives the optional shell-owned catalog for hosted switcher rendering. */
@@ -167,8 +178,7 @@ export function sortProjectSwitcherNavigationHistory(
 	targetsEqual: (
 		a: IProjectSwitcherSelectionTarget,
 		b: IProjectSwitcherSelectionTarget
-	) => boolean = (a, b) => a.projectId === b.projectId &&
-		a.worktreePath === b.worktreePath
+	) => boolean
 ): IProjectSwitcherSelectionTarget[] {
 	const sorted = [...entries]
 		.sort((a, b) => a.lastVisitedAt - b.lastVisitedAt);

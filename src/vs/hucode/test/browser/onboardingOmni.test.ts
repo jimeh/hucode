@@ -16,6 +16,7 @@ import { INotificationService } from '../../../platform/notification/common/noti
 import { IProjectManagerService, ProjectRecord } from '../../../platform/projectManager/common/projectManager.js';
 import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
 import { IHucodeShellControllerService } from '../../../platform/window/common/hucodeShellControllerService.js';
+import { IWorkbenchEnvironmentService } from '../../../workbench/services/environment/common/environmentService.js';
 import { HucodeOnboardingOpenRequest, HucodeOnboardingOpenResult, HucodeOnboardingTarget } from '../../../platform/window/common/hucodeOnboardingHandoff.js';
 import { USLayoutResolvedKeybinding } from '../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { MockKeybindingService } from '../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -49,6 +50,7 @@ suite('OnboardingOmniAuthority', () => {
 			getProjects: async () => options.project ? [options.project] : [],
 			addProject: async () => { if (!options.project) { throw new Error('discovery failed'); } return options.project; },
 		});
+		instantiation.stub(IWorkbenchEnvironmentService, {});
 		instantiation.stub(IQuickInputService, { pick: async () => undefined });
 		instantiation.stub(INotificationService, {
 			info: message => { notifications.push(String(message)); },

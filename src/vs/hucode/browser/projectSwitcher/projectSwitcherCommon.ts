@@ -16,6 +16,8 @@ import { getHucodeServerPathCaseSensitive } from
 import { ILabelService } from '../../../platform/label/common/label.js';
 import { WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
+import { projectManagerPathsEqual } from
+	'../../../platform/projectManager/common/projectManagerState.js';
 import type { IBrowserWorkbenchEnvironmentService } from
 	'../../../workbench/services/environment/browser/environmentService.js';
 import type { IWorkbenchEnvironmentService } from
@@ -74,6 +76,13 @@ export const RENAME_PROJECT_COMMAND_ID =
 export const RENAME_WORKTREE_COMMAND_ID =
 	'hucode.projectSwitcher.renameWorktree';
 
+/** Only the web environment service has options. */
+function getWebOptions(
+	environmentService: IWorkbenchEnvironmentService
+): IBrowserWorkbenchEnvironmentService['options'] {
+	return (environmentService as IBrowserWorkbenchEnvironmentService).options;
+}
+
 /**
  * Returns whether folders can differ only in the case of their paths. On the
  * web that depends on the server, not on the system of the browser.
@@ -81,15 +90,24 @@ export const RENAME_WORKTREE_COMMAND_ID =
 export function isFolderPathCaseSensitive(
 	environmentService: IWorkbenchEnvironmentService
 ): boolean {
-	return isWeb
-		? getHucodeServerPathCaseSensitive(
-			(environmentService as IBrowserWorkbenchEnvironmentService).options
-		)
-		: isLinux;
+	const options = getWebOptions(environmentService);
+	return options ? getHucodeServerPathCaseSensitive(options) : isLinux;
 }
 
-export function pathsEqual(pathA: string, pathB: string): boolean {
-	return isEqual(pathA, pathB, !isLinux);
+/** Returns whether two paths are the same folder on the system that holds it. */
+export type FolderPathComparer = (pathA: string, pathB: string) => boolean;
+
+/** Creates the comparer for project, worktree and workbench folder paths. */
+export function createFolderPathComparer(
+	environmentService: IWorkbenchEnvironmentService
+): FolderPathComparer {
+	const isCaseSensitive = isFolderPathCaseSensitive(environmentService);
+	// The server and the web shell compare lowercased paths. `isEqual()` treats
+	// a few non-ASCII letters differently.
+	return getWebOptions(environmentService)
+		? (pathA, pathB) =>
+			projectManagerPathsEqual(pathA, pathB, isCaseSensitive)
+		: (pathA, pathB) => isEqual(pathA, pathB, !isCaseSensitive);
 }
 
 /**

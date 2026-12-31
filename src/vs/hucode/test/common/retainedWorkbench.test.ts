@@ -285,12 +285,14 @@ suite('RetainedWorkbench', () => {
 			{ worktreePath: '/repos/active', lastActiveAt: 20 },
 			{ worktreePath: '/repos/new', lastActiveAt: 30 },
 		];
+		const pathsEqual = (a: string, b: string) => a === b;
 
 		assert.deepStrictEqual(
 			createHostedWorkbenchRestorePlan(
 				candidates,
 				'/repos/active',
-				'active'
+				'active',
+				pathsEqual
 			),
 			{
 				eager: [candidates[1]],
@@ -298,14 +300,20 @@ suite('RetainedWorkbench', () => {
 			}
 		);
 		assert.deepStrictEqual(
-			createHostedWorkbenchRestorePlan(candidates, undefined, 'none'),
+			createHostedWorkbenchRestorePlan(
+				candidates,
+				undefined,
+				'none',
+				pathsEqual
+			),
 			{ eager: [], dormant: candidates }
 		);
 		assert.deepStrictEqual(
 			createHostedWorkbenchRestorePlan(
 				candidates,
 				'/repos/active',
-				'all'
+				'all',
+				pathsEqual
 			).eager.map(candidate => candidate.worktreePath),
 			['/repos/active', '/repos/old', '/repos/new']
 		);

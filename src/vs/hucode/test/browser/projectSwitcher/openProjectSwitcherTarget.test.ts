@@ -184,6 +184,35 @@ suite('OpenProjectSwitcherTarget', () => {
 		]);
 	});
 
+	test('finds the project worktree by the letter-case rule of the server',
+		async () => {
+			const opened: Record<string, string[]> = {};
+			for (const serverPathCaseSensitive of [true, false]) {
+				const calls: string[] = [];
+				await openProjectSwitcherTargetInWindow(
+					{ worktreePath: '/Repo' },
+					projectManager(calls),
+					environment({
+						isOmniWindow: true,
+						options: {
+							hucodeServerPathCaseSensitive:
+								serverPathCaseSensitive,
+						},
+					} as Partial<IWorkbenchEnvironmentService>),
+					shell(calls, false),
+					host(calls)
+				);
+				opened[String(serverPathCaseSensitive)] = calls.filter(call =>
+					call.startsWith('openWorkspace'));
+			}
+
+			assert.deepStrictEqual(opened, {
+				true: ['openWorkspace:/Repo:undefined'],
+				false: ['openWorkspace:/repo:project'],
+			});
+		}
+	);
+
 	test('hosted navigation never consults the privileged shell service',
 		async () => {
 			const calls: string[] = [];

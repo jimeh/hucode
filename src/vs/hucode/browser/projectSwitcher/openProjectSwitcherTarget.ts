@@ -26,7 +26,7 @@ import {
 	IProjectSwitcherSelectionTarget,
 } from
 	'../../common/projectSwitcher/switchProjectWorktreeModel.js';
-import { pathsEqual } from './projectSwitcherCommon.js';
+import { createFolderPathComparer } from './projectSwitcherCommon.js';
 
 const hostedShellCapabilityUnavailable = localize(
 	'hostedShellCapabilityUnavailable',
@@ -94,7 +94,7 @@ export async function openProjectSwitcherTargetInWindow(
 		canonicalTarget = canonicalizeProjectSwitcherTarget(
 			target,
 			await projectManagerService.getProjects(),
-			pathsEqual
+			createFolderPathComparer(environmentService)
 		);
 	} catch (error) {
 		onUnexpectedError(error);

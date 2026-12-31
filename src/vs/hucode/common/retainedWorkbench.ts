@@ -406,7 +406,7 @@ export function createHostedWorkbenchRestorePlan(
 	candidates: readonly IHucodeHostedWorkbenchRestoreCandidate[],
 	activeWorktreePath: string | undefined,
 	policy: HucodeHostedWorkbenchRestorePolicy,
-	pathsEqual: (a: string, b: string) => boolean = (a, b) => a === b,
+	pathsEqual: (a: string, b: string) => boolean,
 ): IHucodeHostedWorkbenchRestorePlan {
 	const deduplicated: IHucodeHostedWorkbenchRestoreCandidate[] = [];
 	for (const candidate of candidates) {

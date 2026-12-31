@@ -586,6 +586,7 @@ export class HucodeShellMainService extends Disposable
 			getNavigationSnapshot: async () =>
 				createHucodeHostedNavigationSnapshotWithCatalog(
 					() => controller.getState(),
+					true,
 					() => this.projectManagerMainService.getProjects(),
 					error => this.logService.warn(
 						'[hucode] Hosted navigation catalog is unavailable; ' +

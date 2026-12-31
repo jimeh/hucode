@@ -9,10 +9,12 @@ import { IDialogService, IFileDialogService } from '../../../platform/dialogs/co
 import { IProjectManagerService } from '../../../platform/projectManager/common/projectManager.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
+import { IWorkbenchEnvironmentService } from '../../../workbench/services/environment/common/environmentService.js';
 import { IHucodeShellControllerService } from '../../../platform/window/common/hucodeShellControllerService.js';
 import { pickProjectSwitcherFolder, resolveOnboardingFolderTarget } from '../projectSwitcher/projectSwitcherOperations.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import {
+	createFolderPathComparer,
 	QUICK_SWITCH_LOADED_WORKTREE_COMMAND_ID,
 	SWITCH_NEXT_LOADED_WORKTREE_COMMAND_ID,
 	SWITCH_PREVIOUS_LOADED_WORKTREE_COMMAND_ID,
@@ -48,6 +50,7 @@ export class OnboardingOmniAuthority implements IOnboardingOmniAuthority {
 		@IHucodeShellControllerService private readonly shellService: IHucodeShellControllerService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) { }
 
 	snapshot(): OnboardingOmniSnapshot {
@@ -82,7 +85,7 @@ export class OnboardingOmniAuthority implements IOnboardingOmniAuthority {
 			if (selected.kind === 'failed') { throw selected.error; }
 			if (selected.kind === 'cancelled') { return; }
 			const projects = await this.projectManagerService.getProjects();
-			let target = resolveOnboardingFolderTarget(selected.folder, projects, selected.project);
+			let target = resolveOnboardingFolderTarget(selected.folder, projects, selected.project, createFolderPathComparer(this.environmentService));
 			if (!target) {
 				const project = selected.project ?? projects.find(candidate => candidate.rootUri.toString() === selected.folder.toString());
 				const picked = await this.quickInputService.pick((project?.worktrees ?? []).map(worktree => ({ label: worktree.path, worktree })), { placeHolder: localize('onboarding.pickWorktree', "Choose a worktree to open") });

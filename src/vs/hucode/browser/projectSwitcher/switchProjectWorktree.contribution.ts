@@ -93,9 +93,10 @@ import {
 } from
 	'../omniProjectsSidebarActions.js';
 import {
+	createFolderPathComparer,
+	FolderPathComparer,
 	getProjectFolderPathLabel,
 	getWorktreeDisplayLabel,
-	pathsEqual,
 	QUICK_SWITCH_LOADED_WORKTREE_COMMAND_ID,
 	QUICK_SWITCH_LOADED_WORKTREE_CONTEXT_KEY,
 	QUICK_SWITCH_LOADED_WORKTREE_NAVIGATE_NEXT_COMMAND_ID,
@@ -184,7 +185,8 @@ function getSwitchWorktreePicks(
 	projects: readonly ProjectRecord[],
 	activeWorktreePath: string | undefined,
 	loadedWorktrees: readonly ILoadedWorkbenchWorktree[],
-	labelService: ILabelService
+	labelService: ILabelService,
+	pathsEqual: FolderPathComparer
 ): SwitchWorktreeQuickPick[] {
 	const picks: SwitchWorktreeQuickPick[] = [];
 	const logicalTargets = getVisualProjectWorktreeTargets(projects);
@@ -237,7 +239,8 @@ function getSwitchWorktreePicks(
 function getRetainedWorkbenchPicks(
 	state: IHucodeHostedWorkspaceState | undefined,
 	activeWorktreePath: string | undefined,
-	labelService: ILabelService
+	labelService: ILabelService,
+	pathsEqual: FolderPathComparer
 ): SwitchWorktreeQuickPick[] {
 	if (!state) {
 		return [];
@@ -319,6 +322,7 @@ export function getCombinedSwitchWorkbenchPicks(
 	activeWorktreePath: string | undefined,
 	loadedWorktrees: readonly ILoadedWorkbenchWorktree[],
 	labelService: ILabelService,
+	pathsEqual: FolderPathComparer,
 	sectionOrder: readonly ProjectSwitcherOmniSection[] =
 		DEFAULT_PROJECT_SWITCHER_OMNI_SECTION_ORDER,
 	navigationSnapshot?: IHucodeHostedNavigationSnapshot
@@ -331,7 +335,8 @@ export function getCombinedSwitchWorkbenchPicks(
 		projects,
 		activeWorktreePath,
 		loadedWorktrees,
-		labelService
+		labelService,
+		pathsEqual
 	).map(pick => {
 		const instance = state?.instances.find(candidate =>
 			pathsEqual(candidate.worktreePath, pick.worktreePath)
@@ -365,9 +370,15 @@ export function getCombinedSwitchWorkbenchPicks(
 			? getRetainedWorkbenchPicksFromNavigationSnapshot(
 				navigationSnapshot,
 				activeWorktreePath,
-				labelService
+				labelService,
+				pathsEqual
 			)
-			: getRetainedWorkbenchPicks(state, activeWorktreePath, labelService),
+			: getRetainedWorkbenchPicks(
+				state,
+				activeWorktreePath,
+				labelService,
+				pathsEqual
+			),
 		projectPicks,
 		pathsEqual,
 		sectionOrder
@@ -381,21 +392,24 @@ export function getCombinedSwitchWorkbenchPicks(
 function getRetainedWorkbenchPicksFromNavigationSnapshot(
 	snapshot: IHucodeHostedNavigationSnapshot,
 	activeWorktreePath: string | undefined,
-	labelService: ILabelService
+	labelService: ILabelService,
+	pathsEqual: FolderPathComparer
 ): SwitchWorktreeQuickPick[] {
 	return snapshot.targets
 		.filter(target => target.section === 'workbenches')
 		.map(target => getRetainedWorkbenchPickFromNavigationTarget(
 			target,
 			activeWorktreePath,
-			labelService
+			labelService,
+			pathsEqual
 		));
 }
 
 function getRetainedWorkbenchPickFromNavigationTarget(
 	target: IHucodeHostedNavigationTarget,
 	activeWorktreePath: string | undefined,
-	labelService: ILabelService
+	labelService: ILabelService,
+	pathsEqual: FolderPathComparer
 ): SwitchWorktreeQuickPick {
 	const path = getProjectFolderPath(URI.revive(target.folderUri));
 	const label = target.label ?? basename(path);
@@ -693,6 +707,7 @@ async function switchAdjacentProjectWorktree(
 	const projectManagerService = accessor.get(IProjectManagerService);
 	const notificationService = accessor.get(INotificationService);
 	const environmentService = accessor.get(IWorkbenchEnvironmentService);
+	const pathsEqual = createFolderPathComparer(environmentService);
 	const workspaceContextService = accessor.get(IWorkspaceContextService);
 	const shellService = environmentService.isOmniShellWindow
 		? accessor.get(IHucodeShellControllerService)
@@ -795,6 +810,7 @@ async function switchLastActiveProjectWorktree(
 	const labelService = accessor.get(ILabelService);
 	const notificationService = accessor.get(INotificationService);
 	const environmentService = accessor.get(IWorkbenchEnvironmentService);
+	const pathsEqual = createFolderPathComparer(environmentService);
 	const workspaceContextService = accessor.get(IWorkspaceContextService);
 	const shellService = environmentService.isOmniShellWindow
 		? accessor.get(IHucodeShellControllerService)
@@ -845,6 +861,7 @@ async function switchLastActiveProjectWorktree(
 			activeWorktreePath,
 			loadedWorktrees,
 			labelService,
+			pathsEqual,
 			navigationSnapshot?.sectionOrder ??
 			omniState?.projectSwitcherSectionOrder,
 			navigationSnapshot
@@ -880,6 +897,7 @@ async function quickSwitchLoadedProjectWorktree(
 	const labelService = accessor.get(ILabelService);
 	const notificationService = accessor.get(INotificationService);
 	const environmentService = accessor.get(IWorkbenchEnvironmentService);
+	const pathsEqual = createFolderPathComparer(environmentService);
 	const workspaceContextService = accessor.get(IWorkspaceContextService);
 	const shellService = environmentService.isOmniShellWindow
 		? accessor.get(IHucodeShellControllerService)
@@ -937,6 +955,7 @@ async function quickSwitchLoadedProjectWorktree(
 			activeWorktreePath,
 			loadedWorktrees,
 			labelService,
+			pathsEqual,
 			navigationSnapshot?.sectionOrder ??
 			omniState?.projectSwitcherSectionOrder,
 			navigationSnapshot
@@ -1027,6 +1046,7 @@ registerAction2(class extends Action2 {
 		const labelService = accessor.get(ILabelService);
 		const notificationService = accessor.get(INotificationService);
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
 		const shellService = environmentService.isOmniShellWindow
 			? accessor.get(IHucodeShellControllerService)
@@ -1084,6 +1104,7 @@ registerAction2(class extends Action2 {
 				activeWorktreePath,
 				loadedWorktrees,
 				labelService,
+				pathsEqual,
 				navigationSnapshot?.sectionOrder ??
 				omniState?.projectSwitcherSectionOrder,
 				navigationSnapshot

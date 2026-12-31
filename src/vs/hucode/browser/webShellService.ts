@@ -2625,6 +2625,7 @@ export class WebHucodeShellController extends Disposable
 				const projectManager = this.navigationProjectManager;
 				return createHucodeHostedNavigationSnapshotWithCatalog(
 					() => this.getState(),
+					this.serverPathCaseSensitive,
 					projectManager
 						? () => projectManager.getProjects()
 						: undefined,
@@ -2781,7 +2782,10 @@ export class WebHucodeShellController extends Disposable
 				state: candidate.state,
 				visible: candidate.visible,
 			})),
-			navigationSnapshot: createHucodeHostedNavigationSnapshot(state),
+			navigationSnapshot: createHucodeHostedNavigationSnapshot(
+				state,
+				this.serverPathCaseSensitive
+			),
 		};
 	}
 

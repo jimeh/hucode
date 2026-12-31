@@ -170,19 +170,29 @@ suite('Remove Worktree', () => {
 	});
 
 	test('recognizes the current worktree removal guard', () => {
+		const pathsEqual = (a: string, b: string) => a === b;
 		assert.strictEqual(
 			isCurrentWorktreePath(
 				'/repo.worktrees/feature',
-				'/repo.worktrees/feature'
+				'/repo.worktrees/feature',
+				pathsEqual
 			),
 			true
 		);
 		assert.strictEqual(
-			isCurrentWorktreePath('/repo.worktrees/feature', '/repo'),
+			isCurrentWorktreePath(
+				'/repo.worktrees/feature',
+				'/repo',
+				pathsEqual
+			),
 			false
 		);
 		assert.strictEqual(
-			isCurrentWorktreePath('/repo.worktrees/feature', undefined),
+			isCurrentWorktreePath(
+				'/repo.worktrees/feature',
+				undefined,
+				pathsEqual
+			),
 			false
 		);
 	});
