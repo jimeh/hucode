@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { suite, test } from 'node:test';
+import { spawn } from 'child_process';
+import { once } from 'events';
+import { suite, test, type TestContext } from 'node:test';
 import {
 	assertLinuxOmniLifecycleObservation,
 	buildLinuxOmniSmokeArguments,
@@ -22,12 +24,37 @@ import {
 	resolveLinuxOmniExecutable,
 	runLinuxOmniBoundedProbe,
 	summarizeLinuxOmniRenderers,
+	terminateProcessGroup,
 } from '../../hucode/linux-omni-smoke.ts';
 import {
 	hostedWorkbenchSmokeCommands,
 	waitForHostedWorkbenchSmokeCommandCompletion,
 } from
 	'../../hucode/omni-hosted-command-smoke.ts';
+
+/**
+ * Starts a detached shell that dies on SIGTERM and one descendant running the
+ * script, and resolves once the script has printed its first output.
+ */
+async function startProcessGroup(t: TestContext, descendantScript: string) {
+	const leader = spawn(
+		'/bin/sh',
+		['-c', `(${descendantScript}) & wait`],
+		{ detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+	);
+	t.after(() => {
+		try {
+			process.kill(-leader.pid!, 'SIGKILL');
+		} catch {
+			// The group is gone, as expected.
+		}
+	});
+	let output = '';
+	leader.stdout.on('data', chunk => output += chunk);
+	const stdoutClosed = once(leader.stdout, 'close');
+	await once(leader.stdout, 'data');
+	return { leader, stdoutClosed, getOutput: () => output };
+}
 
 suite('Hucode Linux Omni lifecycle smoke', () => {
 	test('shares the hosted command contract with the serve-web smoke', () => {
@@ -252,6 +279,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('sanitizes inherited launch state without rerunning prelaunch', () => {
 		assert.deepStrictEqual(createLinuxOmniLaunchEnvironment({
+			ELECTRON_LOG_FILE: '/tmp/electron.log',
 			ELECTRON_RUN_AS_NODE: '1',
 			PATH: '/usr/bin',
 			VSCODE_ESM_ENTRYPOINT: 'out/main.js',
@@ -261,6 +289,42 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			VSCODE_SKIP_PRELAUNCH: '1',
 		});
 	});
+
+	test('kills a descendant that outlives its process group leader',
+		{ skip: process.platform === 'win32', timeout: 20_000 },
+		async t => {
+			// The descendant ignores SIGTERM and holds the leader's stdout, so
+			// stdout can close early only when the descendant is killed.
+			const { leader, stdoutClosed } = await startProcessGroup(
+				t,
+				'trap "" TERM; echo ready; exec sleep 60'
+			);
+
+			await terminateProcessGroup(leader, 500);
+			await stdoutClosed;
+
+			assert.strictEqual(leader.signalCode, 'SIGTERM');
+		}
+	);
+
+	test('lets a descendant finish its cleanup after the leader exits',
+		{ skip: process.platform === 'win32', timeout: 20_000 },
+		async t => {
+			const { leader, stdoutClosed, getOutput } = await startProcessGroup(
+				t,
+				'trap "echo restored; exit" TERM; echo ready; ' +
+					'while :; do sleep 60; done'
+			);
+
+			await terminateProcessGroup(leader);
+			await stdoutClosed;
+
+			assert.deepStrictEqual(
+				{ signal: leader.signalCode, output: getOutput() },
+				{ signal: 'SIGTERM', output: 'ready\nrestored\n' }
+			);
+		}
+	);
 
 	test('formats the deterministic two-workbench lifecycle fixture', () => {
 		const fixture = createLinuxOmniSmokeFixture(
