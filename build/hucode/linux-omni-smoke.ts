@@ -169,6 +169,11 @@ export interface ILinuxOmniExpectedWorkbenchRow {
 	readonly state: LinuxOmniWorkbenchState;
 	readonly active: boolean;
 	readonly ariaDescription: string;
+	/**
+	 * Unsaved edits that the row names: those a loaded workbench reports, or
+	 * those that only a backup holds. Without a value it must not name any.
+	 */
+	readonly unsavedEdits?: 'reported' | 'backup';
 }
 
 /**
@@ -240,22 +245,27 @@ export function createLinuxOmniLifecycleExpectations(
 				state: 'active',
 				active: true,
 				ariaDescription: alphaPath,
+				unsavedEdits: 'reported',
 			},
 			{
 				label: 'Bravo',
 				state: 'loaded',
 				active: false,
 				ariaDescription: bravoPath,
+				unsavedEdits: 'reported',
 			},
 		],
 		targetPaths: [alphaPath, bravoPath],
 		crashedRendererCount: 0,
 	};
-	const alphaActiveBravoUnloaded: ILinuxOmniLifecycleExpectation = {
+	const createAlphaActiveBravoUnloaded = (
+		alphaUnsavedEdits?: 'reported'
+	): ILinuxOmniLifecycleExpectation => ({
 		rows: [
 			{
 				label: 'Alpha', state: 'active', active: true,
 				ariaDescription: alphaPath,
+				...(alphaUnsavedEdits && { unsavedEdits: alphaUnsavedEdits }),
 			},
 			{
 				label: 'Bravo', state: 'unloaded', active: false,
@@ -264,7 +274,7 @@ export function createLinuxOmniLifecycleExpectations(
 		],
 		targetPaths: [alphaPath],
 		crashedRendererCount: 0,
-	};
+	});
 	return {
 		'initial restore': {
 			rows: [
@@ -327,6 +337,7 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'active',
 					active: true,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
@@ -444,13 +455,14 @@ export function createLinuxOmniLifecycleExpectations(
 			targetPaths: [],
 			crashedRendererCount: 0,
 		},
-		'restore Alpha after last unload': alphaActiveBravoUnloaded,
-		'reload window with Alpha': alphaActiveBravoUnloaded,
+		'restore Alpha after last unload': createAlphaActiveBravoUnloaded(),
+		'reload window with Alpha': createAlphaActiveBravoUnloaded('reported'),
 		'restore Bravo after hosted unload': {
 			rows: [
 				{
 					label: 'Alpha', state: 'loaded', active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo', state: 'active', active: true,
@@ -467,6 +479,7 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'active',
 					active: true,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
@@ -485,6 +498,7 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'loaded',
 					active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
@@ -503,12 +517,14 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'loaded',
 					active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
 					state: 'crashed',
 					active: true,
 					ariaDescription: bravoPath,
+					unsavedEdits: 'backup',
 				},
 			],
 			targetPaths: [alphaPath],
@@ -521,12 +537,14 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'loaded',
 					active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
 					state: 'active',
 					active: true,
 					ariaDescription: bravoPath,
+					unsavedEdits: 'reported',
 				},
 			],
 			targetPaths: [alphaPath, bravoPath],
@@ -539,12 +557,14 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'dormant',
 					active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'backup',
 				},
 				{
 					label: 'Bravo',
 					state: 'active',
 					active: true,
 					ariaDescription: bravoPath,
+					unsavedEdits: 'reported',
 				},
 			],
 			targetPaths: [bravoPath],
@@ -561,12 +581,14 @@ export function createLinuxOmniLifecycleExpectations(
 					state: 'loaded',
 					active: false,
 					ariaDescription: alphaPath,
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
 					state: 'active',
 					active: true,
 					ariaDescription: bravoPath,
+					unsavedEdits: 'reported',
 				},
 			],
 			targetPaths: [alphaPath, bravoPath],
@@ -873,12 +895,13 @@ export function assertLinuxOmniLifecycleObservation(
 				: row.state.charAt(0).toUpperCase() + row.state.slice(1);
 		const ariaParts = row.ariaLabel?.split(', ');
 		return (
-			ariaParts?.length !== 3 ||
+			!ariaParts ||
 			ariaParts[0] !== row.label ||
 			!expectedRow ||
-			normalizeSmokePath(ariaParts[1]) !==
+			normalizeSmokePath(ariaParts[1] ?? '') !==
 				normalizeSmokePath(expectedRow.ariaDescription) ||
-			ariaParts[2] !== expectedStateLabel
+			ariaParts.slice(2).join(', ') !== expectedStateLabel +
+				getUnsavedEditsEnding(expectedRow.unsavedEdits)
 		);
 	});
 
@@ -892,7 +915,7 @@ export function assertLinuxOmniLifecycleObservation(
 	) {
 		throw new Error(
 			`${phase}: expected ${JSON.stringify({
-				rows: expectedRows,
+				rows: expectation.rows,
 				targetPaths: expectedTargets,
 				shellResponsive: true,
 				crashedRendererCount: expectation.crashedRendererCount,
@@ -904,6 +927,17 @@ export function assertLinuxOmniLifecycleObservation(
 				invalidAriaRows,
 			})}`
 		);
+	}
+}
+
+/** Returns how the accessible name of a row ends. */
+function getUnsavedEditsEnding(
+	unsavedEdits: ILinuxOmniExpectedWorkbenchRow['unsavedEdits']
+): string {
+	switch (unsavedEdits) {
+		case 'reported': return ', unsaved edits';
+		case 'backup': return ', unsaved edits, backed up';
+		default: return '';
 	}
 }
 
