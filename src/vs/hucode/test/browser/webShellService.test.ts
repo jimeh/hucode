@@ -7870,6 +7870,381 @@ suite('WebHucodeShellService', () => {
 		}
 	);
 
+	suite('closing the row of a waiting open', () => {
+		const target = '/tmp/closed-while-opening';
+
+		/**
+		 * Folder checks that wait until a test settles them, in call order. The
+		 * restore checks each saved folder first, and gets its answer at once.
+		 */
+		function createHeldFolderChecks(restoreChecks = 0) {
+			const checks = Array.from({ length: 2 }, () => ({
+				started: new DeferredPromise<void>(),
+				exists: new DeferredPromise<boolean>(),
+			}));
+			let next = 0;
+			return {
+				checks,
+				folderAccess: {
+					exists: (path: string) => {
+						if (path !== target || restoreChecks > 0) {
+							restoreChecks--;
+							return Promise.resolve(true);
+						}
+						const check = checks[next++];
+						void check.started.complete();
+						return check.exists.p;
+					},
+				},
+			};
+		}
+
+		/** A project manager that saves `target` and can hold one of its calls. */
+		function createProjectManager() {
+			let catalog: ProjectCatalogSnapshot = {
+				epoch: 'closed-row',
+				revision: 0,
+				projects: [],
+				workbenches: [{ id: 'target', folderUri: URI.file(target), order: 0 }],
+			};
+			let held: {
+				readonly call: 'getProjects' | 'getCatalog';
+				readonly started: DeferredPromise<void>;
+				readonly release: DeferredPromise<void>;
+			} | undefined;
+			const wait = async (call: 'getProjects' | 'getCatalog') => {
+				if (held?.call === call) {
+					const { started, release } = held;
+					held = undefined;
+					void started.complete();
+					await release.p;
+				}
+			};
+			const manager: IWebHucodeHostedNavigationProjectManager = {
+				getProjects: async () => {
+					await wait('getProjects');
+					return [];
+				},
+				getCatalog: async () => {
+					const snapshot = catalog;
+					await wait('getCatalog');
+					return snapshot;
+				},
+				importWorkbenches: async () => ({ catalog, outcomes: [] }),
+				ensureWorkbench: async uri => {
+					let workbench = catalog.workbenches.find(candidate =>
+						candidate.folderUri.fsPath === uri.fsPath);
+					const created = !workbench;
+					if (!workbench) {
+						workbench = {
+							id: `saved-${uri.fsPath}`,
+							folderUri: uri,
+							order: catalog.workbenches.length,
+						};
+						catalog = {
+							...catalog,
+							workbenches: [...catalog.workbenches, workbench],
+						};
+					}
+					return { kind: 'workbench', created, workbench };
+				},
+				removeWorkbench: async id => {
+					catalog = {
+						...catalog,
+						workbenches: catalog.workbenches.filter(candidate =>
+							candidate.id !== id),
+					};
+				},
+				setLastActiveWorktree: async () => { },
+			};
+			return {
+				manager,
+				hold: (call: 'getProjects' | 'getCatalog') => held = {
+					call,
+					started: new DeferredPromise<void>(),
+					release: new DeferredPromise<void>(),
+				},
+				savedPaths: () => catalog.workbenches.map(workbench =>
+					workbench.folderUri.fsPath),
+			};
+		}
+
+		function rows(state: IHucodeHostedWorkspaceState) {
+			return {
+				instances: state.instances.map(instance => [
+					instance.worktreePath,
+					instance.state,
+				]),
+				retained: state.retainedWorkbenches?.map(record => [
+					URI.revive(record.folderUri).fsPath,
+					record.desiredState,
+					record.folderStatus,
+				]),
+			};
+		}
+
+		for (const wait of ['project list', 'saved catalog', 'folder check'] as const) {
+			test(`a dismissal drops a hosted navigation during its ${wait}`,
+				async () => {
+					const caller = '/tmp/closed-while-opening-caller';
+					const { checks, folderAccess } = createHeldFolderChecks();
+					const projects = createProjectManager();
+					const { service, surface, browser } = createService(
+						new FakeBrowserAdapter(),
+						undefined,
+						'none',
+						folderAccess,
+						undefined,
+						undefined,
+						projects.manager
+					);
+					const opened = await service.openWorkspace(browser.windowId, caller);
+					assert.ok(opened.activeInstanceId);
+					const child = connectCurrentChild(
+						browser,
+						surface,
+						opened.activeInstanceId
+					);
+					const held = wait === 'folder check'
+						? undefined
+						: projects.hold(wait === 'project list'
+							? 'getProjects'
+							: 'getCatalog');
+					const navigation = child.shell.navigateToFolder({
+						folderUri: URI.file(target).toJSON(),
+					});
+					await (held?.started ?? checks[0].started).p;
+
+					await service.dismissRetainedWorkbench(browser.windowId, 'target');
+					void held?.release.complete();
+					void checks[0].exists.complete(true);
+
+					assert.deepStrictEqual({
+						outcome: await navigation,
+						saved: projects.savedPaths(),
+						paths: rows(await service.getWindowState(browser.windowId))
+							.retained?.map(([path]) => path),
+						iframes: surface.querySelectorAll('iframe').length,
+					}, {
+						outcome: HucodeHostedShellOperationOutcome.Superseded,
+						saved: [caller],
+						paths: [caller],
+						iframes: 1,
+					});
+				});
+		}
+
+		test('a dismissal drops an added workbench during its catalog wait',
+			async () => {
+				const { checks, folderAccess } = createHeldFolderChecks();
+				void checks[0].exists.complete(true);
+				const projects = createProjectManager();
+				const { service, browser } = createService(
+					new FakeBrowserAdapter(),
+					undefined,
+					'none',
+					folderAccess,
+					undefined,
+					undefined,
+					projects.manager
+				);
+				await service.getWindowState(browser.windowId);
+				const held = projects.hold('getCatalog');
+				const opening = service.retainAndOpenWorkbench(
+					browser.windowId,
+					URI.file(target).toJSON()
+				);
+				await held.started.p;
+
+				await service.dismissRetainedWorkbench(browser.windowId, 'target');
+				void held.release.complete();
+
+				assert.deepStrictEqual({
+					...rows(await opening),
+					saved: projects.savedPaths(),
+				}, { instances: [], retained: [], saved: [] });
+			});
+
+		for (const order of ['older first', 'newer first'] as const) {
+			test(`an unload drops only the opens before it (${order})`, async () => {
+				const { checks, folderAccess } = createHeldFolderChecks();
+				const { service, surface, browser } = createService(
+					new FakeBrowserAdapter(),
+					undefined,
+					'active',
+					folderAccess
+				);
+				const older = service.openWorkspace(browser.windowId, target);
+				await checks[0].started.p;
+				const pending = await service.getWindowState(browser.windowId);
+				await service.unloadRetainedWorkbench(
+					browser.windowId,
+					pending.retainedWorkbenches![0].id
+				);
+				const newer = service.openWorkspace(browser.windowId, target);
+				await checks[1].started.p;
+
+				// The folder came back between the two checks.
+				const settleOlder = async () => {
+					void checks[0].exists.complete(false);
+					await older;
+				};
+				const settleNewer = async () => {
+					void checks[1].exists.complete(true);
+					await newer;
+				};
+				if (order === 'older first') {
+					await settleOlder();
+					await settleNewer();
+				} else {
+					await settleNewer();
+					await settleOlder();
+				}
+
+				assert.deepStrictEqual({
+					...rows(await service.getWindowState(browser.windowId)),
+					iframes: surface.querySelectorAll('iframe').length,
+				}, {
+					instances: [[target, 'loading']],
+					retained: [[target, 'loaded', undefined]],
+					iframes: 1,
+				});
+			});
+		}
+
+		test('unloading a dormant project worktree drops its open', async () => {
+			const { checks, folderAccess } = createHeldFolderChecks(1);
+			const { service, surface, browser } = createService(
+				new FakeBrowserAdapter(),
+				new FakePersistence({
+					retainedWorkbenches: [],
+					residentWorkspaces: [{
+						projectId: 'project',
+						worktreePath: target,
+					}],
+				}),
+				'none',
+				folderAccess
+			);
+			const before = await service.getWindowState(browser.windowId);
+			assert.deepStrictEqual(rows(before).instances, [[target, 'dormant']]);
+			const opening = service.openWorkspace(
+				browser.windowId,
+				target,
+				'project'
+			);
+			await checks[0].started.p;
+
+			await service.closeWorkspace(
+				browser.windowId,
+				before.instances[0].instanceId
+			);
+			void checks[0].exists.complete(true);
+			await opening;
+
+			assert.deepStrictEqual({
+				...rows(await service.getWindowState(browser.windowId)),
+				iframes: surface.querySelectorAll('iframe').length,
+			}, { instances: [], retained: [], iframes: 0 });
+		});
+
+		test('suspending a row drops an earlier open', async () => {
+			const { checks, folderAccess } = createHeldFolderChecks();
+			const { service, surface, browser } = createService(
+				new FakeBrowserAdapter(),
+				undefined,
+				'active',
+				folderAccess
+			);
+			const earlier = service.openWorkspace(browser.windowId, target);
+			await checks[0].started.p;
+			void checks[1].exists.complete(true);
+			const opened = await service.openWorkspace(browser.windowId, target);
+			assert.ok(opened.activeInstanceId);
+			connectChild(browser, surface, opened.activeInstanceId);
+
+			await service.suspendWorkspace(
+				browser.windowId,
+				opened.activeInstanceId
+			);
+			void checks[0].exists.complete(true);
+			await earlier;
+
+			assert.deepStrictEqual({
+				...rows(await service.getWindowState(browser.windowId)),
+				iframes: surface.querySelectorAll('iframe').length,
+			}, {
+				instances: [[target, 'dormant']],
+				retained: [[target, 'loaded', undefined]],
+				iframes: 0,
+			});
+		});
+
+		for (const dismissed of [true, false]) {
+			test(`a failing folder check ${dismissed ? 'is ignored after a dismissal' : 'rejects a current open'}`,
+				async () => {
+					const { checks, folderAccess } = createHeldFolderChecks();
+					const { service, browser } = createService(
+						new FakeBrowserAdapter(),
+						undefined,
+						'active',
+						folderAccess
+					);
+					const opening = service.openWorkspace(browser.windowId, target);
+					await checks[0].started.p;
+					if (dismissed) {
+						const pending = await service.getWindowState(browser.windowId);
+						await service.dismissRetainedWorkbench(
+							browser.windowId,
+							pending.retainedWorkbenches![0].id
+						);
+					}
+					void checks[0].exists.error(new Error('provider unavailable'));
+
+					if (dismissed) {
+						assert.deepStrictEqual(rows(await opening), {
+							instances: [],
+							retained: [],
+						});
+					} else {
+						await assert.rejects(opening, /provider unavailable/);
+					}
+				});
+		}
+
+		test('focusing a workbench reports a row closed during its folder check as handled',
+			async () => {
+				const { checks, folderAccess } = createHeldFolderChecks(1);
+				const { service, browser } = createService(
+					new FakeBrowserAdapter(),
+					new FakePersistence({
+						retainedWorkbenches: [{
+							id: 'target',
+							folderUri: URI.file(target).toJSON(),
+							desiredState: 'loaded',
+							order: 0,
+						}],
+						residentWorkspaces: [],
+					}),
+					'none',
+					folderAccess
+				);
+				await service.getWindowState(browser.windowId);
+				const focusing = service.focusHostedWorkspaceByPath(target);
+				await checks[0].started.p;
+
+				await service.dismissRetainedWorkbench(browser.windowId, 'target');
+				void checks[0].exists.complete(true);
+
+				// `false` would make the caller open the folder.
+				assert.strictEqual(await focusing, true);
+				assert.deepStrictEqual(
+					rows(await service.getWindowState(browser.windowId)),
+					{ instances: [], retained: [] }
+				);
+			});
+	});
+
 	test('retains missing folders without creating restored iframes', async () => {
 		let existsCalls = 0;
 		const persistence = new FakePersistence({

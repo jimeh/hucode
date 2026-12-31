@@ -765,10 +765,14 @@ export class HucodeShellMainService extends Disposable
 			getState: () => this.getWindowState(windowId),
 			// These searches intentionally span windows so existing workbenches are
 			// reused instead of duplicated in the requesting shell.
-			focusHostedWorkspaceByPath: (path, projectId) =>
-				this.focusHostedWorkspaceByPath(path, projectId),
-			focusNormalWindowByPath: path =>
-				this.focusNormalWindowByPath(path),
+			focusHostedWorkspaceByPath: async (path, projectId) => {
+				const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(path);
+				return await this.focusHostedWorkspaceByPath(path, projectId) || !isRowOpen();
+			},
+			focusNormalWindowByPath: async path => {
+				const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(path);
+				return await this.focusNormalWindowByPath(path) || !isRowOpen();
+			},
 			openWorkspace: (path, projectId) =>
 				this.openWorkspace(windowId, path, projectId),
 			openAndFocusWorkspace: (path, projectId) =>
@@ -993,7 +997,10 @@ export class HucodeShellMainService extends Disposable
 		canApply: () => boolean = () => true,
 		beforeCreate?: () => Promise<void>
 	): Promise<HucodeDesktopWorkbenchRouteOutcome> {
+		const requestCanApply = canApply;
 		try {
+			const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(worktreePath);
+			canApply = () => isRowOpen() && requestCanApply();
 			await this.reconcileAllRegularWindowOwnership();
 			for (const window of this.windowsMainService.getWindows()
 				.filter(candidate => candidate.isOmniWindow)) {
@@ -1070,7 +1077,7 @@ export class HucodeShellMainService extends Disposable
 					this.showPendingHostedOwner(ownership),
 			});
 		} catch (error) {
-			return { kind: 'failed', error };
+			return canApply() ? { kind: 'failed', error } : { kind: 'superseded' };
 		}
 	}
 
@@ -1462,7 +1469,7 @@ export class HucodeShellMainService extends Disposable
 		instanceId?: string
 	): Promise<IHucodeHostedWorkspaceState> {
 		const controller = this.getOrCreateController(windowId);
-		await controller.closeWorkspace(instanceId);
+		await controller.closeWorkspace(instanceId, true);
 		return this.withDesktopOwnershipState(windowId, controller.getState());
 	}
 

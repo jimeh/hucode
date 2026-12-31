@@ -78,6 +78,7 @@ import {
 	IHucodeHostedWorkbenchInstance,
 	IHucodeHostedWorkspaceState,
 } from '../common/omniWindow.js';
+import { ClosedWorkbenchRows } from '../common/closedWorkbenchRows.js';
 import {
 	createHostedWorkspaceRestoreEntries,
 	getReadyHostedWorkspaceState,
@@ -460,6 +461,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	 * an asynchronous crash probe can detect that its result went stale.
 	 */
 	private readonly folderStatusEpochs = new Map<string, number>();
+	private readonly closedWorkbenchRows = new ClosedWorkbenchRows(
+		path => getProjectManagerPathComparisonKey(path, isLinux)
+	);
 
 	constructor(
 		private readonly protocolMainService: IProtocolMainService,
@@ -1720,6 +1724,14 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 
 	/**
+	 * Returns a check that is true until the user closes the folder's row in
+	 * this window. An open must not change anything once it is false.
+	 */
+	trackOpenRequest(worktreePath: string): () => boolean {
+		return this.closedWorkbenchRows.track(worktreePath);
+	}
+
+	/**
 	 * Creates or activates a hosted workbench after main-process routing. Returns
 	 * false when it cannot because the folder is missing, and true otherwise,
 	 * including for a request that no longer applies.
@@ -1735,12 +1747,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return true;
 		}
 
+		const isRowOpen = this.trackOpenRequest(worktreePath);
 		await this.ensureRestored();
 		// A window reload drops an open that already started.
 		const restoreGeneration = this.restoreGeneration;
 		const requestCanApply = canApply;
 		canApply = () => this.restoreGeneration === restoreGeneration &&
-			requestCanApply();
+			isRowOpen() && requestCanApply();
 		if (!this.restored || this.shuttingDown || !canApply()) {
 			return true;
 		}
@@ -1756,9 +1769,17 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		// was synchronous. A live instance needs neither: the existing-live
 		// branch below activates it without reaching createOrRestoreInstance.
 		const requested = this.hostedWorkspaces.getInstanceByPath(worktreePath);
-		const folder = requested && this.isOpenableLiveInstance(requested)
-			? undefined
-			: await this.prepareAdmission(worktreePath);
+		let folder: Awaited<ReturnType<typeof this.prepareAdmission>> | undefined;
+		try {
+			folder = requested && this.isOpenableLiveInstance(requested)
+				? undefined
+				: await this.prepareAdmission(worktreePath);
+		} catch (error) {
+			if (!canApply()) {
+				return true;
+			}
+			throw error;
+		}
 		if (folder &&
 			(this.shuttingDown || !canApply() || this._store.isDisposed)) {
 			return true;
@@ -1980,7 +2001,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			// The restore after the window reload owns the record now.
 			return admission.stat !== undefined;
 		}
-		if (!created) {
+		if (!created && canApply()) {
 			const ownership = this.ownershipCoordinator.lookup(
 				admission.ownershipPath
 			);
@@ -1991,7 +2012,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				this.markRetainedWorkbenchOwnershipConflict(worktreePath);
 			}
 		}
-		if (supersededOpenRolledBack) {
+		// Closing the row already settled its record.
+		if (supersededOpenRolledBack && isRowOpen()) {
 			if (retainedSnapshot) {
 				const restored = this.updateRetainedWorkbenchFolderStatus(
 					retainedSnapshot,
@@ -2062,6 +2084,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.globalCatalogHydrated = true;
 		this.authoritativeCatalog = catalog;
 		const workbenches = catalog.workbenches;
+		const savedRecords = this.retainedWorkbenches.all.filter(record =>
+			this.globalWorkbenchIds.has(record.id));
 		this.globalWorkbenchIds = new Set(workbenches.map(workbench => workbench.id));
 		const pendingPathKeys = new Set(this.pendingWorkbenchAdoptions.keys());
 		let changed = this.retainedWorkbenches.synchronizeGlobalRecords(
@@ -2088,8 +2112,34 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			this.pendingWorkbenchOverlays = undefined;
 		}
 		changed = this.reconcileAuthoritativeProjectCatalog(catalog) || changed;
+		this.markRowsClosedElsewhere(savedRecords);
 		if (changed) {
 			this.emitState();
+		}
+	}
+
+	/**
+	 * Marks the saved rows that a catalog update removed because the user
+	 * dismissed them in another window. A row that a project claimed instead
+	 * was not closed.
+	 */
+	private markRowsClosedElsewhere(
+		savedRecords: readonly IHucodeRetainedWorkbench[]
+	): void {
+		const toKey = (record: IHucodeRetainedWorkbench) =>
+			getProjectManagerPathComparisonKey(
+				URI.revive(record.folderUri).fsPath,
+				isLinux
+			);
+		const retainedKeys = new Set(this.retainedWorkbenches.all.map(toKey));
+		for (const record of savedRecords) {
+			const key = toKey(record);
+			if (!retainedKeys.has(key) &&
+				!this.projectCatalogSnapshot?.projectIdsByPath.has(key)) {
+				this.closedWorkbenchRows.markClosed(
+					URI.revive(record.folderUri).fsPath
+				);
+			}
 		}
 	}
 
@@ -2155,11 +2205,12 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return HucodeHostedShellOperationOutcome.Rejected;
 		}
 
+		const isRowOpen = this.trackOpenRequest(resource.fsPath);
 		await this.ensureRestored();
 		if (!await authorization.isCurrentAndActiveVisible()) {
 			return HucodeHostedShellOperationOutcome.Superseded;
 		}
-		const canApply = () =>
+		const canApply = () => isRowOpen() &&
 			!!this.getBoundHostedShellInstance(binding, true);
 		const hostedFocusOutcome = await this.focusHostedWorkspaceByPath(
 			resource.fsPath,
@@ -2237,6 +2288,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			}
 
 			this.batchStateEmission(() => {
+				this.closedWorkbenchRows.markClosed(instance.worktreePath);
 				this.destroyInstance(instance, true, false);
 				// The release and seed below form one synchronous handoff; reuse
 				// the released key so no await can let another owner in between.
@@ -2332,16 +2384,20 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return;
 		}
 
-		const getInstance = () => this.hostedWorkspaces.getInstanceByPath(
-			URI.revive(record.folderUri).fsPath
-		);
+		const worktreePath = URI.revive(record.folderUri).fsPath;
+		const getInstance = () =>
+			this.hostedWorkspaces.getInstanceByPath(worktreePath);
+		const closeRow = () => {
+			this.closedWorkbenchRows.markClosed(worktreePath);
+			updateRecord(record);
+		};
 		const removeWithoutRenderer = () => this.batchStateEmission(() => {
 			const instance = getInstance();
 			if (instance) {
 				this.hostedWorkspaces.removeInstance(instance);
 				this.releaseInstanceOwnership(instance);
 			}
-			updateRecord(record);
+			closeRow();
 			this.emitState();
 		});
 		const hasRenderer = () => {
@@ -2357,11 +2413,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				removeWithoutRenderer();
 				return;
 			}
-			await this.closeInstance(
-				getInstance()!,
-				context,
-				() => updateRecord(record)
-			);
+			await this.closeInstance(getInstance()!, context, closeRow);
 		});
 	}
 
@@ -2710,6 +2762,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			const reserved = await this.reserveInstanceOwnership(instance);
 			if (this.restoreGeneration !== restoreGeneration) {
 				// A window reload abandoned this request.
+				return undefined;
+			}
+			if (!canApply()) {
+				if (reserved) {
+					this.releaseInstanceOwnership(instance);
+				}
+				onSupersededRollback();
 				return undefined;
 			}
 			if (!reserved) {
@@ -3317,7 +3376,15 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.bringActiveInstanceToFront();
 	}
 
-	async closeWorkspace(instanceId?: string): Promise<boolean> {
+	/**
+	 * Unloads and removes a workbench. `dropsWaitingOpens` is for a workbench
+	 * that the user closes. When it moves to a regular window instead, opens
+	 * that wait for its folder follow it there.
+	 */
+	async closeWorkspace(
+		instanceId?: string,
+		dropsWaitingOpens = false
+	): Promise<boolean> {
 		if (this.shuttingDown) {
 			return false;
 		}
@@ -3326,7 +3393,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const target = instanceId
 			? this.instancesById.get(instanceId)
 			: this.getActiveInstance();
-		return !!target && this.closeInstanceByRequest(target);
+		return !!target &&
+			this.closeInstanceByRequest(target, undefined, dropsWaitingOpens);
 	}
 
 	async closeHostedShellSelf(
@@ -3341,13 +3409,17 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	private closeInstanceByRequest(
 		target: IHostedWorkbenchInstance,
-		expectedConnectionGeneration?: number
+		expectedConnectionGeneration?: number,
+		dropsWaitingOpens = false
 	): Promise<boolean> {
 		return this.runLifecycleOperation(
 			'close',
 			target.instanceId,
 			false,
 			context => this.closeInstance(target, context, () => {
+				if (dropsWaitingOpens) {
+					this.closedWorkbenchRows.markClosed(target.worktreePath);
+				}
 				const retained = this.retainedWorkbenches.getByUri(
 					URI.file(target.worktreePath)
 				);
