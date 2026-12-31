@@ -274,6 +274,34 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 			));
 		});
 
+	test('a folder rename keeps a file that another page adds meanwhile',
+		async () => {
+			const added = resource('/source/new');
+			const { deleting: renaming, deletingDatabase, writing, third, lists } =
+				await createPages(resource('/source/file'));
+			const reports = [writing, third].map(page =>
+				changeOf(page, resource('/source'), FileChangeType.DELETED));
+			// The next transaction reads the files that the rename has listed.
+			beforeNextTransaction(deletingDatabase, async () => {
+				const reported = changeOf(renaming, added);
+				await writing.writeFile(added, content, writeOptions);
+				await reported;
+			});
+			await renaming.rename(
+				resource('/source'),
+				resource('/target'),
+				{ overwrite: false }
+			);
+			await Promise.all(reports);
+
+			assert.deepStrictEqual(await lists(), everywhere(
+				'/source/',
+				added.path,
+				'/target/',
+				'/target/file'
+			));
+		});
+
 	test('a late report of a write does not bring back a deleted file',
 		async () => {
 			const file = resource('/folder/file');

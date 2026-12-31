@@ -313,7 +313,8 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			await this.bulkWrite(targetFiles);
 		}
 
-		await this.delete(from, { recursive: true, useTrash: false, atomic: false });
+		// Hucode: delete only what was copied, not what another page added to the source meanwhile
+		await this.deleteEntries(from, sourceEntries.map(([path]) => path));
 	}
 
 	async delete(resource: URI, opts: IFileDeleteOptions): Promise<void> {
@@ -337,6 +338,10 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			}
 			toDelete = [resource.path];
 		}
+		await this.deleteEntries(resource, toDelete);
+	}
+
+	private async deleteEntries(resource: URI, toDelete: string[]): Promise<void> {
 		await this.deleteKeys(toDelete);
 		const fileTree = await this.getFiletree();
 		// Hucode: parents come first in `toDelete`. One stays if another page added a file to it meanwhile.
