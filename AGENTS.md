@@ -304,6 +304,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `getProjectFolderPath()` from `platform/projectManager/common/`. Unit suites
   cannot detect a slip on Linux, where both give the same path. The serve-web
   smoke covers it in a browser context with a Windows user agent.
+- The letter-case rule for those paths is the server's too. In code that web Omni
+  runs, compare folder paths with the comparer from
+  `createFolderPathComparer(environmentService)`, or index them with a
+  `PathIndex` given `isFolderPathCaseSensitive(environmentService)`, never with
+  `isLinux`. Unit suites can exercise the web rule on any system: give the
+  environment stub `options: { hucodeServerPathCaseSensitive: true | false }`.
 - An unregistered service dependency does not stop workbench startup. Each
   affected contribution logs `depends on <id> which is NOT registered` and the
   page continues without those features, so lifecycle assertions stay green.

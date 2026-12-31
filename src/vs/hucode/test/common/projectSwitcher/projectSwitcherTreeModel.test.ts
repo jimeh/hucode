@@ -16,7 +16,7 @@ import { IHucodeHostedWorkspaceState } from
 	'../../../common/omniWindow.js';
 import {
 	applyOmniSectionCollapseChange,
-	buildProjectSwitcherTreeModel,
+	buildProjectSwitcherTreeModel as buildTreeModel,
 	encodeWorktreeHandle,
 	getLastVisibleDescendantIndex,
 	getProjectSwitcherItemDescription,
@@ -33,6 +33,16 @@ import {
 	ProjectSwitcherTreeElement,
 	WORKTREE_CONTEXT_VALUE,
 } from '../../../common/projectSwitcher/projectSwitcherTreeModel.js';
+
+type TreeModelOptions = Parameters<typeof buildTreeModel>[0];
+
+/** Builds the model with case-sensitive paths, unless a test overrides that. */
+function buildProjectSwitcherTreeModel(
+	options: Omit<TreeModelOptions, 'isPathCaseSensitive'> &
+		Partial<TreeModelOptions>
+): ReturnType<typeof buildTreeModel> {
+	return buildTreeModel({ isPathCaseSensitive: true, ...options });
+}
 
 suite('ProjectSwitcherTreeModel', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

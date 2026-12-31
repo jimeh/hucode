@@ -4,9 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../base/common/codicons.js';
-import { isEqual } from '../../../base/common/extpath.js';
 import { basename, dirname } from '../../../base/common/path.js';
-import { isLinux } from '../../../base/common/platform.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
@@ -269,17 +267,13 @@ export interface IProjectSwitcherTreeModelOptions {
 	 * like that workbench does, because its backups are stored under that path.
 	 */
 	readonly workbenchesWithBackups?: ReadonlySet<string>;
-	/**
-	 * Whether folders can differ only in the case of their paths. Defaults to
-	 * what is usual on this system.
-	 */
-	readonly isPathCaseSensitive?: boolean;
+	/** Whether folders can differ only in the case of their paths. */
+	readonly isPathCaseSensitive: boolean;
 }
 
 /** The options, with the hosted state indexed once for all rows. */
 interface IProjectSwitcherTreeModelInput
 	extends IProjectSwitcherTreeModelOptions {
-	readonly isPathCaseSensitive: boolean;
 	readonly instancesByPath: PathIndex<IHucodeHostedWorkbenchInstance>;
 	readonly ownershipsByPath: PathIndex<IHucodeDesktopWorkbenchOwnershipState>;
 	/** Compares folder paths like the shell does. */
@@ -388,17 +382,6 @@ export function isRetainedWorkbenchItem(
 	item: ProjectSwitcherItem | undefined
 ): item is ProjectSwitcherWorkbenchItem {
 	return item?.kind === 'workbench';
-}
-
-/**
- * Compares two file-system paths using platform-aware casing rules.
- *
- * @param pathA First path to compare.
- * @param pathB Second path to compare.
- * @returns Whether the paths refer to the same location.
- */
-export function pathsEqual(pathA: string, pathB: string): boolean {
-	return isEqual(pathA, pathB, !isLinux);
 }
 
 /**
@@ -557,11 +540,13 @@ export function getLastVisibleDescendantIndex(
  *
  * @param a First selection target.
  * @param b Second selection target.
+ * @param pathsEqual Compares folder paths.
  * @returns Whether both targets point at the same project and worktree path.
  */
 export function selectionTargetsEqual(
 	a: { readonly projectId?: string; readonly worktreePath: string } | undefined,
-	b: { readonly projectId?: string; readonly worktreePath: string } | undefined
+	b: { readonly projectId?: string; readonly worktreePath: string } | undefined,
+	pathsEqual: (pathA: string, pathB: string) => boolean
 ): boolean {
 	return a?.projectId === b?.projectId &&
 		typeof a?.worktreePath === 'string' &&
@@ -578,11 +563,10 @@ export function selectionTargetsEqual(
 export function buildProjectSwitcherTreeModel(
 	modelOptions: IProjectSwitcherTreeModelOptions
 ): ProjectSwitcherTreeModel {
+	const { isPathCaseSensitive } = modelOptions;
 	const { instances, desktopOwnerships } = modelOptions.hostedWorkspaceState;
-	const isPathCaseSensitive = modelOptions.isPathCaseSensitive ?? isLinux;
 	const options: IProjectSwitcherTreeModelInput = {
 		...modelOptions,
-		isPathCaseSensitive,
 		instancesByPath: new PathIndex(
 			instances,
 			instance => instance.worktreePath,

@@ -19,7 +19,7 @@ import type {
 import type { IHucodeShellControllerService } from
 	'../../../platform/window/common/hucodeShellControllerService.js';
 import { PathIndex } from '../../common/projectSwitcher/pathIndex.js';
-import { pathsEqual } from './projectSwitcherCommon.js';
+import type { FolderPathComparer } from './projectSwitcherCommon.js';
 
 type DeleteWorktreeAction = 'delete' | 'force';
 
@@ -31,7 +31,8 @@ const PATH_CHARACTER_TO_ESCAPE = /["\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
  */
 export function isCurrentWorktreePath(
 	worktreePath: string,
-	currentFolderPath: string | undefined
+	currentFolderPath: string | undefined,
+	pathsEqual: FolderPathComparer
 ): boolean {
 	return currentFolderPath !== undefined &&
 		pathsEqual(worktreePath, currentFolderPath);

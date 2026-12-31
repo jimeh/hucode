@@ -10,6 +10,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 import { URI } from '../../../../base/common/uri.js';
 import { ProjectRecord, WorktreeRecord } from
 	'../../../../platform/projectManager/common/projectManager.js';
+import { IHucodeHostedWorkspaceState } from
+	'../../../common/omniWindow.js';
 import {
 	canonicalizeProjectSwitcherTarget,
 	combineProjectSwitcherTargets,
@@ -65,7 +67,7 @@ suite('SwitchProjectWorktreeModel', () => {
 				order: 7,
 				label: 'Arbitrary',
 			}],
-		});
+		}, true);
 
 		assert.deepStrictEqual(snapshot, {
 			sectionOrder: ['projects', 'workbenches'],
@@ -93,13 +95,54 @@ suite('SwitchProjectWorktreeModel', () => {
 		}
 	});
 
+	test('joins retained records and instances by the letter-case rule', () => {
+		const state: IHucodeHostedWorkspaceState = {
+			projectsSidebarVisible: true,
+			projectSwitcherCanGoBack: false,
+			projectSwitcherCanGoForward: false,
+			instances: [{
+				instanceId: 'instance',
+				worktreePath: '/scratch/foo',
+				state: 'active',
+				visible: true,
+				focused: true,
+				lastActiveAt: 20,
+			}],
+			retainedWorkbenches: [{
+				id: 'record',
+				folderUri: URI.file('/scratch/Foo').toJSON(),
+				desiredState: 'loaded',
+				order: 0,
+				lastActiveAt: 10,
+			}],
+		};
+		const targets = (isPathCaseSensitive: boolean) =>
+			createHucodeHostedNavigationSnapshot(state, isPathCaseSensitive)
+				.targets.map(target => [
+					URI.revive(target.folderUri).path,
+					target.lifecycleState,
+					target.lastActiveAt,
+				]);
+
+		assert.deepStrictEqual({
+			caseSensitive: targets(true),
+			caseIgnoring: targets(false),
+		}, {
+			caseSensitive: [
+				['/scratch/Foo', 'dormant', 10],
+				['/scratch/foo', 'active', 20],
+			],
+			caseIgnoring: [['/scratch/Foo', 'active', 20]],
+		});
+	});
+
 	test('round-trips a switcher catalog without authority identities', () => {
 		const snapshot = createHucodeHostedNavigationSnapshot({
 			projectsSidebarVisible: true,
 			projectSwitcherCanGoBack: false,
 			projectSwitcherCanGoForward: false,
 			instances: [],
-		}, [{
+		}, true, [{
 			id: 'secret-project-id',
 			label: 'Repository',
 			rootUri: URI.file('/repo'),
@@ -189,6 +232,7 @@ suite('SwitchProjectWorktreeModel', () => {
 							focused: true,
 						}],
 					}),
+					true,
 					() => catalog.p,
 					value => error = value
 				);
@@ -581,7 +625,7 @@ suite('SwitchProjectWorktreeModel', () => {
 			projectId: 'other',
 			worktreePath: '/tmp/other',
 			lastVisitedAt: 20,
-		}]), [{
+		}], (a, b) => a.worktreePath === b.worktreePath), [{
 			projectId: undefined,
 			worktreePath: '/tmp/scratch-old',
 		}, {

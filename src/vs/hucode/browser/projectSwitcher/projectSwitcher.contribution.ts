@@ -101,16 +101,17 @@ import {
 	IHucodeShellControllerService,
 } from '../../../platform/window/common/hucodeShellControllerService.js';
 import {
+	createFolderPathComparer,
 	CREATE_WORKTREE_COMMAND_ID,
 	ADD_WORKBENCH_COMMAND_ID,
 	GO_BACK_WORKTREE_COMMAND_ID,
 	GO_FORWARD_WORKTREE_COMMAND_ID,
 	ADD_PROJECT_COMMAND_ID,
 	COLLAPSE_ALL_PROJECTS_COMMAND_ID,
+	FolderPathComparer,
 	getProjectFolderPathLabel,
 	getWorktreeDisplayLabel,
 	isFolderPathCaseSensitive,
-	pathsEqual,
 	ProjectSwitcherCanGoBackContext,
 	ProjectSwitcherCanGoForwardContext,
 	RENAME_PROJECT_COMMAND_ID,
@@ -1034,6 +1035,7 @@ export class ProjectSwitcherDragAndDrop
 			target: ProjectSwitcherSectionItem,
 			targetIndex: number
 		) => number,
+		private readonly pathsEqual: FolderPathComparer,
 		@IProjectManagerService
 		private readonly projectManagerService: IProjectManagerService,
 		@INotificationService
@@ -1213,7 +1215,7 @@ export class ProjectSwitcherDragAndDrop
 
 		if (target.projectId !== source.projectId ||
 			target.section !== source.section ||
-			pathsEqual(target.worktreePath, source.worktreePath)
+			this.pathsEqual(target.worktreePath, source.worktreePath)
 		) {
 			return false;
 		}
@@ -1270,7 +1272,7 @@ export class ProjectSwitcherDragAndDrop
 
 		if (target.projectId !== source.projectId ||
 			target.section !== source.section ||
-			pathsEqual(target.worktreePath, source.worktreePath)
+			this.pathsEqual(target.worktreePath, source.worktreePath)
 		) {
 			return;
 		}
@@ -1291,10 +1293,10 @@ export class ProjectSwitcherDragAndDrop
 		}
 
 		const siblings = project.worktrees.filter(worktree =>
-			!worktree.isMain && !pathsEqual(worktree.path, source.worktreePath)
+			!worktree.isMain && !this.pathsEqual(worktree.path, source.worktreePath)
 		);
 		const targetIndex = siblings.findIndex(worktree =>
-			pathsEqual(worktree.path, target.worktreePath)
+			this.pathsEqual(worktree.path, target.worktreePath)
 		);
 		if (targetIndex < 0) {
 			return;
@@ -1389,6 +1391,7 @@ export class ProjectSwitcherWidget extends Disposable {
 	private pendingSidebarUnload: PendingSidebarUnload | undefined;
 	private pendingSidebarUnloadRevealInstanceId: string | undefined;
 	private readonly backups: ProjectSwitcherBackups | undefined;
+	private readonly pathsEqual: FolderPathComparer;
 	/** On the web, another browser tab can host the same folders. */
 	private readonly canShareFoldersWithOtherShells = isWeb;
 
@@ -1424,6 +1427,7 @@ export class ProjectSwitcherWidget extends Disposable {
 	) {
 		super();
 		currentProjectSwitcherWidget = this;
+		this.pathsEqual = createFolderPathComparer(this.environmentService);
 		this.canGoBackContext =
 			ProjectSwitcherCanGoBackContext.bindTo(this.contextKeyService);
 		this.canGoForwardContext =
@@ -1711,7 +1715,8 @@ export class ProjectSwitcherWidget extends Disposable {
 								targetIndex,
 								this.tree.getNode(target)
 							)
-							: targetIndex
+							: targetIndex,
+					this.pathsEqual
 				),
 				overrideStyles: {
 					listBackground: asCssVariable(sessionsSidebarBackground),
@@ -1824,7 +1829,7 @@ export class ProjectSwitcherWidget extends Disposable {
 		const target = historyTarget && canonicalizeProjectSwitcherTarget(
 			historyTarget,
 			this.projects,
-			pathsEqual
+			this.pathsEqual
 		);
 		if (!target) {
 			return;
@@ -1863,8 +1868,8 @@ export class ProjectSwitcherWidget extends Disposable {
 		const history: IProjectSwitcherSelectionTarget[] = [];
 		let index = -1;
 		this.worktreeNavigationHistory.forEach((target, position) => {
-			if (!selectionTargetsEqual(target, removed) &&
-				!selectionTargetsEqual(target, history.at(-1))) {
+			if (!this.targetsEqual(target, removed) &&
+				!this.targetsEqual(target, history.at(-1))) {
 				history.push(target);
 			}
 			if (position === this.worktreeNavigationIndex) {
@@ -2083,7 +2088,7 @@ export class ProjectSwitcherWidget extends Disposable {
 
 		const worktree = project.worktrees.find(entry =>
 			project.lastActiveWorktreePath !== undefined &&
-			pathsEqual(entry.path, project.lastActiveWorktreePath)
+			this.pathsEqual(entry.path, project.lastActiveWorktreePath)
 		) ?? project.worktrees.find(entry => entry.isMain) ?? project.worktrees[0];
 		if (!worktree) {
 			return undefined;
@@ -2739,12 +2744,12 @@ export class ProjectSwitcherWidget extends Disposable {
 
 		for (const project of projects) {
 			const worktree = project.worktrees.find(entry =>
-				pathsEqual(entry.path, folderUri.fsPath)
+				this.pathsEqual(entry.path, folderUri.fsPath)
 			);
 			if (
 				worktree &&
 				(project.lastActiveWorktreePath === undefined ||
-					!pathsEqual(project.lastActiveWorktreePath, worktree.path))
+					!this.pathsEqual(project.lastActiveWorktreePath, worktree.path))
 			) {
 				await this.projectManagerService.setLastActiveWorktree(
 					project.id,
@@ -2768,12 +2773,12 @@ export class ProjectSwitcherWidget extends Disposable {
 
 		for (const project of projects) {
 			const worktree = project.worktrees.find(entry =>
-				pathsEqual(entry.path, activeWorktreePath)
+				this.pathsEqual(entry.path, activeWorktreePath)
 			);
 			if (
 				worktree &&
 				(project.lastActiveWorktreePath === undefined ||
-					!pathsEqual(project.lastActiveWorktreePath, worktree.path))
+					!this.pathsEqual(project.lastActiveWorktreePath, worktree.path))
 			) {
 				await this.projectManagerService.setLastActiveWorktree(
 					project.id,
@@ -2903,7 +2908,7 @@ export class ProjectSwitcherWidget extends Disposable {
 		for (const item of this.itemsById.values()) {
 			if (
 				(isWorktreeItem(item) || isRetainedWorkbenchItem(item)) &&
-				pathsEqual(item.worktreePath, activeWorktreePath)
+				this.pathsEqual(item.worktreePath, activeWorktreePath)
 			) {
 				return item;
 			}
@@ -2931,13 +2936,13 @@ export class ProjectSwitcherWidget extends Disposable {
 			target => canonicalizeProjectSwitcherTarget(
 				target,
 				projects,
-				pathsEqual
+				this.pathsEqual
 			)
 		);
 
 		const currentTarget =
 			this.worktreeNavigationHistory[this.worktreeNavigationIndex];
-		if (selectionTargetsEqual(currentTarget, activeTarget)) {
+		if (this.targetsEqual(currentTarget, activeTarget)) {
 			this.updateNavigationContexts();
 			return;
 		}
@@ -2968,7 +2973,7 @@ export class ProjectSwitcherWidget extends Disposable {
 					lastVisitedAt: worktree.lastVisitedAt ?? 0,
 				}))
 			)
-			.filter(target => !selectionTargetsEqual(target, activeTarget));
+			.filter(target => !this.targetsEqual(target, activeTarget));
 		const retainedTargets = (this.omniHostedWorkspaceState
 			.retainedWorkbenches ?? [])
 			.filter(record => record.lastActiveAt !== undefined)
@@ -2980,22 +2985,29 @@ export class ProjectSwitcherWidget extends Disposable {
 				...canonicalizeProjectSwitcherTarget(
 					target,
 					projects,
-					pathsEqual
+					this.pathsEqual
 				),
 				lastVisitedAt: target.lastVisitedAt,
 			}))
-			.filter(target => !selectionTargetsEqual(target, activeTarget));
+			.filter(target => !this.targetsEqual(target, activeTarget));
 
 		this.worktreeNavigationHistory = [
 			...sortProjectSwitcherNavigationHistory([
 				...visitedTargets,
 				...retainedTargets,
-			], selectionTargetsEqual),
+			], (a, b) => this.targetsEqual(a, b)),
 			activeTarget,
 		].slice(-PROJECT_SWITCHER_HISTORY_LIMIT);
 		this.worktreeNavigationIndex =
 			this.worktreeNavigationHistory.length - 1;
 		this.updateNavigationContexts();
+	}
+
+	private targetsEqual(
+		a: IProjectSwitcherSelectionTarget | undefined,
+		b: IProjectSwitcherSelectionTarget | undefined
+	): boolean {
+		return selectionTargetsEqual(a, b, this.pathsEqual);
 	}
 
 	private getActiveSelectionTarget(): IProjectSwitcherSelectionTarget | undefined {
@@ -3007,7 +3019,7 @@ export class ProjectSwitcherWidget extends Disposable {
 		for (const item of this.itemsById.values()) {
 			if (
 				isWorktreeItem(item) &&
-				pathsEqual(item.worktreePath, activeWorktreePath)
+				this.pathsEqual(item.worktreePath, activeWorktreePath)
 			) {
 				return {
 					projectId: item.projectId,
@@ -3015,7 +3027,7 @@ export class ProjectSwitcherWidget extends Disposable {
 				};
 			}
 			if (isRetainedWorkbenchItem(item) &&
-				pathsEqual(item.worktreePath, activeWorktreePath)
+				this.pathsEqual(item.worktreePath, activeWorktreePath)
 			) {
 				return { worktreePath: activeWorktreePath };
 			}
@@ -3267,6 +3279,9 @@ registerAction2(class extends Action2 {
 		const shellService = accessor.get(IHucodeShellControllerService);
 		const projectManagerService = accessor.get(IProjectManagerService);
 		const notificationService = accessor.get(INotificationService);
+		const pathsEqual = createFolderPathComparer(
+			accessor.get(IWorkbenchEnvironmentService)
+		);
 		let folderName: string | undefined;
 		try {
 			const result = await pickProjectSwitcherFolder('workbench', fileDialogService, projectManagerService, shellService, true);
@@ -3372,6 +3387,9 @@ registerAction2(class extends Action2 {
 		}
 		const shellService = accessor.get(IHucodeShellControllerService);
 		const notificationService = accessor.get(INotificationService);
+		const pathsEqual = createFolderPathComparer(
+			accessor.get(IWorkbenchEnvironmentService)
+		);
 		try {
 			const state = await shellService.getState();
 			const record = state.retainedWorkbenches?.find(candidate =>
@@ -3542,6 +3560,7 @@ registerAction2(class extends Action2 {
 	): Promise<void> {
 		const projectManagerService = accessor.get(IProjectManagerService);
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		const shellService = accessor.get(IHucodeShellControllerService);
 		const hostService = accessor.get(IHostService);
 		const notificationService = accessor.get(INotificationService);
@@ -3595,6 +3614,7 @@ registerAction2(class extends Action2 {
 	): Promise<void> {
 		const projectManagerService = accessor.get(IProjectManagerService);
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		const shellService = accessor.get(IHucodeShellControllerService);
 		const hostService = accessor.get(IHostService);
 		const notificationService = accessor.get(INotificationService);
@@ -3832,6 +3852,7 @@ registerAction2(class extends Action2 {
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
 		const logService = accessor.get(ILogService);
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		const shellService = environmentService.isOmniWindow
 			? accessor.get(IHucodeShellControllerService)
 			: undefined;
@@ -3847,7 +3868,8 @@ registerAction2(class extends Action2 {
 				if (currentFolder?.scheme === 'file' &&
 					isCurrentWorktreePath(
 						parsed.worktreePath,
-						currentFolder.fsPath
+						currentFolder.fsPath,
+						pathsEqual
 					)
 				) {
 					notificationService.error(localize(
@@ -3902,6 +3924,7 @@ registerAction2(class extends Action2 {
 		}
 
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		if (!environmentService.isOmniWindow) {
 			return;
 		}
@@ -3940,6 +3963,7 @@ registerAction2(class extends Action2 {
 		}
 
 		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const pathsEqual = createFolderPathComparer(environmentService);
 		if (!environmentService.isOmniWindow) {
 			return;
 		}

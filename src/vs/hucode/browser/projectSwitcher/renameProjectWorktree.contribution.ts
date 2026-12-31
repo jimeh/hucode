@@ -24,7 +24,7 @@ import { IWorkbenchEnvironmentService } from
 import { IHucodeShellControllerService } from
 	'../../../platform/window/common/hucodeShellControllerService.js';
 import {
-	pathsEqual,
+	createFolderPathComparer,
 	RENAME_PROJECT_COMMAND_ID,
 	RENAME_WORKTREE_COMMAND_ID,
 } from './projectSwitcherCommon.js';
@@ -213,6 +213,7 @@ registerAction2(class extends Action2 {
 				return;
 			}
 
+			const pathsEqual = createFolderPathComparer(environmentService);
 			const projects = await projectManagerService.getProjects();
 			const project = projects.find(entry => entry.id === parsed.projectId);
 			const worktree = project?.worktrees.find(entry =>

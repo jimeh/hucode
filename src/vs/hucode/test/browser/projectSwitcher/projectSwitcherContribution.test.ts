@@ -112,7 +112,11 @@ import {
 	ProjectSwitcherWidget,
 } from
 	'../../../browser/projectSwitcher/projectSwitcher.contribution.js';
-import { ADD_WORKBENCH_COMMAND_ID } from
+import {
+	ADD_WORKBENCH_COMMAND_ID,
+	createFolderPathComparer,
+	FolderPathComparer,
+} from
 	'../../../browser/projectSwitcher/projectSwitcherCommon.js';
 import {
 	getActiveWorkbenchWorktreePath,
@@ -780,6 +784,7 @@ suite('ProjectSwitcherContribution', () => {
 						? 'Formatted arbitrary path'
 						: resource.fsPath,
 				} as ILabelService,
+				(a, b) => a === b,
 				snapshot.sectionOrder,
 				snapshot
 			);
@@ -818,7 +823,7 @@ suite('ProjectSwitcherContribution', () => {
 	test('uses the hosted catalog without consulting Project Manager',
 		async () => {
 			let projectManagerCalls = 0;
-			const snapshot = createHucodeHostedNavigationSnapshot(hostedState(), [
+			const snapshot = createHucodeHostedNavigationSnapshot(hostedState(), true, [
 				projectRecord(),
 			]);
 			const projects = await getProjectSwitcherProjects({
@@ -860,7 +865,7 @@ suite('ProjectSwitcherContribution', () => {
 			} as unknown as IProjectManagerService, {
 				isHostedOmniWorkspace: true,
 			} as IWorkbenchEnvironmentService,
-				createHucodeHostedNavigationSnapshot(hostedState()));
+				createHucodeHostedNavigationSnapshot(hostedState(), true));
 
 			assert.strictEqual(projectManagerCalls, 1);
 			assert.strictEqual(projects, expectedProjects);
@@ -1555,6 +1560,7 @@ suite('ProjectSwitcherContribution', () => {
 							target: ProjectSwitcherSectionItem,
 							index: number
 						) => number,
+						args[2] as FolderPathComparer,
 						{
 							onDidChangeProjects: Event.None,
 						} as unknown as IProjectManagerService,
@@ -2143,6 +2149,48 @@ suite('ProjectSwitcherContribution', () => {
 		}]);
 	});
 
+	test('reorders worktrees by the letter-case rule of the server', async () => {
+		const drop = async (
+			serverPathCaseSensitive: boolean,
+			sourcePath: string,
+			targetPath: string
+		) => {
+			const moves: (string | undefined)[][] = [];
+			await createDragAndDrop({
+				pathsEqual: createFolderPathComparer(
+					webEnvironment(serverPathCaseSensitive)
+				),
+				projects: [projectRecord({
+					worktrees: ['/repo/foo', '/repo/Foo', '/repo/bar'].map(
+						path => worktreeRecord(path, path)
+					),
+				})],
+				moveWorktree: async (_projectId, ...paths) => {
+					moves.push(paths);
+				},
+			}).drop(
+				new ElementsDragAndDropData([
+					worktreeItem({ worktreePath: sourcePath }),
+				]),
+				worktreeItem({ worktreePath: targetPath }),
+				undefined,
+				ListViewTargetSector.BOTTOM,
+				new DragEvent('drop')
+			);
+			return moves;
+		};
+
+		assert.deepStrictEqual({
+			ontoCaseVariant: await drop(true, '/repo/foo', '/repo/Foo'),
+			ontoSameFolder: await drop(false, '/repo/foo', '/repo/Foo'),
+			ontoOtherSpelling: await drop(false, '/repo/foo', '/repo/BAR'),
+		}, {
+			ontoCaseVariant: [['/repo/foo', '/repo/bar']],
+			ontoSameFolder: [],
+			ontoOtherSpelling: [['/repo/foo', undefined]],
+		});
+	});
+
 	test('splices a retained workbench around its target ordering', async () => {
 		const moves: { id: string; beforeId: string | undefined }[] = [];
 		const source = retainedWorkbenchItem({
@@ -2387,6 +2435,7 @@ suite('ProjectSwitcherContribution', () => {
 			[IFileDialogService, {
 				showOpenDialog: async () => [URI.file('/tmp/gone')],
 			}],
+			[IWorkbenchEnvironmentService, {}],
 			[IProjectManagerService, {
 				getProjects: async () => [],
 				setLastActiveWorktree: async () => undefined,
@@ -2422,6 +2471,7 @@ suite('ProjectSwitcherContribution', () => {
 			[IFileDialogService, {
 				showOpenDialog: async () => [URI.file('/repo/scratch')],
 			}],
+			[IWorkbenchEnvironmentService, {}],
 			[IProjectManagerService, {
 				getProjects: async () => [],
 				setLastActiveWorktree: async () => undefined,
@@ -3290,6 +3340,7 @@ suite('ProjectSwitcherContribution', () => {
 		readonly projects: readonly ProjectRecord[];
 		readonly state: IHucodeHostedWorkspaceState;
 		readonly backups: readonly string[];
+		readonly environment?: IWorkbenchEnvironmentService;
 	}) {
 		const calls: string[] = [];
 		const stateChanges = disposables.add(
@@ -3371,6 +3422,7 @@ suite('ProjectSwitcherContribution', () => {
 				get: () => undefined,
 				store: () => undefined,
 			} as unknown as IStorageService,
+			options.environment ??
 			{ isOmniWindow: true } as IWorkbenchEnvironmentService,
 			{
 				onDidChangeState: stateChanges.event,
@@ -3404,6 +3456,8 @@ suite('ProjectSwitcherContribution', () => {
 			calls,
 			stateChanges,
 			focusChanges,
+			history: () => Reflect.get(widget, 'worktreeNavigationHistory') as
+				readonly { projectId?: string; worktreePath: string }[],
 			setCanShareFoldersWithOtherShells: (value: boolean) => Reflect.set(
 				widget,
 				'canShareFoldersWithOtherShells',
@@ -3439,6 +3493,45 @@ suite('ProjectSwitcherContribution', () => {
 			})),
 		};
 	}
+
+	test('records history by the letter-case rule of the server', async () => {
+		const history: Record<string, unknown> = {};
+		for (const serverPathCaseSensitive of [true, false]) {
+			const widget = await renderOmniTreeWidget({
+				projects: [projectRecord({
+					worktrees: [
+						worktreeRecord('/repo', 'repo', true, 10),
+						worktreeRecord('/repo/Foo', 'Foo', false, 20),
+					],
+				})],
+				state: {
+					...hostedStateWithInstance({
+						projectId: undefined,
+						worktreePath: '/repo/foo',
+					}),
+					retainedWorkbenches: [
+						retainedRecord('foo', '/repo/foo', 0, 30),
+					],
+				},
+				backups: [],
+				environment: webEnvironment(serverPathCaseSensitive),
+			});
+			history[String(serverPathCaseSensitive)] = widget.history()
+				.map(target => [target.projectId, target.worktreePath]);
+		}
+
+		assert.deepStrictEqual(history, {
+			true: [
+				['project-1', '/repo'],
+				['project-1', '/repo/Foo'],
+				[undefined, '/repo/foo'],
+			],
+			false: [
+				['project-1', '/repo'],
+				['project-1', '/repo/Foo'],
+			],
+		});
+	});
 
 	test('marks rows with unsaved edits, and groups only while collapsed',
 		async () => {
@@ -4523,6 +4616,7 @@ function retainedWorkbenchItem(
 }
 
 function createDragAndDrop(options: {
+	readonly pathsEqual?: FolderPathComparer;
 	readonly moveProject?: () => Promise<void>;
 	readonly moveWorktree?: (
 		projectId: string,
@@ -4540,6 +4634,7 @@ function createDragAndDrop(options: {
 	return new ProjectSwitcherDragAndDrop(
 		() => undefined,
 		(_target, targetIndex) => targetIndex,
+		options.pathsEqual ?? ((a, b) => a === b),
 		{
 			moveProject: options.moveProject ?? (async () => undefined),
 			moveWorktree: options.moveWorktree ?? (async () => undefined),
@@ -4612,6 +4707,17 @@ function retainedRecord(
 		order,
 		lastActiveAt,
 	};
+}
+
+/** The environment of Omni in a browser, with the server's letter-case rule. */
+function webEnvironment(
+	hucodeServerPathCaseSensitive: boolean
+): IWorkbenchEnvironmentService {
+	return {
+		isOmniWindow: true,
+		isOmniShellWindow: true,
+		options: { hucodeServerPathCaseSensitive },
+	} as Partial<IWorkbenchEnvironmentService> as IWorkbenchEnvironmentService;
 }
 
 function hostedState(activeInstanceId?: string): IHucodeHostedWorkspaceState {
@@ -4699,5 +4805,7 @@ function prototypeHost<T extends object>(
 	prototype: object,
 	fields: T
 ): T {
-	return Object.assign(Object.create(prototype) as object, fields) as T;
+	return Object.assign(Object.create(prototype) as object, {
+		pathsEqual: (a: string, b: string) => a === b,
+	}, fields) as T;
 }

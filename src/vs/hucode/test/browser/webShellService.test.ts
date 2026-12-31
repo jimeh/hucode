@@ -2665,6 +2665,61 @@ suite('WebHucodeShellService', () => {
 		}
 	);
 
+	test('lists a retained workbench once when its instance is spelled in another case',
+		async () => {
+			const { service, surface, browser } = createService(
+				new FakeBrowserAdapter(),
+				undefined,
+				'active',
+				undefined,
+				undefined,
+				undefined,
+				{
+					async getProjects() {
+						throw new Error('catalog unavailable');
+					},
+					async setLastActiveWorktree() { },
+				},
+				false
+			);
+			const retained = await service.retainAndOpenWorkbench(
+				browser.windowId,
+				URI.file('/tmp/Retained').toJSON()
+			);
+			await service.closeWorkspace(
+				browser.windowId,
+				retained.activeInstanceId
+			);
+			const opened = await service.openWorkspace(
+				browser.windowId,
+				'/tmp/retained'
+			);
+			assert.ok(opened.activeInstanceId);
+			const child = connectCurrentChild(
+				browser,
+				surface,
+				opened.activeInstanceId
+			);
+
+			const [instance] = (await service.getWindowState(browser.windowId))
+				.instances;
+			const snapshot = await child.shell.getNavigationSnapshot!();
+			assert.strictEqual(instance.worktreePath, '/tmp/retained');
+			assert.ok(instance.lastActiveAt);
+			assert.deepStrictEqual(snapshot?.targets.map(target => ({
+				path: URI.revive(target.folderUri).path,
+				section: target.section,
+				lifecycleState: target.lifecycleState,
+				lastActiveAt: target.lastActiveAt,
+			})), [{
+				path: '/tmp/Retained',
+				section: 'workbenches',
+				lifecycleState: 'active',
+				lastActiveAt: instance.lastActiveAt,
+			}]);
+		}
+	);
+
 	test('rejects hidden current children from shell actions and navigation',
 		async () => {
 			const commandCalls: string[] = [];

@@ -81,15 +81,21 @@ export const RENAME_WORKTREE_COMMAND_ID =
 export function isFolderPathCaseSensitive(
 	environmentService: IWorkbenchEnvironmentService
 ): boolean {
-	return isWeb
-		? getHucodeServerPathCaseSensitive(
-			(environmentService as IBrowserWorkbenchEnvironmentService).options
-		)
-		: isLinux;
+	// Only the web environment service has options.
+	const { options } =
+		environmentService as IBrowserWorkbenchEnvironmentService;
+	return options ? getHucodeServerPathCaseSensitive(options) : isLinux;
 }
 
-export function pathsEqual(pathA: string, pathB: string): boolean {
-	return isEqual(pathA, pathB, !isLinux);
+/** Returns whether two paths are the same folder on the system that holds it. */
+export type FolderPathComparer = (pathA: string, pathB: string) => boolean;
+
+/** Creates the comparer for project, worktree and workbench folder paths. */
+export function createFolderPathComparer(
+	environmentService: IWorkbenchEnvironmentService
+): FolderPathComparer {
+	const ignoreCase = !isFolderPathCaseSensitive(environmentService);
+	return (pathA, pathB) => isEqual(pathA, pathB, ignoreCase);
 }
 
 /**

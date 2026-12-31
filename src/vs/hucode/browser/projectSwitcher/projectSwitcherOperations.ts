@@ -9,7 +9,7 @@ import { IFileDialogService } from '../../../platform/dialogs/common/dialogs.js'
 import { IProjectManagerService, ProjectRecord } from '../../../platform/projectManager/common/projectManager.js';
 import { IHucodeShellControllerService } from '../../../platform/window/common/hucodeShellControllerService.js';
 import { canonicalizeProjectSwitcherTarget } from '../../common/projectSwitcher/switchProjectWorktreeModel.js';
-import { pathsEqual } from './projectSwitcherCommon.js';
+import type { FolderPathComparer } from './projectSwitcherCommon.js';
 
 /** Folder selection and catalog update report cancellation and failure separately. */
 export type ProjectSwitcherFolderResult =
@@ -47,7 +47,7 @@ export async function pickProjectSwitcherFolder(
 }
 
 /** Resolves the picked checkout, then the repository's valid last-active or main worktree. */
-export function resolveOnboardingFolderTarget(folder: URI, projects: readonly ProjectRecord[], added?: ProjectRecord): { readonly worktreePath: string; readonly projectId?: string } | undefined {
+export function resolveOnboardingFolderTarget(folder: URI, projects: readonly ProjectRecord[], added: ProjectRecord | undefined, pathsEqual: FolderPathComparer): { readonly worktreePath: string; readonly projectId?: string } | undefined {
 	const exact = canonicalizeProjectSwitcherTarget({ worktreePath: folder.fsPath }, projects, pathsEqual);
 	if (exact.projectId) { return exact; }
 	const project = added ? projects.find(candidate => candidate.id === added.id) ?? added : projects.find(candidate => pathsEqual(candidate.rootUri.fsPath, folder.fsPath));

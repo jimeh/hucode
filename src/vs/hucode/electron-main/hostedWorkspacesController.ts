@@ -663,7 +663,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				state: candidate.state,
 				visible: candidate.visible,
 			})),
-			navigationSnapshot: createHucodeHostedNavigationSnapshot(state),
+			navigationSnapshot: createHucodeHostedNavigationSnapshot(state, true),
 		};
 	}
 

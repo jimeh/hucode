@@ -98,6 +98,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
 	const charliePath = path.join(temporaryRoot, 'Charlie');
 	const deltaPath = path.join(temporaryRoot, 'Delta');
+	const upperEchoPath = path.join(temporaryRoot, 'Echo');
+	const lowerEchoPath = path.join(temporaryRoot, 'echo');
 	const bridgeFileName = 'omni-bridge-smoke.txt';
 	let launch: IServerLaunch | undefined;
 	let browser: Browser | undefined;
@@ -115,6 +117,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			fs.mkdir(bravoPath, { recursive: true }),
 			fs.mkdir(charliePath, { recursive: true }),
 			fs.mkdir(deltaPath, { recursive: true }),
+			fs.mkdir(upperEchoPath, { recursive: true }),
+			fs.mkdir(lowerEchoPath, { recursive: true }),
 		]);
 		await Promise.all([alphaPath, charliePath, deltaPath].map(folderPath =>
 			fs.writeFile(
@@ -534,6 +538,15 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			consoleErrors,
 			deadline
 		);
+		// Elsewhere, both names are usually the same folder.
+		if (process.platform === 'linux') {
+			await suspendCaseVariantInWindowsBrowser(
+				page,
+				upperEchoPath,
+				lowerEchoPath,
+				deadline
+			);
+		}
 
 		page = secondTabPage;
 		await windowsContext.close();
@@ -550,7 +563,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`that were on the server before setup; opened a row and an empty ` +
 			`window in regular workbenches; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle ` +
-			`state; used server paths in a browser with a Windows user agent`
+			`state; used server paths, and the server's letter-case rule, in a ` +
+			`browser with a Windows user agent`
 		);
 	} catch (error) {
 		if (page) {
@@ -833,6 +847,59 @@ async function exerciseServerPathsInWindowsBrowser(
 	}
 }
 
+/**
+ * Loads two folders whose names differ only in letter case, in a browser that
+ * reports Windows, and suspends the inactive one from its row. A shell that
+ * follows the browser's letter-case rule takes both for the same folder and
+ * suspends the active one.
+ */
+async function suspendCaseVariantInWindowsBrowser(
+	page: Page,
+	inactivePath: string,
+	activePath: string,
+	deadline: number
+): Promise<void> {
+	const inactive = path.basename(inactivePath);
+	const active = path.basename(activePath);
+	await openWorkspaceThroughSmokeDriver(page, inactivePath, deadline);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label: inactive, state: 'active', active: true },
+	]);
+	await openWorkspaceThroughSmokeDriver(page, activePath, deadline);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label: inactive, state: 'loaded', active: false },
+		{ label: active, state: 'active', active: true },
+	]);
+	const inactiveFrame = await waitForHostedFrame(page, inactivePath, deadline);
+	const activeFrame = await waitForHostedFrame(page, activePath, deadline);
+	// The Welcome page takes the focus when it has loaded, which closes a menu
+	// that is open in the shell.
+	await activeFrame.locator('.gettingStartedContainer:focus-within').waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+
+	await runRowContextMenuAction(
+		page,
+		page.locator('.monaco-list-row:has(.hucode-project-switcher-workbench)')
+			.filter({ has: page.getByText(inactive, { exact: true }) }),
+		'Suspend Workbench',
+		deadline
+	);
+	await waitForFrameDetached(
+		inactiveFrame,
+		commandTimeout(deadline),
+		`the suspended ${inactive} frame`
+	);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label: inactive, state: 'dormant', active: false },
+		{ label: active, state: 'active', active: true },
+	]);
+	if (activeFrame.isDetached()) {
+		throw new Error(`Expected the active ${active} frame to stay attached`);
+	}
+}
+
 /** Adds a project with the landing's Add Project button and folder dialog. */
 async function addProjectThroughDialog(
 	page: Page,
@@ -912,21 +979,37 @@ async function openWorkbenchRowInNewWindow(
 	consoleErrors: string[],
 	deadline: number
 ): Promise<void> {
-	const popup = await openRegularWorkbenchWindow(page, async () => {
-		await row.click({
-			button: 'right',
-			timeout: commandTimeout(deadline),
-		});
-		// Menus ignore the mouse for a moment after they open, so use the key.
-		const item = page.getByRole('menuitem', { name: 'Open in New Window' });
-		await item.hover({ timeout: commandTimeout(deadline) });
-		await item.press('Enter', { timeout: commandTimeout(deadline) });
-	}, 'folder', folderPath, pageErrors, consoleErrors, deadline);
+	const popup = await openRegularWorkbenchWindow(
+		page,
+		() => runRowContextMenuAction(page, row, 'Open in New Window', deadline),
+		'folder',
+		folderPath,
+		pageErrors,
+		consoleErrors,
+		deadline
+	);
 	await popup.locator('.explorer-folders-view .monaco-list-row')
 		.filter({ hasText: fileName })
 		.first()
 		.waitFor({ state: 'visible', timeout: commandTimeout(deadline) });
 	await popup.close();
+}
+
+/** Runs an action from the context menu of a Projects row. */
+async function runRowContextMenuAction(
+	page: Page,
+	row: Locator,
+	name: string,
+	deadline: number
+): Promise<void> {
+	await row.click({
+		button: 'right',
+		timeout: commandTimeout(deadline),
+	});
+	// Menus ignore the mouse for a moment after they open, so use the key.
+	const item = page.getByRole('menuitem', { name });
+	await item.hover({ timeout: commandTimeout(deadline) });
+	await item.press('Enter', { timeout: commandTimeout(deadline) });
 }
 
 /** Runs New Window in a hosted workbench and asserts that it opens a regular one. */
