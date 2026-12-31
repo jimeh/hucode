@@ -16,7 +16,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
 import { IndexedDBFileSystemProvider } from
 	'../../browser/indexedDBFileSystemProvider.js';
-import { FileChangeType, FileType } from '../../common/files.js';
+import {
+	FileChangeType,
+	FileSystemProviderErrorCode,
+	FileType,
+} from '../../common/files.js';
 
 suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -103,9 +107,12 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 	): void {
 		const [step, ...rest] = steps;
 		beforeNextTransaction(database, async () => {
-			await step();
-			if (rest.length) {
-				beforeTransactions(database, rest);
+			try {
+				await step();
+			} finally {
+				if (rest.length) {
+					beforeTransactions(database, rest);
+				}
 			}
 		});
 	}
@@ -369,6 +376,110 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 			});
 		});
 
+	test('a rename keeps files that another page created at its target',
+		async () => {
+			const cases = {
+				file: ['/source', '/target', '/target'],
+				'file in folder': ['/source/file', '/target', '/target/file'],
+				'folder over file': ['/source/file', '/target', '/target'],
+				'file over folder': ['/source', '/target', '/target/file'],
+			};
+			const seen: Record<string, unknown> = {};
+			const expected: Record<string, unknown> = {};
+			for (const [name, [file, target, other]] of Object.entries(cases)) {
+				const { deleting: renaming, writing } =
+					await createPages(resource(file));
+				// The renaming page does not know yet that its target exists.
+				const releaseMessages = holdMessages(writing);
+				await writing.writeFile(
+					resource(other),
+					VSBuffer.fromString('other').buffer,
+					writeOptions
+				);
+				const error = await renaming.rename(
+					resource('/source'),
+					resource(target),
+					{ overwrite: false }
+				).then(() => undefined, error => error.code);
+				const reported = changeOf(renaming, resource(other));
+				releaseMessages();
+				await reported;
+
+				const text = async (path: string) => VSBuffer.wrap(
+					await writing.readFile(resource(path))).toString();
+				seen[name] = {
+					error,
+					contents: [await text(file), await text(other)],
+					listed: await list(renaming),
+				};
+				expected[name] = {
+					error: FileSystemProviderErrorCode.FileExists,
+					contents: ['content', 'other'],
+					listed: await list(await createProvider()),
+				};
+				await renaming.delete(resource('/'), deleteOptions);
+			}
+
+			assert.deepStrictEqual(seen, expected);
+		});
+
+	test('a folder rename that fails changes nothing and can be repeated',
+		async () => {
+			const { deleting: renaming, deletingDatabase } =
+				await createPages(resource('/source/nested/file'));
+			const rename = () => renaming.rename(
+				resource('/source'),
+				resource('/target'),
+				{ overwrite: false }
+			);
+			beforeNextTransaction(deletingDatabase, async () => {
+				throw new Error('failed');
+			});
+			const error = await rename().then(() => undefined, String);
+			const failed = await list(renaming);
+			await rename();
+
+			assert.deepStrictEqual({
+				error,
+				failed,
+				repeated: await list(renaming),
+			}, {
+				error: 'Error: failed',
+				failed: ['/source/', '/source/nested/', '/source/nested/file'],
+				repeated: ['/target/', '/target/nested/', '/target/nested/file'],
+			});
+		});
+
+	test('lists a folder that replaced a file before its delete is reported',
+		async () => {
+			const [file, child] = ['/path', '/path/child'].map(resource);
+			const seen: Record<string, unknown> = {};
+			const expected: Record<string, unknown> = {};
+			for (const [name, before, after] of [
+				['folder over file', file, child],
+				['file over folder', child, file],
+			] as const) {
+				const { deleting, third } = await createPages(before);
+				const releaseMessages = holdMessages(deleting);
+				await deleting.delete(before, deleteOptions);
+				const replacing = await createProvider();
+				const reported = changeOf(third, after);
+				await replacing.writeFile(after, content, writeOptions);
+				await reported;
+				const early = await list(third);
+				const lateReport = changeOf(third, before, FileChangeType.DELETED);
+				releaseMessages();
+				await lateReport;
+
+				const stored = await list(await createProvider());
+				seen[name] = { early, late: await list(third) };
+				expected[name] = { early: stored, late: stored };
+				await replacing.delete(resource('/'), deleteOptions);
+			}
+
+			assert.deepStrictEqual(seen, expected);
+		});
+
 	test('a late report of a write does not bring back a deleted file',
 		async () => {
 			const file = resource('/folder/file');
@@ -413,6 +524,27 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 		});
 	});
 
+	test('keeps its files listed until the store can be read again',
+		async () => {
+			const known = resource('/known');
+			const { deleting: writing, third } = await createPages(known);
+			const thirdDatabase = databases[2];
+			const fail = async () => { throw new Error('unreadable'); };
+			beforeTransactions(thirdDatabase, [fail, fail]);
+			const added = resource('/added');
+			const reported = changeOf(third, added);
+			await writing.writeFile(added, content, writeOptions);
+			await reported;
+
+			assert.deepStrictEqual({
+				unreadable: await list(third),
+				readable: await list(third),
+			}, {
+				unreadable: ['/known'],
+				readable: ['/added', '/known'],
+			});
+		});
+
 	test('reports changes in order, also when the store cannot be read',
 		async () => {
 			const writing = await createProvider();
@@ -439,9 +571,14 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 			void firstRead.error(new Error('unreadable'));
 			await secondReport;
 
-			assert.deepStrictEqual({ whileReading, reported }, {
+			assert.deepStrictEqual({
+				whileReading,
+				reported,
+				listed: await list(reading),
+			}, {
 				whileReading: [],
 				reported: ['/first', '/second'],
+				listed: ['/first', '/second'],
 			});
 		});
 });

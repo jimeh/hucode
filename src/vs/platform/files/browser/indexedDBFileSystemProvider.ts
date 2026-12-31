@@ -153,6 +153,8 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 	private readonly mtimes = new Map<string, number>();
 
 	private cachedFiletree: Promise<IndexedDBFileSystemNode> | undefined;
+	/** Hucode: whether a change is missing in the cached tree, so that the next use has to read it again. */
+	private isFiletreeOutdated = false;
 	private writeManyThrottler: Throttler;
 	private readonly remoteChanges = new Sequencer();
 
@@ -291,34 +293,51 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 		const toTargetResource = (path: string): URI => this.extUri.joinPath(to, this.extUri.relativePath(from, from.with({ path })) || '');
 
 		const sourceEntries = await this.tree(from);
-		const sourceFiles: DirEntry[] = [];
-		for (const sourceEntry of sourceEntries) {
-			if (sourceEntry[1] === FileType.File) {
-				sourceFiles.push(sourceEntry);
-			} else if (sourceEntry[1] === FileType.Directory) {
-				// add directories to the tree
-				fileTree.add(toTargetResource(sourceEntry[0]).path, { type: 'dir' });
-			}
-		}
+		const sourceFiles = sourceEntries.filter(([, type]) => type === FileType.File);
 
 		// Hucode: move the files in one transaction. With separate steps, a file that another page writes in between would be lost.
-		const contents = await this.indexedDB.runInTransaction(this.store, 'readwrite', objectStore => sourceFiles.map(([path]) => {
-			const request = objectStore.get(path);
-			request.onsuccess = () => {
-				if (request.result !== undefined) { // another page can have deleted it
-					objectStore.put(request.result, toTargetResource(path).path);
-					objectStore.delete(path);
+		let targetExists = false;
+		let contents: unknown[];
+		try {
+			contents = await this.indexedDB.runInTransaction(this.store, 'readwrite', objectStore => {
+				if (!opts.overwrite) {
+					// Another page can have created the target since the check above. '0' is the character after '/'.
+					for (const key of [to.path, IDBKeyRange.bound(`${to.path}/`, `${to.path}0`, false, true)]) {
+						const request = objectStore.getKey(key);
+						request.onsuccess = () => {
+							if (request.result !== undefined) {
+								targetExists = true;
+								objectStore.transaction.abort();
+							}
+						};
+					}
 				}
-			};
-			return request;
-		}));
-		const targetFiles = sourceFiles.filter((_, index) => contents[index] !== undefined).map(([path]) => toTargetResource(path));
-		for (const target of targetFiles) {
-			fileTree.add(target.path, { type: 'file' });
-			this.mtimes.set(target.toString(), Date.now());
+				return sourceFiles.map(([path]) => {
+					const request = objectStore.get(path);
+					request.onsuccess = () => {
+						if (request.result !== undefined) { // another page can have deleted it
+							objectStore.put(request.result, toTargetResource(path).path);
+							objectStore.delete(path);
+						}
+					};
+					return request;
+				});
+			});
+		} catch (error) {
+			throw targetExists ? createFileSystemProviderError('file exists already', FileSystemProviderErrorCode.FileExists) : error;
 		}
-		// Parents come first in `sourceEntries`. One stays if another page added a file to it meanwhile.
-		sourceEntries.toReversed().forEach(([path]) => fileTree.delete(path));
+		const targetFiles = sourceFiles.filter((_, index) => contents[index] !== undefined).map(([path]) => toTargetResource(path));
+		targetFiles.forEach(target => this.mtimes.set(target.toString(), Date.now()));
+
+		const movedTree = await this.getFiletree();
+		try {
+			sourceEntries.filter(([, type]) => type === FileType.Directory).forEach(([path]) => movedTree.add(toTargetResource(path).path, { type: 'dir' }));
+			targetFiles.forEach(({ path }) => movedTree.add(path, { type: 'file' }));
+			// Parents come first in `sourceEntries`. One stays if another page added a file to it meanwhile.
+			sourceEntries.toReversed().forEach(([path]) => movedTree.delete(path));
+		} catch {
+			this.isFiletreeOutdated = true; // the files have moved, so only the tree is wrong
+		}
 		this.triggerChanges([
 			...targetFiles.map(resource => ({ resource, type: FileChangeType.UPDATED })),
 			...sourceEntries.map(([path]) => ({ resource: from.with({ path }), type: FileChangeType.DELETED })),
@@ -400,25 +419,37 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 				}
 			}
 		} catch {
-			// Without the store, listeners still have to learn about the change.
+			// The store cannot be read, or the tree still has a file where the change needs a folder, or the
+			// reverse, because another report is late. Listeners have to learn about the change in any case.
+			this.isFiletreeOutdated = true;
 		}
 	}
 
 	private getFiletree(): Promise<IndexedDBFileSystemNode> {
 		if (!this.cachedFiletree) {
-			this.cachedFiletree = (async () => {
-				const rootNode = new IndexedDBFileSystemNode({
-					children: new Map(),
-					path: '',
-					type: FileType.Directory
-				});
-				const result = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => objectStore.getAllKeys());
-				const keys = result.map(key => key.toString());
-				keys.forEach(key => rootNode.add(key, { type: 'file' }));
-				return rootNode;
-			})();
+			this.cachedFiletree = this.readFiletree();
+		} else if (this.isFiletreeOutdated) {
+			// Hucode: an outdated tree is still better than none, so keep it until the store can be read.
+			const outdated = this.cachedFiletree;
+			this.isFiletreeOutdated = false;
+			this.cachedFiletree = this.readFiletree().catch(() => {
+				this.isFiletreeOutdated = true;
+				return outdated;
+			});
 		}
 		return this.cachedFiletree;
+	}
+
+	private async readFiletree(): Promise<IndexedDBFileSystemNode> {
+		const rootNode = new IndexedDBFileSystemNode({
+			children: new Map(),
+			path: '',
+			type: FileType.Directory
+		});
+		const result = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => objectStore.getAllKeys());
+		const keys = result.map(key => key.toString());
+		keys.forEach(key => rootNode.add(key, { type: 'file' }));
+		return rootNode;
 	}
 
 	private async bulkWrite(files: [URI, Uint8Array][]): Promise<void> {
