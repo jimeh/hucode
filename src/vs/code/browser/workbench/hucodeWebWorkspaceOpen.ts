@@ -1,0 +1,52 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Hucode contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Schemas } from '../../../base/common/network.js';
+import { URI } from '../../../base/common/uri.js';
+import {
+	getHucodeOmniWorkbenchRoute,
+	isHucodeHostedOmniWebConfiguration,
+	isHucodeOmniWebConfiguration,
+} from '../../../platform/environment/common/hucodeWebConfiguration.js';
+import type { IWorkbenchConstructionOptions } from
+	'../../../workbench/browser/web.api.js';
+
+/**
+ * Returns the path of the page that opens a workspace.
+ *
+ * The Omni shell and the workbenches it hosts are served from routes that only
+ * work as the shell and as its iframes, so a new window opened from either one
+ * loads the regular workbench route instead of the route of the current page.
+ */
+export function getHucodeWebWorkspacePathname(
+	config: IWorkbenchConstructionOptions,
+	currentPathname: string,
+	reuse: boolean | undefined
+): string {
+	return !reuse && isOmniPage(config)
+		? getHucodeOmniWorkbenchRoute(config)
+		: currentPathname;
+}
+
+/**
+ * Returns whether a workspace resource is on the connected server.
+ *
+ * Projects are stored as server paths, so Omni pages use `file` for server
+ * folders. Elsewhere on the web, `file` means the browser's own file system.
+ */
+export function isHucodeWebServerWorkspace(
+	config: IWorkbenchConstructionOptions,
+	resource: URI
+): boolean {
+	return !!config.remoteAuthority && (
+		resource.scheme === Schemas.vscodeRemote ||
+		(resource.scheme === Schemas.file && isOmniPage(config))
+	);
+}
+
+function isOmniPage(config: IWorkbenchConstructionOptions): boolean {
+	return isHucodeOmniWebConfiguration(config) ||
+		isHucodeHostedOmniWebConfiguration(config);
+}

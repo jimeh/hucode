@@ -403,7 +403,25 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			{ label: 'Alpha', state: 'unloaded', active: false },
 			{ label: 'Bravo', state: 'active', active: true },
 		]);
+		await openWorkbenchRowInNewWindow(
+			page,
+			'Alpha',
+			alphaPath,
+			bridgeFileName,
+			consoleErrors,
+			deadline
+		);
+		await waitForWebWorkbenchState(page, deadline, [
+			{ label: 'Alpha', state: 'unloaded', active: false },
+			{ label: 'Bravo', state: 'active', active: true },
+		]);
 		hostedFrame = await waitForHostedFrame(page, bravoPath, deadline);
+		await openEmptyWindowFromHostedWorkbench(
+			page,
+			hostedFrame,
+			consoleErrors,
+			deadline
+		);
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			hostedFrame,
@@ -494,7 +512,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`event stream, a shell action, unload, and command-driven ` +
 			`connection recovery across Alpha and Bravo; verified an unsaved ` +
 			`edit across an immediate Omni and window reload, using keybindings ` +
-			`that were on the server before setup; verified independent ` +
+			`that were on the server before setup; opened a row and an empty ` +
+			`window in regular workbenches; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle state`
 		);
 	} catch (error) {
@@ -659,6 +678,92 @@ async function reloadWithUnsavedEdit(
 		);
 	}
 	return reloaded;
+}
+
+/**
+ * Opens a Projects row in a new tab from its context menu and asserts that the
+ * tab is a regular workbench that shows the folder's files.
+ */
+async function openWorkbenchRowInNewWindow(
+	page: Page,
+	label: string,
+	folderPath: string,
+	fileName: string,
+	consoleErrors: string[],
+	deadline: number
+): Promise<void> {
+	const popup = await openRegularWorkbenchWindow(page, async () => {
+		await page.locator(
+			'.monaco-list-row:has(.hucode-project-switcher-workbench)'
+		).filter({ hasText: label }).first().click({
+			button: 'right',
+			timeout: commandTimeout(deadline),
+		});
+		await page.getByRole('menuitem', { name: 'Open in New Window' }).click({
+			timeout: commandTimeout(deadline),
+		});
+	}, 'folder', folderPath, consoleErrors, deadline);
+	await popup.locator('.explorer-folders-view .monaco-list-row')
+		.filter({ hasText: fileName })
+		.first()
+		.waitFor({ state: 'visible', timeout: commandTimeout(deadline) });
+	await popup.close();
+}
+
+/** Runs New Window in a hosted workbench and asserts that it opens a regular one. */
+async function openEmptyWindowFromHostedWorkbench(
+	page: Page,
+	frame: Frame,
+	consoleErrors: string[],
+	deadline: number
+): Promise<void> {
+	const popup = await openRegularWorkbenchWindow(
+		page,
+		async () => {
+			// Other commands contain "New Window" in their titles, so use the key.
+			await frame.locator('.monaco-workbench').click({
+				position: { x: 320, y: 180 },
+				timeout: commandTimeout(deadline),
+			});
+			await page.keyboard.press('Control+Alt+Shift+N');
+		},
+		'ew',
+		'true',
+		consoleErrors,
+		deadline
+	);
+	await popup.close();
+}
+
+async function openRegularWorkbenchWindow(
+	page: Page,
+	open: () => Promise<void>,
+	parameter: string,
+	expectedValue: string,
+	consoleErrors: string[],
+	deadline: number
+): Promise<Page> {
+	const [popup] = await Promise.all([
+		page.context().waitForEvent('page', {
+			timeout: commandTimeout(deadline),
+		}),
+		open(),
+	]);
+	popup.on('console', message => recordConsoleError(message, consoleErrors));
+	await popup.locator('.monaco-workbench').waitFor({
+		state: 'visible',
+		timeout: remainingTime(deadline),
+	});
+	const url = new URL(popup.url());
+	if (!url.pathname.endsWith('/workbench') ||
+		url.pathname.endsWith('/omni/workbench') ||
+		url.searchParams.get(parameter) !== expectedValue) {
+		throw new Error(
+			`Expected a regular workbench with ${parameter}=${expectedValue}, ` +
+			`observed ${url.href}`
+		);
+	}
+	return popup;
 }
 
 function launchServer(serverDataDir: string, port: number): IServerLaunch {

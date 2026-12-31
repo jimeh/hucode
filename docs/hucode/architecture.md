@@ -127,6 +127,13 @@ routes. By default:
 - trailing-slash aliases of those routes redirect to the canonical path while
   preserving query parameters
 
+The `/omni` and `/omni/workbench` pages open new windows on `/workbench`, not on
+their own route: the first is the shell, and the second only works as an iframe
+of the shell. They also read a `file:` folder as a folder on the server, because
+projects are stored as server paths. Both rules live in
+`src/vs/code/browser/workbench/hucodeWebWorkspaceOpen.ts` and depend on the
+configuration that the server injects, not on the page URL.
+
 Hucode route selection lives in `src/vs/server/node/hucodeWebOmniRoutes.ts` and
 `src/vs/server/node/hucodeWebClientServerIntegration.ts`. Keep
 `webClientServer.ts` as a thin integration point that delegates routing and

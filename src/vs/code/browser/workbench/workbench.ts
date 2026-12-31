@@ -22,6 +22,7 @@ import type { IWorkbenchConstructionOptions, IWorkspace, IWorkspaceProvider } fr
 import { AuthenticationSessionInfo } from '../../../workbench/services/authentication/browser/authenticationService.js';
 import type { IURLCallbackProvider } from '../../../workbench/services/url/browser/urlService.js';
 import { resolveHucodeWebWorkbenchCreate } from './hucodeWebWorkbenchEntrypoint.js';
+import { getHucodeWebWorkspacePathname, isHucodeWebServerWorkspace } from './hucodeWebWorkspaceOpen.js';
 import { isHucodeServerUserDataConfiguration } from '../../../platform/environment/common/hucodeWebConfiguration.js';
 import { create } from '../../../workbench/workbench.web.main.internal.js';
 
@@ -518,23 +519,24 @@ class WorkspaceProvider implements IWorkspaceProvider {
 	}
 
 	private createTargetUrl(workspace: IWorkspace, options?: { reuse?: boolean; payload?: object }): string | undefined {
+		const pathname = getHucodeWebWorkspacePathname(this.config, document.location.pathname, options?.reuse);
 
 		// Empty
 		let targetHref: string | undefined = undefined;
 		if (!workspace) {
-			targetHref = `${document.location.origin}${document.location.pathname}?${WorkspaceProvider.QUERY_PARAM_EMPTY_WINDOW}=true`;
+			targetHref = `${document.location.origin}${pathname}?${WorkspaceProvider.QUERY_PARAM_EMPTY_WINDOW}=true`;
 		}
 
 		// Folder
 		else if (isFolderToOpen(workspace)) {
 			const queryParamFolder = this.encodeWorkspacePath(workspace.folderUri);
-			targetHref = `${document.location.origin}${document.location.pathname}?${WorkspaceProvider.QUERY_PARAM_FOLDER}=${queryParamFolder}`;
+			targetHref = `${document.location.origin}${pathname}?${WorkspaceProvider.QUERY_PARAM_FOLDER}=${queryParamFolder}`;
 		}
 
 		// Workspace
 		else if (isWorkspaceToOpen(workspace)) {
 			const queryParamWorkspace = this.encodeWorkspacePath(workspace.workspaceUri);
-			targetHref = `${document.location.origin}${document.location.pathname}?${WorkspaceProvider.QUERY_PARAM_WORKSPACE}=${queryParamWorkspace}`;
+			targetHref = `${document.location.origin}${pathname}?${WorkspaceProvider.QUERY_PARAM_WORKSPACE}=${queryParamWorkspace}`;
 		}
 
 		// Append payload if any
@@ -546,7 +548,7 @@ class WorkspaceProvider implements IWorkspaceProvider {
 	}
 
 	private encodeWorkspacePath(uri: URI): string {
-		if (this.config.remoteAuthority && uri.scheme === Schemas.vscodeRemote) {
+		if (isHucodeWebServerWorkspace(this.config, uri)) {
 
 			// when connected to a remote and having a folder
 			// or workspace for that remote, only use the path

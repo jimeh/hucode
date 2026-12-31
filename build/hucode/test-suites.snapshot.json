@@ -4,6 +4,7 @@
 		"src/vs/base/test/browser/ui/dialog/hucodeDialogButtonOrder.test.ts",
 		"src/vs/code/test/browser/hucodeWebUserDataBootstrap.test.ts",
 		"src/vs/code/test/browser/hucodeWebWorkbenchEntrypoint.test.ts",
+		"src/vs/code/test/browser/hucodeWebWorkspaceOpen.test.ts",
 		"src/vs/hucode/test/browser/editorMigrationApplyService.test.ts",
 		"src/vs/hucode/test/browser/editorMigrationFlow.test.ts",
 		"src/vs/hucode/test/browser/editorMigrationOperationStore.test.ts",
