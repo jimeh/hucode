@@ -568,6 +568,17 @@ human-facing guides rather than replacing them.
   for older restore entries without an explicit `active` state. Shell-to-workspace
   action forwarding should wait for restore before looking up the active hosted
   workbench.
+- After a desktop Omni window reload, `ResidentHostedWorkspacesController`
+  restores again. `CodeWindow` replaces `window.config` only in its
+  `did-finish-load` listener, and `reload()` copies the old object before that.
+  Do not create hosted workbenches or write the restore list between the reload
+  and that event. `ensureRestored()` can return before the event, because its
+  wait is bounded, so check `restored` before you create anything. The restore
+  list in `window.config` may be written only while the instance maps hold
+  everything it names (`holdsRestoreList`). Otherwise any state emission in
+  between, such as one for released ownership, replaces it with an empty list.
+  A whole reload can also fit into one `await` of a restore or an open, so
+  compare `restoreGeneration` afterwards instead of checking `shuttingDown`.
 - Hosted Omni workbenches need the normal renderer unload handshake before
   their `WebContentsView` is destroyed. If you tear them down directly from the
   shell main process without sending `vscode:onBeforeUnload` /

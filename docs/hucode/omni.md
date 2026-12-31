@@ -196,6 +196,12 @@ workbenches start immediately:
 
 This setting applies to both desktop Omni and serve-web Omni.
 
+On desktop, the same rule applies after the whole Omni window reloads, for
+example through **Developer: Reload Window**. Under the default, workbenches
+that were loaded in the background therefore become dormant. Workbenches that
+you unloaded or that crashed do not come back on their own. If you cancel the
+reload, every workbench keeps running.
+
 ## Settings
 
 | Setting | Default | Purpose |

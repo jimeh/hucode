@@ -42,6 +42,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			webHostedFocusProjects: 'Omni-Window: Focus Projects',
 			webHostedFocusWorkbench: 'Omni-Window: Focus Workbench',
 			reloadDesktop: 'Reload Hosted Workbench',
+			reloadWindow: 'Reload Window',
 			reloadWeb: 'Omni-Window: Reload Workbench',
 		});
 	});
@@ -478,6 +479,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			'hosted unload Bravo',
 			'last unload',
 			'restore Alpha after last unload',
+			'reload window with Alpha',
 			'restore Bravo after hosted unload',
 			'suspend Bravo',
 			'restore Bravo',
@@ -487,6 +489,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			'relaunch restore',
 			'restore Alpha after relaunch',
 			'cancel hosted reload Alpha',
+			'cancel window reload with Alpha',
 			'cancel quit from Alpha',
 			'cancel quit from hidden Bravo',
 		]);
@@ -568,6 +571,16 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 				targetPaths: ['/tmp/smoke/Alpha'],
 				crashedRendererCount: 0,
 			}
+		);
+		assert.deepStrictEqual(
+			[
+				expectations['reload window with Alpha'],
+				expectations['cancel window reload with Alpha'],
+			],
+			[
+				expectations['restore Alpha after last unload'],
+				expectations['cancel hosted reload Alpha'],
+			]
 		);
 		assert.deepStrictEqual(expectations['crash Bravo'], {
 			rows: [

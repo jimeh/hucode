@@ -202,6 +202,7 @@ export const linuxOmniLifecyclePhases = [
 	'hosted unload Bravo',
 	'last unload',
 	'restore Alpha after last unload',
+	'reload window with Alpha',
 	'restore Bravo after hosted unload',
 	'suspend Bravo',
 	'restore Bravo',
@@ -211,6 +212,7 @@ export const linuxOmniLifecyclePhases = [
 	'relaunch restore',
 	'restore Alpha after relaunch',
 	'cancel hosted reload Alpha',
+	'cancel window reload with Alpha',
 	'cancel quit from Alpha',
 	'cancel quit from hidden Bravo',
 ] as const;
@@ -243,6 +245,20 @@ export function createLinuxOmniLifecycleExpectations(
 			},
 		],
 		targetPaths: [alphaPath, bravoPath],
+		crashedRendererCount: 0,
+	};
+	const alphaActiveBravoUnloaded: ILinuxOmniLifecycleExpectation = {
+		rows: [
+			{
+				label: 'Alpha', state: 'active', active: true,
+				ariaDescription: alphaPath,
+			},
+			{
+				label: 'Bravo', state: 'unloaded', active: false,
+				ariaDescription: bravoPath,
+			},
+		],
+		targetPaths: [alphaPath],
 		crashedRendererCount: 0,
 	};
 	return {
@@ -424,20 +440,8 @@ export function createLinuxOmniLifecycleExpectations(
 			targetPaths: [],
 			crashedRendererCount: 0,
 		},
-		'restore Alpha after last unload': {
-			rows: [
-				{
-					label: 'Alpha', state: 'active', active: true,
-					ariaDescription: alphaPath,
-				},
-				{
-					label: 'Bravo', state: 'unloaded', active: false,
-					ariaDescription: bravoPath,
-				},
-			],
-			targetPaths: [alphaPath],
-			crashedRendererCount: 0,
-		},
+		'restore Alpha after last unload': alphaActiveBravoUnloaded,
+		'reload window with Alpha': alphaActiveBravoUnloaded,
 		'restore Bravo after hosted unload': {
 			rows: [
 				{
@@ -544,6 +548,7 @@ export function createLinuxOmniLifecycleExpectations(
 		},
 		'restore Alpha after relaunch': alphaActiveBravoLoaded,
 		'cancel hosted reload Alpha': alphaActiveBravoLoaded,
+		'cancel window reload with Alpha': alphaActiveBravoLoaded,
 		'cancel quit from Alpha': alphaActiveBravoLoaded,
 		'cancel quit from hidden Bravo': {
 			rows: [
@@ -1434,12 +1439,54 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline)
 		);
 
-		// Alpha stays hidden with this edit until the application quits.
+		const alphaBeforeWindowReload = getWorkbenchTarget(runtime, alphaPath);
+		hostedPage = getTargetPage(runtime, alphaBeforeWindowReload);
+		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			runtime,
+			deadline,
+			'before window reload with Alpha'
+		);
+		// Alpha keeps this edit until the application quits, also when the
+		// window reloads and while Alpha is hidden.
 		await makeHostedWorkbenchSmokeEdit(
-			getTargetPage(runtime, getWorkbenchTarget(runtime, alphaPath)),
+			hostedPage,
 			'alpha-edit-before-quit',
 			getUnsavedEditTimeout(deadline)
 		);
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.reloadWindow,
+			getRemainingTimeout(deadline),
+			{ surfaceMayClose: true }
+		);
+		// The old Alpha satisfies the phase until the window reloads.
+		await waitForPageClose(hostedPage, deadline, 'the window reload');
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'reload window with Alpha',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'reload window with Alpha'
+			)
+		);
+		const alphaAfterWindowReload = getWorkbenchTarget(runtime, alphaPath);
+		assertNewInstance(
+			'window reload with Alpha',
+			alphaBeforeWindowReload,
+			alphaAfterWindowReload
+		);
+		await assertHostedWorkbenchSmokeEdit(
+			getTargetPage(runtime, alphaAfterWindowReload),
+			alphaPath,
+			'alpha-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+		shellPage = getShellPage(runtime);
 
 		await clickWorkbenchRow(
 			shellPage,
@@ -1703,6 +1750,43 @@ export async function runLinuxOmniSmoke(
 		assertSameInstance('Alpha', relaunchedAlpha, getWorkbenchTarget(
 			runtime,
 			alphaPath
+		));
+		await assertHostedWorkbenchSmokeEdit(
+			hostedPage,
+			alphaPath,
+			'alpha-edit-before-quit',
+			getUnsavedEditTimeout(deadline)
+		);
+
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.reloadWindow,
+			getRemainingTimeout(deadline)
+		);
+		await answerHostedWorkbenchSmokePrompt(
+			hostedPage,
+			'Cancel',
+			getUnsavedEditTimeout(deadline)
+		);
+		runtime = await waitForLinuxOmniPhase(
+			launch,
+			deadline,
+			'cancel window reload with Alpha',
+			expectedPaths,
+			new Set<Page>(),
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'cancel window reload with Alpha'
+			)
+		);
+		assertSameInstance('Alpha', relaunchedAlpha, getWorkbenchTarget(
+			runtime,
+			alphaPath
+		));
+		assertSameInstance('Bravo', relaunchedBravo, getWorkbenchTarget(
+			runtime,
+			bravoPath
 		));
 		await assertHostedWorkbenchSmokeEdit(
 			hostedPage,
@@ -2276,6 +2360,22 @@ function getTargetPage(
 		);
 	}
 	return page;
+}
+
+async function waitForPageClose(
+	page: Page,
+	deadline: number,
+	reason: string
+): Promise<void> {
+	if (!page.isClosed()) {
+		await runLinuxOmniBoundedProbe(
+			deadline,
+			`hosted page close after ${reason}`,
+			() => page.waitForEvent('close', {
+				timeout: getRemainingTimeout(deadline),
+			})
+		);
+	}
 }
 
 function assertSameInstance(

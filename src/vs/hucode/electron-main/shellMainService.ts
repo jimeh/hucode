@@ -1863,7 +1863,7 @@ export class HucodeShellMainService extends Disposable
 				(state: IHucodeHostedWorkspaceState) =>
 					this.fireWindowState(windowId, state),
 				{
-					restorePolicy: this.configurationService.getValue<
+					restorePolicy: () => this.configurationService.getValue<
 						HucodeHostedWorkbenchRestorePolicy
 					>(HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING) ??
 						'active',

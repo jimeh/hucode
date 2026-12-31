@@ -7,7 +7,8 @@ import assert from 'assert';
 import { EventEmitter } from 'events';
 import { mkdirSync, realpathSync, rmSync, Stats, statSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
-import { DeferredPromise, timeout } from '../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
 import { basename, join } from '../../../base/common/path.js';
 import { URI } from '../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
@@ -659,7 +660,8 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly beforeUnloadTimeoutMs?: number;
 		readonly readyTimeoutMs?: number;
 		readonly overlayCaptureSettleTimeoutMs?: number;
-		readonly restorePolicy?: 'active' | 'all' | 'none';
+		readonly restorePolicy?: 'active' | 'all' | 'none' |
+		IResidentHostedWorkspacesControllerOptions['restorePolicy'];
 		readonly willUnloadTimeoutMs?: number;
 		readonly windowId?: number;
 		readonly hostedWindowPaths?: readonly string[];
@@ -682,6 +684,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly willRestart?: IResidentHostedWorkspacesControllerOptions['willRestart'];
 		readonly confirmUnresponsive?: IResidentHostedWorkspacesControllerOptions['confirmUnresponsive'];
 	} = {}) {
+		const restorePolicy = options.restorePolicy;
 		const protocolMainService = new TestProtocolMainService();
 		const ipcMain = options.ipcMain ?? new TestHostedWorkspaceIpcMain();
 		const viewFactory = new TestHostedWorkbenchViewFactory(
@@ -800,7 +803,9 @@ suite('ResidentHostedWorkspacesController', () => {
 			},
 			state => stateChanges.push(state),
 			{
-				restorePolicy: options.restorePolicy,
+				restorePolicy: typeof restorePolicy === 'string'
+					? () => restorePolicy
+					: restorePolicy,
 				beforeUnloadTimeoutMs:
 					options.beforeUnloadTimeoutMs ?? 100,
 				willUnloadTimeoutMs:
@@ -5407,71 +5412,66 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 	});
 
-	test('reload and load shutdown allow later workspace opens', async () => {
-		for (const [reason, suffix] of [
-			[UnloadReason.RELOAD, 'reload'],
-			[UnloadReason.LOAD, 'load'],
-		] as const) {
-			const alpha = createWorktree(`${suffix}-alpha`);
-			const bravo = createWorktree(`${suffix}-bravo`);
-			const charlie = createWorktree(`${suffix}-charlie`);
-			const {
-				browserViewMainService,
-				controller,
-				viewFactory,
-			} = createController();
-			await controller.openAdmittedWorkspace(alpha, `project-${suffix}-alpha`);
-			controller.notifyHostedWorkspaceReady('instance-1');
+	test('load shutdown allows later workspace opens', async () => {
+		const alpha = createWorktree('load-alpha');
+		const bravo = createWorktree('load-bravo');
+		const charlie = createWorktree('load-charlie');
+		const {
+			browserViewMainService,
+			controller,
+			viewFactory,
+		} = createController();
+		await controller.openAdmittedWorkspace(alpha, 'project-alpha');
+		controller.notifyHostedWorkspaceReady('instance-1');
 
-			const firstShutdown = controller.unloadAllWorkspaces(reason);
-			assert.strictEqual(
-				controller.unloadAllWorkspaces(reason),
-				firstShutdown
-			);
-			await firstShutdown;
-			await controller.openAdmittedWorkspace(bravo, `project-${suffix}-bravo`);
-			controller.notifyHostedWorkspaceReady('instance-2');
+		const firstShutdown = controller.unloadAllWorkspaces(UnloadReason.LOAD);
+		assert.strictEqual(
+			controller.unloadAllWorkspaces(UnloadReason.LOAD),
+			firstShutdown
+		);
+		await firstShutdown;
+		await controller.openAdmittedWorkspace(bravo, 'project-bravo');
+		controller.notifyHostedWorkspaceReady('instance-2');
 
-			assert.strictEqual(viewFactory.views.length, 2);
-			assert.strictEqual(
-				controller.getState().instances.find(instance =>
-					instance.worktreePath === bravo
-				)?.state,
-				'active'
-			);
+		assert.strictEqual(viewFactory.views.length, 2);
+		assert.strictEqual(
+			controller.getState().instances.find(instance =>
+				instance.worktreePath === bravo
+			)?.state,
+			'active'
+		);
 
-			const secondShutdown = controller.unloadAllWorkspaces(reason);
-			assert.notStrictEqual(secondShutdown, firstShutdown);
-			assert.strictEqual(
-				controller.unloadAllWorkspaces(reason),
-				secondShutdown
-			);
-			await secondShutdown;
-			assert.deepStrictEqual(
-				browserViewMainService.destroyedHostedWebContentsIds,
-				[1, 2]
-			);
-			assert.strictEqual(
-				viewFactory.views[1].rawWebContents.isDestroyed(),
-				true
-			);
-			assert.strictEqual(
-				controller.getState().instances.find(instance =>
-					instance.worktreePath === bravo
-				)?.state,
-				'unloaded'
-			);
+		const secondShutdown = controller.unloadAllWorkspaces(UnloadReason.LOAD);
+		assert.notStrictEqual(secondShutdown, firstShutdown);
+		assert.strictEqual(
+			controller.unloadAllWorkspaces(UnloadReason.LOAD),
+			secondShutdown
+		);
+		await secondShutdown;
+		assert.deepStrictEqual(
+			browserViewMainService.destroyedHostedWebContentsIds,
+			[1, 2]
+		);
+		assert.strictEqual(
+			viewFactory.views[1].rawWebContents.isDestroyed(),
+			true
+		);
+		assert.strictEqual(
+			controller.getState().instances.find(instance =>
+				instance.worktreePath === bravo
+			)?.state,
+			'unloaded'
+		);
 
-			await controller.openAdmittedWorkspace(charlie, `project-${suffix}-charlie`);
-			controller.notifyHostedWorkspaceReady('instance-3');
-			assert.strictEqual(viewFactory.views.length, 3);
-			assert.strictEqual(
-				controller.getState().instances.find(instance =>
-					instance.worktreePath === charlie
-				)?.state,
-				'active'
-			);
-		}
+		await controller.openAdmittedWorkspace(charlie, 'project-charlie');
+		controller.notifyHostedWorkspaceReady('instance-3');
+		assert.strictEqual(viewFactory.views.length, 3);
+		assert.strictEqual(
+			controller.getState().instances.find(instance =>
+				instance.worktreePath === charlie
+			)?.state,
+			'active'
+		);
 	});
 
 	test('close and quit shutdown keep later workspace opens blocked',
@@ -5490,6 +5490,7 @@ suite('ResidentHostedWorkspacesController', () => {
 				const frozenViewCount = viewFactory.views.length;
 
 				await controller.openAdmittedWorkspace(blocked, 'project-blocked');
+				await controller.ensureRestored();
 
 				assert.deepStrictEqual(controller.getState(), frozenState);
 				assert.strictEqual(viewFactory.views.length, frozenViewCount);
@@ -9000,6 +9001,914 @@ suite('ResidentHostedWorkspacesController', () => {
 			assert.strictEqual(prevented, 1);
 		});
 	});
+
+	suite('window reload', () => {
+		type Harness = ReturnType<typeof createController>;
+		type Candidates = NonNullable<
+			IResidentHostedWorkspacesControllerOptions['selectRestoreCandidates']
+		>;
+
+		/** Alpha, the active one, and Bravo are projects. Charlie is retained. */
+		function createReloadHarness(
+			options: Parameters<typeof createController>[0] = {},
+			names: readonly ('alpha' | 'bravo' | 'charlie')[] =
+				['alpha', 'bravo', 'charlie']
+		) {
+			const ownershipCoordinator =
+				new HucodeDesktopWorkbenchOwnershipCoordinator();
+			const paths = Object.fromEntries(names.map(name =>
+				[name, createWorktree(name)]));
+			const harness = createController({
+				activeWorktreePath: paths.alpha,
+				restoreEntries: names.filter(name => name !== 'charlie')
+					.map((name, index) => ({
+						projectId: `project-${name}`,
+						worktreePath: paths[name],
+						lastActiveAt: 100 - index,
+					})),
+				retainedWorkbenches: names.includes('charlie') ? [{
+					id: 'charlie',
+					folderUri: URI.file(paths.charlie).toJSON(),
+					desiredState: 'loaded',
+					order: 0,
+				}] : [],
+				ids: Array.from({ length: 20 }, (_, index) => `id-${index + 1}`),
+				restorePolicy: 'all',
+				// Only the tests about the timeout may run into it.
+				readyTimeoutMs: 60_000,
+				ownershipCoordinator,
+				...options,
+			});
+			return { ...harness, ownershipCoordinator, paths };
+		}
+
+		const shellOf = (harness: Harness) =>
+			harness.window.win!.webContents as unknown as TestWebContents;
+
+		const reload = (harness: Harness) =>
+			harness.controller.unloadAllWorkspaces(UnloadReason.RELOAD);
+
+		/** Swaps in the new configuration and finishes loading the new shell. */
+		function finishShellLoad(
+			harness: Harness,
+			config: Partial<INativeWindowConfiguration> = {}
+		): void {
+			Object.assign(harness.window, {
+				config: { ...harness.window.config, ...config },
+			});
+			shellOf(harness).emit('did-finish-load');
+		}
+
+		function markReady(harness: Harness): void {
+			for (const instance of harness.controller.getState().instances) {
+				if (instance.state === 'loading') {
+					harness.controller.notifyHostedWorkspaceReady(
+						instance.instanceId
+					);
+				}
+			}
+		}
+
+		async function restore(harness: Harness): Promise<void> {
+			await harness.controller.ensureRestored();
+			markReady(harness);
+		}
+
+		const statesOf = (harness: Harness) => Object.fromEntries(
+			harness.controller.getState().instances.map(instance =>
+				[basename(instance.worktreePath), instance.state])
+		);
+
+		const idsOf = (harness: Harness) =>
+			harness.controller.getState().instances
+				.map(instance => instance.instanceId).toSorted();
+
+		/** Owners in this window, which must match its instances exactly. */
+		const ownersOf = (coordinator:
+			HucodeDesktopWorkbenchOwnershipCoordinator) =>
+			coordinator.snapshot().map(({ owner, phase }) =>
+				`${owner.kind === 'hosted' ? owner.instanceId : owner.kind}:${phase}`
+			).toSorted();
+
+		/** Whether a promise settles. Only a failure uses up the deadline. */
+		const settles = async (promise: Promise<unknown>): Promise<boolean> =>
+			await raceTimeout(promise.then(() => true), 1000) ?? false;
+
+		for (const { policy, states } of [
+			{
+				policy: 'active',
+				states: { alpha: 'active', bravo: 'dormant', charlie: 'dormant' },
+			}, {
+				policy: 'all',
+				states: { alpha: 'active', bravo: 'loaded', charlie: 'loaded' },
+			}, {
+				policy: 'none',
+				states: { alpha: 'dormant', bravo: 'dormant', charlie: 'dormant' },
+			},
+		] as const) {
+			test(`every reload restores the workbenches again (${policy})`,
+				async () => {
+					const harness = createReloadHarness({
+						restorePolicy: () => policy,
+					});
+					await restore(harness);
+					const observed = [];
+					const ids = new Set(idsOf(harness));
+					for (let round = 0; round < 2; round++) {
+						const vetoed = await reload(harness);
+						const list = structuredClone(
+							harness.window.config?.omniResidentWorkspaces);
+						// Releasing ownership makes every window emit its state.
+						harness.controller.notifyExternalStateChanged();
+						const listKept = structuredClone(
+							harness.window.config?.omniResidentWorkspaces);
+						finishShellLoad(harness);
+						await restore(harness);
+						idsOf(harness).forEach(id => ids.add(id));
+						observed.push({
+							vetoed,
+							listed: list?.map(entry =>
+								basename(entry.worktreePath)).toSorted(),
+							listUnchanged:
+								JSON.stringify(list) === JSON.stringify(listKept),
+							states: statesOf(harness),
+							owners: ownersOf(harness.ownershipCoordinator),
+							expectedOwners: idsOf(harness).map(id => `${id}:live`),
+						});
+					}
+
+					assert.deepStrictEqual({
+						rounds: observed.map(({ expectedOwners, owners, ...rest }) => ({
+							...rest,
+							owned: JSON.stringify(owners) ===
+								JSON.stringify(expectedOwners),
+						})),
+						distinctIds: ids.size,
+						openViews: harness.viewFactory.views.filter(view =>
+							!view.rawWebContents.isDestroyed()).length,
+					}, {
+						rounds: [0, 1].map(() => ({
+							vetoed: false,
+							listed: ['alpha', 'bravo'],
+							listUnchanged: true,
+							states,
+							owned: true,
+						})),
+						distinctIds: 9,
+						openViews: Object.values(states)
+							.filter(state => state !== 'dormant').length,
+					});
+				});
+		}
+
+		test('waits for the configuration of the new shell document', async () => {
+			const harness = createReloadHarness({}, ['alpha']);
+			const delta = createWorktree('delta');
+			await restore(harness);
+			await reload(harness);
+
+			// A caller from another window can come before the new shell.
+			const otherCaller = harness.controller.ensureRestored();
+			const open = harness.controller.openAdmittedWorkspace(
+				delta,
+				'project-delta'
+			);
+			await timeout(0);
+			const viewsBeforeLoad = harness.viewFactory.views.length;
+			finishShellLoad(harness, { 'disable-extensions': true });
+			await Promise.all([otherCaller, open]);
+			markReady(harness);
+
+			assert.deepStrictEqual({
+				viewsBeforeLoad,
+				disableExtensions: harness.protocolMainService.objectUrls.map(
+					objectUrl => (objectUrl.value as INativeWindowConfiguration)[
+						'disable-extensions']
+				),
+				states: statesOf(harness),
+				listeners: shellOf(harness).listenerCount('did-finish-load'),
+			}, {
+				viewsBeforeLoad: 1,
+				disableExtensions: [undefined, true, true],
+				states: { alpha: 'loaded', delta: 'active' },
+				listeners: 0,
+			});
+		});
+
+		test('restores only once a slow shell has loaded, although waits end',
+			async () => {
+				const harness = createReloadHarness({ readyTimeoutMs: 1 });
+				const delta = createWorktree('delta');
+				await restore(harness);
+				await reload(harness);
+				const list = structuredClone(
+					harness.window.config?.omniResidentWorkspaces);
+
+				// Only the bound can end the first two, because nothing loads.
+				await Promise.all([
+					harness.controller.ensureRestored(),
+					harness.controller.openAdmittedWorkspace(delta, 'project-delta'),
+				]);
+				await harness.controller.openAdmittedWorkspace(
+					delta,
+					'project-delta'
+				);
+				await harness.controller.unloadRetainedWorkbench('charlie');
+				const beforeLoad = {
+					states: statesOf(harness),
+					owners: ownersOf(harness.ownershipCoordinator),
+					views: harness.viewFactory.views.length,
+					listKept: JSON.stringify(list) === JSON.stringify(
+						harness.window.config?.omniResidentWorkspaces),
+				};
+
+				const restoreStarted = Event.toPromise(Event.filter(
+					harness.controller.onDidChangeState,
+					state => state.instances.length > 0
+				));
+				finishShellLoad(harness, { 'disable-extensions': true });
+				const startedUnasked = await settles(restoreStarted);
+				await restore(harness);
+
+				assert.deepStrictEqual({
+					beforeLoad,
+					startedUnasked,
+					disableExtensions: harness.protocolMainService.objectUrls.map(
+						objectUrl => (objectUrl.value as INativeWindowConfiguration)[
+							'disable-extensions']
+					),
+					states: statesOf(harness),
+					retained: harness.controller.getState().retainedWorkbenches?.map(
+						record => [record.id, record.desiredState]),
+					listeners: shellOf(harness).listenerCount('did-finish-load'),
+				}, {
+					beforeLoad: { states: {}, owners: [], views: 3, listKept: true },
+					startedUnasked: true,
+					disableExtensions: [undefined, undefined, undefined, true, true],
+					states: { alpha: 'active', bravo: 'loaded' },
+					retained: [['charlie', 'unloaded']],
+					listeners: 0,
+				});
+			});
+
+		test('stops waiting for the new shell document on disposal', async () => {
+			const harness = createReloadHarness({}, ['alpha']);
+			await restore(harness);
+			await reload(harness);
+			const waiting = harness.controller.ensureRestored();
+			await timeout(0);
+			harness.controller.dispose();
+
+			assert.deepStrictEqual({
+				settled: await settles(waiting),
+				views: harness.viewFactory.views.length,
+				owners: ownersOf(harness.ownershipCoordinator),
+				listeners: shellOf(harness).listenerCount('did-finish-load'),
+			}, { settled: true, views: 1, owners: [], listeners: 0 });
+		});
+
+		test('uses the current policy until the new shell sends its own',
+			async () => {
+				let configured: 'all' | 'none' = 'none';
+				const harness = createReloadHarness({
+					restorePolicy: () => configured,
+				}, ['alpha', 'bravo']);
+				harness.controller.setRestorePolicy('active');
+				await restore(harness);
+				const first = statesOf(harness);
+
+				configured = 'all';
+				await reload(harness);
+				finishShellLoad(harness);
+				await restore(harness);
+				const fromConfiguration = statesOf(harness);
+
+				await reload(harness);
+				harness.controller.setRestorePolicy('none');
+				finishShellLoad(harness);
+				await restore(harness);
+
+				assert.deepStrictEqual({
+					first,
+					fromConfiguration,
+					fromShell: statesOf(harness),
+				}, {
+					first: { alpha: 'active', bravo: 'dormant' },
+					fromConfiguration: { alpha: 'active', bravo: 'loaded' },
+					fromShell: { alpha: 'dormant', bravo: 'dormant' },
+				});
+			});
+
+		test('leaves out workbenches that the user unloaded', async () => {
+			const harness = createReloadHarness();
+			await restore(harness);
+			const bravo = harness.controller.getState().instances.find(instance =>
+				instance.worktreePath === harness.paths.bravo)!;
+			await harness.controller.closeWorkspace(bravo.instanceId);
+			await harness.controller.unloadRetainedWorkbench('charlie');
+			await reload(harness);
+			finishShellLoad(harness);
+			await restore(harness);
+
+			// Alpha closes itself while the restore still attaches Bravo.
+			const heldLoad = new DeferredPromise<void>();
+			const restoring = createReloadHarness({
+				loadUrlPromises: [Promise.resolve(), heldLoad.p],
+			}, ['alpha', 'bravo']);
+			const firstRestore = restoring.controller.ensureRestored();
+			await timeout(0);
+			const alphaClosed = await restoring.controller.closeHostedShellSelf(
+				restoring.controller.acquireHostedShellBinding(1)!
+			);
+			await reload(restoring);
+			heldLoad.complete();
+			finishShellLoad(restoring);
+			await firstRestore;
+			markReady(restoring);
+
+			assert.deepStrictEqual({
+				states: statesOf(harness),
+				retained: harness.controller.getState().retainedWorkbenches?.map(
+					record => [record.id, record.desiredState]),
+				alphaClosed,
+				restoring: statesOf(restoring),
+			}, {
+				states: { alpha: 'active' },
+				retained: [['charlie', 'unloaded']],
+				alphaClosed: true,
+				restoring: { bravo: 'active' },
+			});
+		});
+
+		/** Starts a restore of all three workbenches and holds it at one step. */
+		async function holdRestoreAt(
+			heldStep: 'selection' | 'stat' | 'attach',
+			beforeRestore?: () => Promise<void>
+		) {
+			const gate = new DeferredPromise<void>();
+			const reached = new DeferredPromise<void>();
+			const heldStat = new HeldStat();
+			if (heldStep === 'stat') {
+				heldStat.hold(join(tempRoot, 'bravo'));
+			}
+			const select: Candidates = async candidates => {
+				if (heldStep === 'selection' && !reached.isSettled) {
+					void reached.complete();
+					await gate.p;
+				}
+				return candidates.map(() => true);
+			};
+			const harness = createReloadHarness({
+				restorePolicy: 'none',
+				stat: heldStat.stat,
+				selectRestoreCandidates: select,
+				beforeRestore,
+				loadUrlPromises: heldStep === 'attach'
+					? [Promise.resolve(), gate.p]
+					: [],
+			});
+			harness.controller.setRestorePolicy('all');
+			let settled = false;
+			const waiting = harness.controller.ensureRestored()
+				.finally(() => settled = true);
+			if (heldStep === 'selection') {
+				await reached.p;
+			} else if (heldStep === 'stat') {
+				const call = await heldStat.next(harness.paths.bravo);
+				gate.p.then(() => call.release(), () => call.fail('EIO'));
+			} else {
+				await timeout(0);
+				assert.strictEqual(harness.viewFactory.views.length, 2);
+			}
+			return { harness, gate, waiting, isSettled: () => settled };
+		}
+
+		for (const heldStep of ['selection', 'stat', 'attach'] as const) {
+			for (const released of ['before', 'after'] as const) {
+				test(`abandons a restore held at its ${heldStep} and released ` +
+					`${released} the next one`,
+					async () => {
+						const { harness, gate, waiting, isSettled } =
+							await holdRestoreAt(heldStep);
+
+						await reload(harness);
+						const viewsAtReload = harness.viewFactory.views.length;
+						const ownersAtReload = ownersOf(harness.ownershipCoordinator);
+						harness.controller.setRestorePolicy('all');
+						if (released === 'before') {
+							gate.complete();
+							await timeout(0);
+						}
+						const settledEarly = isSettled();
+						const viewsBeforeLoad = harness.viewFactory.views.length;
+						finishShellLoad(harness);
+						// The caller must not depend on the step that is held.
+						const settledByNextRestore = await settles(waiting);
+						if (released === 'after') {
+							gate.complete();
+							await timeout(0);
+						}
+						markReady(harness);
+
+						assert.deepStrictEqual({
+							settledEarly,
+							settledByNextRestore,
+							ownersAtReload,
+							createdBeforeLoad: viewsBeforeLoad - viewsAtReload,
+							createdAfterLoad:
+								harness.viewFactory.views.length - viewsBeforeLoad,
+							states: statesOf(harness),
+							owners: ownersOf(harness.ownershipCoordinator),
+						}, {
+							settledEarly: false,
+							settledByNextRestore: true,
+							ownersAtReload: [],
+							createdBeforeLoad: 0,
+							createdAfterLoad: 3,
+							states: {
+								alpha: 'active',
+								bravo: 'loaded',
+								charlie: 'loaded',
+							},
+							owners: idsOf(harness).map(id => `${id}:live`),
+						});
+					});
+			}
+
+			test(`disposal ends the wait for a restore held at its ${heldStep}`,
+				async () => {
+					let restoresRequested = 0;
+					const { harness, gate, waiting } = await holdRestoreAt(
+						heldStep,
+						async () => { restoresRequested++; }
+					);
+					const views = harness.viewFactory.views.length;
+					harness.controller.dispose();
+					const settled = await settles(waiting);
+					const settledLater = await settles(
+						harness.controller.ensureRestored());
+
+					// Nobody is left to catch this. The runner fails on an
+					// unhandled rejection.
+					void gate.error(new Error('late failure'));
+					await timeout(0);
+
+					assert.deepStrictEqual({
+						settled,
+						settledLater,
+						restoresRequested,
+						created: harness.viewFactory.views.length - views,
+						owners: ownersOf(harness.ownershipCoordinator),
+					}, {
+						settled: true,
+						settledLater: true,
+						restoresRequested: 1,
+						created: 0,
+						owners: [],
+					});
+				});
+		}
+
+		test('a failed attach that a reload abandoned does not hold back state',
+			async () => {
+				const heldStat = new HeldStat();
+				const load = new DeferredPromise<void>();
+				const harness = createReloadHarness({
+					stat: heldStat.stat,
+					loadUrlPromises: [Promise.resolve(), Promise.resolve(), load.p],
+				});
+				const waiting = harness.controller.ensureRestored();
+				await timeout(0);
+				assert.strictEqual(harness.viewFactory.views.length, 3);
+				// The next stat of Charlie is the check after the failed attach.
+				heldStat.hold(harness.paths.charlie);
+				void load.error(new Error('attach failed'));
+				const folderCheck = await heldStat.next(harness.paths.charlie);
+
+				await reload(harness);
+				finishShellLoad(harness);
+				await waiting;
+				markReady(harness);
+				const lastState = () => Object.fromEntries(
+					harness.stateChanges.at(-1)!.instances.map(instance =>
+						[basename(instance.worktreePath), instance.state]));
+				const restored = lastState();
+				const bravo = harness.controller.getState().instances.find(
+					instance => instance.worktreePath === harness.paths.bravo)!;
+				await harness.controller.closeWorkspace(bravo.instanceId);
+				const closed = lastState();
+				const list = harness.window.config?.omniResidentWorkspaces?.map(
+					entry => basename(entry.worktreePath));
+				folderCheck.release();
+				await timeout(0);
+
+				assert.deepStrictEqual({
+					restored,
+					closed,
+					list,
+					afterCheck: lastState(),
+				}, {
+					restored: { alpha: 'active', bravo: 'loaded' },
+					closed: { alpha: 'active' },
+					list: ['alpha'],
+					afterCheck: { alpha: 'active' },
+				});
+			});
+
+		for (const { policy, states } of [
+			{
+				policy: 'active',
+				states: { alpha: 'dormant', bravo: 'active', charlie: 'dormant' },
+			}, {
+				policy: 'all',
+				states: { alpha: 'dormant', bravo: 'active', charlie: 'loaded' },
+			},
+		] as const) {
+			test(`a folder that cannot be read stays openable (${policy})`,
+				async () => {
+					const heldStat = new HeldStat();
+					heldStat.hold(join(tempRoot, 'alpha'));
+					const harness = createReloadHarness({
+						restorePolicy: policy,
+						stat: heldStat.stat,
+					});
+					const restoring = harness.controller.ensureRestored();
+					(await heldStat.next(harness.paths.alpha)).fail('EIO');
+					await restoring;
+					markReady(harness);
+					const restored = statesOf(harness);
+					const owners = ownersOf(harness.ownershipCoordinator);
+					const expectedOwners = idsOf(harness).map(id => `${id}:live`);
+					await harness.controller.openAdmittedWorkspace(
+						harness.paths.alpha,
+						'project-alpha'
+					);
+					markReady(harness);
+
+					assert.deepStrictEqual({
+						restored,
+						owners,
+						reopened: statesOf(harness).alpha,
+					}, {
+						restored: states,
+						owners: expectedOwners,
+						reopened: 'active',
+					});
+				});
+		}
+
+		test('a vetoed reload changes nothing', async () => {
+			const harness = createReloadHarness({}, ['alpha', 'bravo']);
+			await restore(harness);
+			await harness.controller.setWorkspaceOverlayOcclusion(true);
+			const snapshot = () => structuredClone({
+				ids: idsOf(harness),
+				states: statesOf(harness),
+				owners: ownersOf(harness.ownershipCoordinator),
+				list: harness.window.config?.omniResidentWorkspaces,
+				views: harness.viewFactory.views.length,
+				occluded: harness.viewFactory.views[0].visibleCalls.at(-1),
+				listeners: shellOf(harness).listenerCount('did-finish-load'),
+			});
+			const before = snapshot();
+			harness.viewFactory.views[0].rawWebContents.sendHook =
+				(channel, request) => {
+					if (channel !== 'vscode:onBeforeUnload') {
+						return false;
+					}
+					const { cancelChannel } = request as { cancelChannel: string };
+					harness.ipcMain.emitReply(cancelChannel);
+					return true;
+				};
+
+			const vetoed = await reload(harness);
+			await harness.controller.ensureRestored();
+
+			assert.deepStrictEqual(
+				{ vetoed, ...snapshot() },
+				{ vetoed: true, ...before }
+			);
+		});
+
+		const failing = () => { throw new Error('native teardown failed'); };
+		const teardownFailures: Record<string, (harness: Harness) => void> = {
+			'destroying the browser views once': harness =>
+				harness.browserViewMainService.failNextDestroyHostedWebContents(
+					1,
+					new Error('native teardown failed')
+				),
+			'destroying the browser views': harness =>
+				harness.browserViewMainService
+					.destroyBrowserViewsForHostedWebContents = id => {
+						if (id === 1) {
+							failing();
+						}
+					},
+			'hiding the view': harness =>
+				harness.viewFactory.views[0].setVisible = failing,
+			'detaching the view once': harness => {
+				const contentView = (harness.window.win as unknown as
+					TestBrowserWindow).contentView;
+				const removeChildView = contentView.removeChildView;
+				contentView.removeChildView = () => {
+					contentView.removeChildView = removeChildView;
+					failing();
+				};
+			},
+			'closing the renderer once': harness => {
+				const { rawWebContents } = harness.viewFactory.views[0];
+				rawWebContents.closeHook = () => {
+					rawWebContents.closeHook = undefined;
+					failing();
+				};
+			},
+			'releasing the configuration once': harness =>
+				harness.protocolMainService.objectUrls[0].failNextDispose(
+					new Error('native teardown failed')
+				),
+		};
+		for (const [step, fail] of Object.entries(teardownFailures)) {
+			test(`a reload leaves no old view behind when ${step} fails`,
+				async () => {
+					const harness = createReloadHarness({}, ['alpha', 'bravo']);
+					await restore(harness);
+					const oldViews = [...harness.viewFactory.views];
+					fail(harness);
+					await reload(harness);
+					const { contentView } =
+						harness.window.win as unknown as TestBrowserWindow;
+					const atReload = {
+						destroyed: oldViews.map(view =>
+							view.rawWebContents.isDestroyed()),
+						attached: contentView.children.length,
+						urlsDisposed: harness.protocolMainService.objectUrls.map(
+							objectUrl => objectUrl.disposed),
+						trusted: harness.trustedWebContentsIds.filter(id =>
+							!harness.untrustedWebContentsIds.includes(id)),
+						owners: ownersOf(harness.ownershipCoordinator),
+					};
+					finishShellLoad(harness);
+					await restore(harness);
+
+					assert.deepStrictEqual({
+						atReload,
+						states: statesOf(harness),
+						owners: ownersOf(harness.ownershipCoordinator),
+					}, {
+						atReload: {
+							destroyed: [true, true],
+							attached: 0,
+							urlsDisposed: [true, true],
+							trusted: [],
+							owners: [],
+						},
+						states: { alpha: 'active', bravo: 'loaded' },
+						owners: idsOf(harness).map(id => `${id}:live`),
+					});
+				});
+		}
+
+		test('drops an open that already started when the window reloads',
+			async () => {
+				const heldStat = new HeldStat();
+				const harness = createReloadHarness(
+					{ stat: heldStat.stat },
+					['alpha']
+				);
+				await restore(harness);
+				const delta = createWorktree('delta');
+				heldStat.hold(delta);
+				const open = harness.controller.openAdmittedWorkspace(delta);
+				const statCall = await heldStat.next(delta);
+				await reload(harness);
+				finishShellLoad(harness);
+				await restore(harness);
+				statCall.release();
+				await open;
+
+				assert.deepStrictEqual({
+					states: statesOf(harness),
+					views: harness.viewFactory.views.length,
+					retained: harness.controller.getState().retainedWorkbenches,
+					owners: ownersOf(harness.ownershipCoordinator),
+				}, {
+					states: { alpha: 'active' },
+					views: 2,
+					retained: [],
+					owners: idsOf(harness).map(id => `${id}:live`),
+				});
+			});
+
+		for (const { policy, charlie } of [
+			{ policy: 'active', charlie: 'dormant' },
+			{ policy: 'all', charlie: 'loaded' },
+		] as const) {
+			for (const released of ['during', 'after'] as const) {
+				test('an open dropped by a reload leaves the restored record alone ' +
+					`(${policy}, released ${released} the restore)`,
+					async () => {
+						const harness = createReloadHarness(
+							{ restorePolicy: policy },
+							['alpha', 'charlie']
+						);
+						await restore(harness);
+						await harness.controller.unloadRetainedWorkbench('charlie');
+						const reached = new DeferredPromise<void>();
+						const gate = new DeferredPromise<void>();
+						const open = harness.controller.openAdmittedWorkspace(
+							harness.paths.charlie,
+							undefined,
+							undefined,
+							undefined,
+							() => {
+								void reached.complete();
+								return gate.p;
+							}
+						);
+						await reached.p;
+						await reload(harness);
+						const ownersAtReload = ownersOf(harness.ownershipCoordinator);
+						finishShellLoad(harness);
+						const restoring = restore(harness);
+						if (released === 'after') {
+							await restoring;
+						}
+						gate.complete();
+						await Promise.all([open, restoring]);
+						const observe = () => ({
+							states: statesOf(harness),
+							retained: harness.controller.getState().retainedWorkbenches
+								?.map(record => [record.id, record.desiredState]),
+							owned: JSON.stringify(
+								ownersOf(harness.ownershipCoordinator)
+							) === JSON.stringify(
+								idsOf(harness).map(id => `${id}:live`)
+							),
+						});
+						const first = observe();
+						await reload(harness);
+						finishShellLoad(harness);
+						await restore(harness);
+
+						const expected = {
+							states: { alpha: 'active', charlie },
+							retained: [['charlie', 'loaded']],
+							owned: true,
+						};
+						assert.deepStrictEqual(
+							{ ownersAtReload, first, second: observe() },
+							{ ownersAtReload: [], first: expected, second: expected }
+						);
+					});
+			}
+		}
+
+		for (const settlement of ['released', 'published'] as const) {
+			test('an open that waited for another owner across a reload gains ' +
+				`nothing when that is ${settlement}`,
+				async () => {
+					const harness = createReloadHarness({}, ['alpha', 'charlie']);
+					const coordinator = harness.ownershipCoordinator;
+					await restore(harness);
+					await harness.controller.unloadRetainedWorkbench('charlie');
+					const other = coordinator.reserve(
+						resolvedPath(harness.paths.charlie),
+						{ kind: 'regular', windowId: 9 }
+					);
+					assert.ok(other.kind === 'reserved');
+					let prepared = 0;
+					const open = harness.controller.openAdmittedWorkspace(
+						harness.paths.charlie,
+						undefined,
+						undefined,
+						undefined,
+						async () => { prepared++; }
+					);
+					await timeout(0);
+					await reload(harness);
+					if (settlement === 'published') {
+						coordinator.publish(other.reservation);
+						await open;
+					}
+					coordinator.release(other.reservation);
+					await open;
+					const ownersBeforeRestore = ownersOf(coordinator);
+					finishShellLoad(harness);
+					await restore(harness);
+
+					assert.deepStrictEqual({
+						prepared,
+						ownersBeforeRestore,
+						states: statesOf(harness),
+						retained: harness.controller.getState().retainedWorkbenches
+							?.map(record => [record.id, record.desiredState]),
+						owners: ownersOf(coordinator),
+					}, {
+						prepared: 0,
+						ownersBeforeRestore: [],
+						states: { alpha: 'active', charlie: 'loaded' },
+						retained: [['charlie', 'loaded']],
+						owners: idsOf(harness).map(id => `${id}:live`),
+					});
+				});
+		}
+
+		test('an open that waited for another owner gains nothing after disposal',
+			async () => {
+				const harness = createReloadHarness({}, ['alpha']);
+				const coordinator = harness.ownershipCoordinator;
+				await restore(harness);
+				const delta = createWorktree('delta');
+				const other = coordinator.reserve(
+					resolvedPath(delta),
+					{ kind: 'regular', windowId: 9 }
+				);
+				assert.ok(other.kind === 'reserved');
+				const open = harness.controller.openAdmittedWorkspace(
+					delta,
+					'project-delta'
+				);
+				await timeout(0);
+				const waitedFor = ownersOf(coordinator);
+				harness.controller.dispose();
+				coordinator.release(other.reservation);
+				await open;
+
+				assert.deepStrictEqual({
+					waitedFor,
+					owners: ownersOf(coordinator),
+					views: harness.viewFactory.views.length,
+				}, {
+					waitedFor: ['id-1:live', 'regular:reserved'],
+					owners: [],
+					views: 1,
+				});
+			});
+
+		test('an open does not join a crash recovery that a reload abandoned',
+			async () => {
+				const harness = createReloadHarness({}, ['alpha', 'bravo']);
+				await restore(harness);
+				const openBravo = (beforeCreate?: () => Promise<void>) =>
+					harness.controller.openAdmittedWorkspace(
+						harness.paths.bravo,
+						'project-bravo',
+						undefined,
+						undefined,
+						beforeCreate
+					);
+				harness.viewFactory.views[1].rawWebContents
+					.forcefullyCrashRenderer();
+				const reached = new DeferredPromise<void>();
+				const gate = new DeferredPromise<void>();
+				const recovering = openBravo(() => {
+					void reached.complete();
+					return gate.p;
+				});
+				await reached.p;
+				const joined = openBravo();
+				await timeout(0);
+				await reload(harness);
+				const joinedSettled = await settles(joined);
+				finishShellLoad(harness);
+				await restore(harness);
+				const reopened = await settles(openBravo());
+				const states = statesOf(harness);
+				gate.complete();
+				await recovering;
+
+				assert.deepStrictEqual({
+					joinedSettled,
+					reopened,
+					states,
+					afterRelease: statesOf(harness),
+					owners: ownersOf(harness.ownershipCoordinator),
+				}, {
+					joinedSettled: true,
+					reopened: true,
+					states: { alpha: 'loaded', bravo: 'active' },
+					afterRelease: { alpha: 'loaded', bravo: 'active' },
+					owners: idsOf(harness).map(id => `${id}:live`),
+				});
+			});
+
+		test('an overlay of the old shell does not hide a restored workbench',
+			async () => {
+				const harness = createReloadHarness({}, ['alpha']);
+				await restore(harness);
+				await harness.controller.setWorkspaceOverlayOcclusion(true);
+				const hidden = harness.viewFactory.views[0].visibleCalls.at(-1);
+				await reload(harness);
+				finishShellLoad(harness);
+				await restore(harness);
+
+				assert.deepStrictEqual({
+					hidden,
+					restored: harness.viewFactory.views[1].visibleCalls.at(-1),
+				}, { hidden: false, restored: true });
+			});
+	});
+
 	suite('asynchronous ownership paths', () => {
 		test('disposal during restore path resolution leaves no reservations',
 			async () => {

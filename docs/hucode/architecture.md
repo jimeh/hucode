@@ -295,6 +295,17 @@ Important lifecycle rules:
 - hosted browser views owned by a workspace must be destroyed separately
 - desired-loaded workbenches not selected for eager startup are represented as
   `dormant` without creating a renderer; activation materializes them on demand
+- a committed reload of a desktop Omni window destroys its hosted workbenches,
+  releases their ownership, and returns the controller to its state before the
+  first restore; the normal restore path then runs again, and a vetoed reload
+  changes nothing
+- that restore starts only after the new shell document has loaded, because the
+  window configuration is replaced only then
+- callers wait for that document within a bound; after it they go on without a
+  restore, and an open then creates nothing
+- a reload abandons a restore or an open that is still running; callers that
+  waited for the abandoned restore wait for the next one instead, and the
+  abandoned work keeps no ownership and changes no retained record afterwards
 
 The `hucode.omni.restoreHostedWorkbenches` setting controls eager startup on
 desktop and serve-web. `active` (the default) restores the last selected
