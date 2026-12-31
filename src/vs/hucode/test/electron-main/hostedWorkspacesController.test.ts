@@ -9777,6 +9777,32 @@ suite('ResidentHostedWorkspacesController', () => {
 				});
 		}
 
+		test('forgets unsaved edits, which each new workbench reports itself',
+			async () => {
+				const harness = createReloadHarness({}, ['alpha']);
+				const reports = () => harness.controller.getState().instances
+					.map(instance => instance.hasUnsavedEdits);
+				await restore(harness);
+				const binding = harness.controller.acquireHostedShellBinding(
+					harness.viewFactory.views[0].rawWebContents.id)!;
+				harness.controller.publishHostedShellUnsavedEdits(binding, true);
+				const beforeReload = reports();
+				await reload(harness);
+				finishShellLoad(harness);
+				await restore(harness);
+
+				assert.deepStrictEqual({
+					beforeReload,
+					latePublishAccepted: harness.controller
+						.publishHostedShellUnsavedEdits(binding, true),
+					afterReload: reports(),
+				}, {
+					beforeReload: [true],
+					latePublishAccepted: false,
+					afterReload: [undefined],
+				});
+			});
+
 		test('waits for the configuration of the new shell document', async () => {
 			const harness = createReloadHarness({}, ['alpha']);
 			const delta = createWorktree('delta');
