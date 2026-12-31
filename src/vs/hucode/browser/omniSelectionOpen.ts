@@ -78,7 +78,8 @@ export async function openTargetInOmniWindow(
 }
 
 /**
- * Opens a selected worktree target in a standalone workbench window.
+ * Opens a selected worktree target in a standalone workbench window. Does
+ * nothing when the user closes the target's row before that starts.
  */
 export async function openSelectionInStandaloneWindow(
 	selection: IProjectSwitcherSelectionTarget | undefined,
@@ -101,6 +102,9 @@ export async function openSelectionInStandaloneWindow(
 		shellService,
 		selection.worktreePath
 	);
+	if (folderPath === undefined) {
+		return;
+	}
 	const disposition = await shellService.prepareWorkspaceForStandaloneOpen({
 		folderUri: URI.file(selection.worktreePath).toJSON(),
 		retainedWorkbenchId: retainedWorkbench?.id,
@@ -128,11 +132,14 @@ export async function openSelectionInStandaloneWindow(
 	);
 }
 
-/** A failed lookup does not prevent the open. */
+/**
+ * A failed lookup does not prevent the open. Returns undefined when the folder's
+ * row was closed meanwhile.
+ */
 async function getFolderPathToOpenBestEffort(
 	shellService: IHucodeShellControllerService,
 	folderPath: string
-): Promise<string> {
+): Promise<string | undefined> {
 	try {
 		return await shellService.getFolderPathToOpen(folderPath);
 	} catch (error) {

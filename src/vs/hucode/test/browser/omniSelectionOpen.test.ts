@@ -68,6 +68,7 @@ suite('OmniSelectionOpen', () => {
 			readonly prepareDisposition?:
 			HucodeStandaloneWorkspaceOpenDisposition;
 			readonly hostedPath?: string | Error;
+			readonly rowClosed?: boolean;
 		} = {}
 	): IHucodeShellControllerService {
 		const focusNormalResult = options.focusNormalResult ?? false;
@@ -77,7 +78,7 @@ suite('OmniSelectionOpen', () => {
 				if (hostedPath instanceof Error) {
 					throw hostedPath;
 				}
-				return hostedPath ?? folderPath;
+				return options.rowClosed ? undefined : hostedPath ?? folderPath;
 			},
 			async focusNormalWindowByPath(worktreePath: string) {
 				calls.push(`focusNormal:${worktreePath}`);
@@ -384,6 +385,23 @@ suite('OmniSelectionOpen', () => {
 				}),
 				'setLastActive:project:/repo',
 			]);
+		}
+	);
+
+	test('does nothing when the row closes before the standalone window opens',
+		async () => {
+			const calls: string[] = [];
+
+			await openSelectionInStandaloneWindow(
+				selection,
+				host(calls),
+				shell(calls, { rowClosed: true }),
+				projectManager(calls),
+				notifications([]),
+				'Select first'
+			);
+
+			assert.deepStrictEqual(calls, []);
 		}
 	);
 

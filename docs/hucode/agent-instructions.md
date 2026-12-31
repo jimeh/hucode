@@ -555,9 +555,10 @@ human-facing guides rather than replacing them.
   `resolveHostedPaths()` in `webShellService.ts`, never the requested one alone:
   it uses the stored spelling unless another known one has a backup. Elsewhere,
   use `getFolderPathToOpen()` before opening the folder in a window, and
-  `getWorkbenchesWithBackups()` to ask for unsaved edits. Never forget a
-  remembered spelling because it has no backup now: its workbench may still
-  write one.
+  `getWorkbenchesWithBackups()` to ask for unsaved edits. The tab remembers
+  every spelling that it has hosted, the most recent one first. Never forget one
+  because it has no backup now, since its workbench may still write one, or
+  because another spelling is hosted or stored later.
 - Arbitrary workbench catalog records outlive their renderer. Unload must keep
   the record with desired state `unloaded`; dismiss removes it only after the
   normal unload handshake succeeds. Desired-loaded startup entries may be
@@ -567,7 +568,8 @@ human-facing guides rather than replacing them.
   and call it after each `await`, before the open changes a record, the catalog,
   or an instance. On desktop, moving an open hosted workbench to a regular window
   does not close its row. "Open in New Window" on a row with no live owner unloads
-  the row first, so it does.
+  the row first, so it does. `getFolderPathToOpen()` returns undefined when the
+  row was closed meanwhile, and its caller must then not open a window.
 - Desktop stores the combined saved project/workbench catalog in application
   project-manager state; serve-web stores it in `hucode/projects.json`.
   Desktop window state and serve-web tab-local `sessionStorage` contain only

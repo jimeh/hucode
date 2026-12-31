@@ -125,7 +125,7 @@ suite('WebHucodeShellService', () => {
 				worktreePath: '/srv/one',
 			}],
 			activeWorktreePath: '/srv/one',
-			lastHostedPaths: ['/srv/Two'],
+			hostedPaths: ['/srv/Two'],
 		};
 		firstPage.save(firstState);
 		assert.deepStrictEqual(
@@ -8156,6 +8156,28 @@ suite('WebHucodeShellService', () => {
 			};
 		}
 
+		/** Runs Open in New Window, and returns the folders that it opened. */
+		async function openInNewWindow(
+			service: ReturnType<typeof createService>['service'],
+			worktreePath: string
+		): Promise<string[]> {
+			const opened: string[] = [];
+			await openSelectionInStandaloneWindow(
+				{ worktreePath },
+				{
+					openWindow: async (
+						[{ folderUri }]: readonly { folderUri: URI }[]
+					) => { opened.push(folderUri.path); },
+				} as unknown as IHostService,
+				new WebShellControllerServiceAdapter(service),
+				{} as IProjectManagerService,
+				{} as INotificationService,
+				'Select first',
+				{ id: 'saved' }
+			);
+			return opened;
+		}
+
 		/** The folders in the addresses of the hosted documents. */
 		function hostedFolders(surface: HTMLElement): (string | null)[] {
 			return Array.from(surface.querySelectorAll('iframe'), iframe =>
@@ -8218,7 +8240,7 @@ suite('WebHucodeShellService', () => {
 		});
 
 		for (const closing of ['suspend', 'unload', 'reload', 'unload and reload'] as const) {
-			test(`returns to unsaved edits under the last hosted spelling after ${closing}`,
+			test(`returns to unsaved edits under the most recent spelling after ${closing}`,
 				async () => {
 					const server = createServer();
 					server.backups.add(savedAlias);
@@ -8263,15 +8285,79 @@ suite('WebHucodeShellService', () => {
 						dormant,
 						withEdits,
 						afterSaving: hostedFolders(page.surface),
-						remembered: server.persisted()?.lastHostedPaths,
+						remembered: server.persisted()?.hostedPaths,
 					}, {
 						dormant: closing.startsWith('unload') ? [] : [savedAlias],
 						withEdits: [savedAlias],
 						afterSaving: [saved],
-						remembered: [savedAlias],
+						remembered: [saved, savedAlias],
 					});
 				});
 		}
+
+		for (const reload of [false, true]) {
+			test('finds edits under a stored spelling that was replaced' +
+				(reload ? ' before a page reload' : ''), async () => {
+					const server = createServer();
+					let page = server.loadPage();
+					const hostedAndClosed = [];
+					server.backups.add(savedAlias);
+					for (const path of [savedAlias, saved]) {
+						await page.service.openWorkspace(page.browser.windowId, path);
+						hostedAndClosed.push(...hostedFolders(page.surface));
+						await page.service.closeWorkspace(page.browser.windowId);
+						server.backups.clear();
+					}
+
+					server.backups.add(saved);
+					server.respellSavedWorkbench(savedAlias);
+					if (reload) {
+						page = server.loadPage();
+					}
+					const marked = await page.service.getWorkbenchesWithBackups(
+						[savedAlias]
+					);
+					await page.service.openWorkspace(page.browser.windowId, savedAlias);
+
+					assert.deepStrictEqual({
+						hostedAndClosed,
+						marked,
+						reopened: hostedFolders(page.surface),
+					}, {
+						hostedAndClosed: [savedAlias, saved],
+						marked: [savedAlias],
+						reopened: [saved],
+					});
+				});
+		}
+
+		test('prefers the edits under the spelling that was hosted most recently',
+			async () => {
+				const server = createServer();
+				const otherAlias = '/repo/SAVED';
+				server.backups.add(savedAlias).add(otherAlias);
+				let page = server.loadPage();
+				const host = async (path: string) => {
+					await page.service.openWorkspace(page.browser.windowId, path);
+					const folders = hostedFolders(page.surface);
+					await page.service.closeWorkspace(page.browser.windowId);
+					return folders;
+				};
+				const reopened = [];
+				for (const path of [savedAlias, otherAlias, savedAlias]) {
+					await host(path);
+					page = server.loadPage();
+					reopened.push(...await host(saved));
+				}
+
+				assert.deepStrictEqual({
+					reopened,
+					remembered: server.persisted()?.hostedPaths,
+				}, {
+					reopened: [savedAlias, otherAlias, savedAlias],
+					remembered: [savedAlias, otherAlias],
+				});
+			});
 
 		test('shows the unsaved edits of the row before those of another spelling',
 			async () => {
@@ -8332,6 +8418,43 @@ suite('WebHucodeShellService', () => {
 			}, { folders: [savedAlias], warnings: 1 });
 		});
 
+		test('opens the requested spelling when a repeated lookup fails',
+			async () => {
+				const server = createServer();
+				const respelled = '/repo/SAVED';
+				const started = new DeferredPromise<void>();
+				const release = new DeferredPromise<void>();
+				const lookups: (readonly string[])[] = [];
+				const { service, surface, browser, logService } = server.loadPage(
+					'none',
+					async paths => {
+						lookups.push(paths);
+						if (lookups.length > 1) {
+							throw new Error('unreadable');
+						}
+						void started.complete();
+						await release.p;
+						return foundBackups(saved);
+					}
+				);
+				const opening = service.openWorkspace(browser.windowId, savedAlias);
+				await started.p;
+
+				server.respellSavedWorkbench(respelled);
+				void release.complete();
+				await opening;
+
+				assert.deepStrictEqual({
+					folders: hostedFolders(surface),
+					lookups,
+					warnings: logService.warnings.length,
+				}, {
+					folders: [savedAlias],
+					lookups: [[savedAlias, saved], [savedAlias, respelled]],
+					warnings: 1,
+				});
+			});
+
 		for (const change of ['another tab removes the record', 'the row is closed'] as const) {
 			test(`opens nothing when ${change} during the lookup`, async () => {
 				const server = createServer();
@@ -8373,7 +8496,7 @@ suite('WebHucodeShellService', () => {
 					worktreePath: worktree.toLowerCase(),
 				}],
 				activeWorktreePath: worktree.toLowerCase(),
-				lastHostedPaths: [savedAlias],
+				hostedPaths: [savedAlias],
 			});
 			const { service, surface, browser } = server.loadPage('all');
 			await service.getWindowState(browser.windowId);
@@ -8661,7 +8784,6 @@ suite('WebHucodeShellService', () => {
 				const server = createServer();
 				server.backups.add(savedAlias);
 				const { service, surface, browser } = server.loadPage();
-				const adapter = new WebShellControllerServiceAdapter(service);
 				const host = async (path: string) => {
 					const { activeInstanceId } = await service.openWorkspace(
 						browser.windowId,
@@ -8671,37 +8793,71 @@ suite('WebHucodeShellService', () => {
 					connectChild(browser, surface, activeInstanceId);
 					return activeInstanceId;
 				};
-				const openInNewWindow = async () => {
-					let opened: string | undefined;
-					await openSelectionInStandaloneWindow(
-						{ worktreePath: saved },
-						{
-							openWindow: async (
-								[{ folderUri }]: readonly { folderUri: URI }[]
-							) => { opened = folderUri.path; },
-						} as unknown as IHostService,
-						adapter,
-						{} as IProjectManagerService,
-						{} as INotificationService,
-						'Select first',
-						{ id: 'saved' }
-					);
-					return opened;
-				};
-
 				await host(savedAlias);
-				const hosted = await openInNewWindow();
-				const unloaded = await openInNewWindow();
+				const hosted = await openInNewWindow(service, saved);
+				const unloaded = await openInNewWindow(service, saved);
 				await service.suspendWorkspace(browser.windowId, await host(saved));
 				server.backups.clear();
-				const dormantWithoutEdits = await openInNewWindow();
+				const dormantWithoutEdits = await openInNewWindow(service, saved);
+				server.backups.add(savedAlias);
+				await host(savedAlias);
+				server.backups.clear();
+				const hostedWithoutEdits = await openInNewWindow(service, saved);
 
-				assert.deepStrictEqual({ hosted, unloaded, dormantWithoutEdits }, {
-					hosted: savedAlias,
-					unloaded: savedAlias,
-					dormantWithoutEdits: saved,
+				assert.deepStrictEqual({
+					hosted,
+					unloaded,
+					dormantWithoutEdits,
+					hostedWithoutEdits,
+				}, {
+					hosted: [savedAlias],
+					unloaded: [savedAlias],
+					dormantWithoutEdits: [saved],
+					hostedWithoutEdits: [savedAlias],
 				});
 			});
+
+		for (const change of ['dismissed', 'unloaded', 'hosted'] as const) {
+			test(`a new window respects a row that is ${change} during its lookup`,
+				async () => {
+					const started = new DeferredPromise<void>();
+					const release = new DeferredPromise<void>();
+					let lookups = 0;
+					const { service, browser } = createServer().loadPage(
+						'none',
+						async () => {
+							if (++lookups > 1) {
+								return foundBackups(savedAlias);
+							}
+							void started.complete();
+							await release.p;
+							return foundBackups();
+						}
+					);
+					const opening = openInNewWindow(service, savedAlias);
+					await started.p;
+
+					if (change === 'dismissed') {
+						await service.dismissRetainedWorkbench(
+							browser.windowId,
+							'saved'
+						);
+					} else if (change === 'unloaded') {
+						await service.unloadRetainedWorkbench(
+							browser.windowId,
+							'saved'
+						);
+					} else {
+						await service.openWorkspace(browser.windowId, savedAlias);
+					}
+					void release.complete();
+
+					assert.deepStrictEqual(
+						await opening,
+						change === 'hosted' ? [savedAlias] : []
+					);
+				});
+		}
 
 		test('Projects and Remove Worktree find edits under the remembered spelling',
 			async () => {
@@ -8751,7 +8907,7 @@ suite('WebHucodeShellService', () => {
 					new SessionStorageWebHucodeShellPersistence(server.storage).save({
 						retainedWorkbenches: [],
 						residentWorkspaces: [],
-						lastHostedPaths: [savedAlias],
+						hostedPaths: [savedAlias],
 					});
 					const { service, surface, browser, logService } =
 						server.loadPage();
@@ -8794,7 +8950,7 @@ suite('WebHucodeShellService', () => {
 						worktreePath: alias,
 					}],
 					activeWorktreePath: alias,
-					lastHostedPaths: [savedAlias],
+					hostedPaths: [savedAlias],
 				});
 				const { service, surface, browser, logService } =
 					server.loadPage('all');
@@ -8891,7 +9047,12 @@ suite('WebHucodeShellService', () => {
 		});
 
 		test('two spellings are two folders where letter case matters', async () => {
-			const persistence = new FakePersistence();
+			const persistence = new FakePersistence({
+				retainedWorkbenches: [],
+				residentWorkspaces: [],
+				activeWorktreePath: savedAlias,
+				hostedPaths: [savedAlias],
+			});
 			let lookups = 0;
 			const { service, surface, browser } = createService(
 				new FakeBrowserAdapter(),
@@ -8914,10 +9075,12 @@ suite('WebHucodeShellService', () => {
 
 			assert.deepStrictEqual({
 				folders: hostedFolders(surface),
+				newWindow: await service.getFolderPathToOpen('/repo/SAVED'),
 				lookups,
-				remembered: persistence.state?.lastHostedPaths,
+				remembered: persistence.state?.hostedPaths,
 			}, {
 				folders: [saved, savedAlias],
+				newWindow: '/repo/SAVED',
 				lookups: 0,
 				remembered: undefined,
 			});
@@ -10533,7 +10696,7 @@ suite('WebHucodeShellService', () => {
 				worktreePath: '/tmp/valid',
 			}],
 			activeWorktreePath: 42 as unknown as string,
-			lastHostedPaths: [42 as unknown as string, ''],
+			hostedPaths: [42 as unknown as string, ''],
 		});
 		const { service, browser } = createService(
 			new FakeBrowserAdapter(),

@@ -10,7 +10,7 @@ import {
 	isHTMLElement,
 } from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
-import { coalesce, distinct } from '../../base/common/arrays.js';
+import { distinct } from '../../base/common/arrays.js';
 import { raceCancellation } from '../../base/common/async.js';
 import { VSBuffer } from '../../base/common/buffer.js';
 import {
@@ -263,10 +263,11 @@ export interface IWebHucodeShellPersistedState {
 	}[];
 	readonly activeWorktreePath?: string;
 	/**
-	 * One spelling per folder that this tab has hosted, under which the folder
-	 * may have unsaved edits. Absent where letter case tells folders apart.
+	 * Every spelling under which this tab has hosted a folder, and may have left
+	 * unsaved edits. The spellings of one folder are in order, the most recent
+	 * one first. Absent where letter case tells folders apart.
 	 */
-	readonly lastHostedPaths?: readonly string[];
+	readonly hostedPaths?: readonly string[];
 }
 
 /** Persistence seam for serve-web Omni catalog and restore state. */
@@ -385,9 +386,9 @@ export function sanitizeWebHucodeShellPersistedState(
 		activeWorktreePath: typeof candidate.activeWorktreePath === 'string'
 			? candidate.activeWorktreePath
 			: undefined,
-		...(Array.isArray(candidate.lastHostedPaths)
+		...(Array.isArray(candidate.hostedPaths)
 			? {
-				lastHostedPaths: candidate.lastHostedPaths.filter(path =>
+				hostedPaths: candidate.hostedPaths.filter(path =>
 					typeof path === 'string' && path.length > 0
 				),
 			}
@@ -464,8 +465,8 @@ export class SessionStorageWebHucodeShellPersistence
 					...(state.activeWorktreePath === undefined
 						? {}
 						: { activeWorktreePath: state.activeWorktreePath }),
-					...(state.lastHostedPaths?.length
-						? { lastHostedPaths: state.lastHostedPaths }
+					...(state.hostedPaths?.length
+						? { hostedPaths: state.hostedPaths }
 						: {}),
 				})
 			);
@@ -784,11 +785,12 @@ export class WebHucodeShellController extends Disposable
 	private lifecycleGeneration = 0;
 	private projectCatalogSnapshot: IProjectCatalogSnapshot | undefined;
 	/**
-	 * One spelling per folder that this tab has hosted. An entry stays when it
-	 * has no backup, because its workbench may still write one. Stays empty on
-	 * a server where the letter case of a path matters.
+	 * Every spelling under which this tab has hosted a folder, the most recent
+	 * one first. A spelling stays when it has no backup, because its workbench
+	 * may still write one. Stays empty on a server where the letter case of a
+	 * path matters.
 	 */
-	private readonly lastHostedPathsByKey = new Map<string, string>();
+	private readonly hostedPathsByKey = new Map<string, readonly string[]>();
 	private versionMismatchBlocked = false;
 	private readonly buildIdentity = getServerProductSegment(product);
 
@@ -857,8 +859,9 @@ export class WebHucodeShellController extends Disposable
 				pending.lastActiveAt
 			);
 		}
-		// Older state has no `lastHostedPaths`, but names folders in other fields.
-		for (const path of this.serverPathCaseSensitive ? [] : [
+		// Older state has no `hostedPaths`, but names folders in other fields. The
+		// last path of a folder here counts as the most recent one.
+		for (const path of [
 			...deserializeRetainedWorkbenches(persisted?.retainedWorkbenches)
 				.map(record => getProjectFolderPath(URI.revive(record.folderUri))),
 			...(persisted?.pendingWorkbenchAdoptions ?? [])
@@ -868,9 +871,9 @@ export class WebHucodeShellController extends Disposable
 			...(persisted?.activeWorktreePath
 				? [persisted.activeWorktreePath]
 				: []),
-			...(persisted?.lastHostedPaths ?? []),
+			...(persisted?.hostedPaths ?? []).toReversed(),
 		]) {
-			this.lastHostedPathsByKey.set(this.toPathKey(path), path);
+			this.rememberHostedPath(path);
 		}
 		if (this.navigationProjectManager?.onDidChangeCatalog) {
 			this._register(this.navigationProjectManager.onDidChangeCatalog(
@@ -1402,7 +1405,7 @@ export class WebHucodeShellController extends Disposable
 	 *
 	 * The server may ignore letter case, but a workbench finds its unsaved
 	 * edits by the exact path. The stored spelling is therefore used unless the
-	 * edits are under the given path or under the one this tab remembers.
+	 * edits are under the given path or under one that this tab has hosted.
 	 * Returns undefined when there is nothing to decide, so that callers do not
 	 * wait.
 	 */
@@ -1447,14 +1450,17 @@ export class WebHucodeShellController extends Disposable
 	}
 
 	private getKnownSpellings(worktreePath: string): IKnownSpellings {
+		if (this.serverPathCaseSensitive) {
+			return { storedPath: worktreePath, spellings: [worktreePath] };
+		}
 		const storedPath = this.getStoredPath(worktreePath) ?? worktreePath;
 		return {
 			storedPath,
-			spellings: distinct(coalesce([
+			spellings: distinct([
 				worktreePath,
-				this.lastHostedPathsByKey.get(this.toPathKey(worktreePath)),
+				...this.hostedPathsByKey.get(this.toPathKey(worktreePath)) ?? [],
 				storedPath,
-			])),
+			]),
 		};
 	}
 
@@ -1483,16 +1489,20 @@ export class WebHucodeShellController extends Disposable
 			folders[index].spellings.some(path => found.has(path)));
 	}
 
-	async getFolderPathToOpen(folderPath: string): Promise<string> {
+	async getFolderPathToOpen(folderPath: string): Promise<string | undefined> {
 		await this.initialization;
-		// A hosted workbench can still write a backup when it closes.
-		const hostedPath =
+		// As in `doOpenWorkspace()`, after the wait that closes share.
+		const isRowOpen = this.closedWorkbenchRows.track(folderPath);
+		const getHostedPath = () =>
 			this.getAvailableInstanceByPath(folderPath)?.worktreePath;
-		if (hostedPath !== undefined) {
-			return hostedPath;
+		const hostedPaths = getHostedPath() === undefined
+			? await this.resolveHostedPaths([folderPath])
+			: undefined;
+		if (!isRowOpen()) {
+			return undefined;
 		}
-		const hostedPaths = await this.resolveHostedPaths([folderPath]);
-		return hostedPaths ? hostedPaths[0] : folderPath;
+		// A hosted workbench can still write a backup when it closes.
+		return getHostedPath() ?? hostedPaths?.[0] ?? folderPath;
 	}
 
 	/** Returns the path under which Hucode has saved a folder, if it has. */
@@ -1515,15 +1525,14 @@ export class WebHucodeShellController extends Disposable
 	}
 
 	private rememberHostedPath(worktreePath: string): void {
-		const key = this.toPathKey(worktreePath);
-		// Hosting the stored spelling keeps another one that is remembered. Only
-		// that one needs an entry to be found again.
-		if (!this.serverPathCaseSensitive && (
-			!this.lastHostedPathsByKey.has(key) ||
-			worktreePath !== this.getStoredPath(worktreePath)
-		)) {
-			this.lastHostedPathsByKey.set(key, worktreePath);
+		if (this.serverPathCaseSensitive) {
+			return;
 		}
+		const key = this.toPathKey(worktreePath);
+		this.hostedPathsByKey.set(key, distinct([
+			worktreePath,
+			...this.hostedPathsByKey.get(key) ?? [],
+		]));
 	}
 
 	/**
@@ -4471,7 +4480,7 @@ export class WebHucodeShellController extends Disposable
 		if (!this.shuttingDown && !this.pendingGlobalRestore &&
 			(!this.navigationProjectManager?.getCatalog ||
 				this.globalCatalogHydrated)) {
-			const lastHostedPaths = Array.from(this.lastHostedPathsByKey.values());
+			const hostedPaths = Array.from(this.hostedPathsByKey.values()).flat();
 			this.persistence.save({
 				retainedWorkbenches: this.retainedWorkbenches.all.filter(
 					workbench => !this.navigationProjectManager?.getCatalog ||
@@ -4503,7 +4512,7 @@ export class WebHucodeShellController extends Disposable
 						lastActiveAt: instance.lastActiveAt,
 					})),
 				activeWorktreePath: this.getActiveInstance()?.worktreePath,
-				...(lastHostedPaths.length ? { lastHostedPaths } : {}),
+				...(hostedPaths.length ? { hostedPaths } : {}),
 			});
 		}
 		this._onDidChangeWindowState.fire({
