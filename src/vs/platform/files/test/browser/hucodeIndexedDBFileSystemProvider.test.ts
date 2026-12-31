@@ -4,16 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { BroadcastDataChannel } from '../../../../base/browser/broadcast.js';
 import { IndexedDB } from '../../../../base/browser/indexedDB.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
 import { IndexedDBFileSystemProvider } from
 	'../../browser/indexedDBFileSystemProvider.js';
-import { FileType } from '../../common/files.js';
+import { FileChangeType, FileType } from '../../common/files.js';
 
 suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -50,13 +53,93 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 	/** Resolves when the provider reports a change of exactly this resource. */
 	function changeOf(
 		provider: IndexedDBFileSystemProvider,
-		{ path }: URI
+		{ path }: URI,
+		type?: FileChangeType
 	): Promise<unknown> {
 		return Event.toPromise(Event.filter(
 			provider.onDidChangeFile,
-			changes => changes.some(change => change.resource.path === path)
+			changes => changes.some(change => change.resource.path === path &&
+				(type === undefined || change.type === type))
 		));
 	}
+
+	function channelOf(
+		provider: IndexedDBFileSystemProvider
+	): BroadcastDataChannel<unknown> {
+		return Reflect.get(provider, 'changesBroadcastChannel');
+	}
+
+	/** Holds the messages of a page back until the returned function runs. */
+	function holdMessages(provider: IndexedDBFileSystemProvider): () => void {
+		const channel = channelOf(provider);
+		const postData = channel.postData.bind(channel);
+		const held: unknown[] = [];
+		channel.postData = data => { held.push(data); };
+		return () => {
+			channel.postData = postData;
+			held.forEach(data => postData(data));
+		};
+	}
+
+	/** Runs a step right before the next transaction of a page starts. */
+	function beforeNextTransaction(
+		database: IndexedDB,
+		step: () => Promise<unknown>
+	): void {
+		const runInTransaction = database.runInTransaction.bind(database);
+		database.runInTransaction = (async (
+			...args: Parameters<typeof runInTransaction>
+		) => {
+			database.runInTransaction = runInTransaction;
+			await step();
+			return runInTransaction(...args);
+		}) as typeof runInTransaction;
+	}
+
+	/** Everything that a page lists, folders with a trailing slash. */
+	async function list(
+		provider: IndexedDBFileSystemProvider,
+		folder = resource('/')
+	): Promise<string[]> {
+		const entries: string[] = [];
+		for (const [name, type] of await provider.readdir(folder)) {
+			const child = joinPath(folder, name);
+			if (type === FileType.Directory) {
+				entries.push(`${child.path}/`, ...await list(provider, child));
+			} else {
+				entries.push(child.path);
+			}
+		}
+		return entries.sort();
+	}
+
+	/** Creates three pages with a cached tree that know the same files. */
+	async function createPages(...files: readonly URI[]) {
+		const deleting = await createProvider();
+		const deletingDatabase = databases[databases.length - 1];
+		for (const file of files) {
+			await deleting.writeFile(file, content, writeOptions);
+		}
+		const writing = await createProvider();
+		const third = await createProvider();
+		const lists = async () => ({
+			deleting: await list(deleting),
+			writing: await list(writing),
+			third: await list(third),
+			// A page that opens now lists what the store has.
+			store: await list(await createProvider()),
+		});
+		await lists();
+		return { deleting, deletingDatabase, writing, third, lists };
+	}
+
+	/** What `lists` returns if every page lists the same. */
+	const everywhere = (...entries: string[]) => ({
+		deleting: entries,
+		writing: entries,
+		third: entries,
+		store: entries,
+	});
 
 	teardown(async () => {
 		await databases[0]?.runInTransaction(
@@ -115,18 +198,11 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 			const afterWrite = await shell.readdir(folder);
 
 			// The other page takes the whole parent away in the meantime.
-			const databaseOfShell = databases[0];
-			const runInTransaction =
-				databaseOfShell.runInTransaction.bind(databaseOfShell);
 			const removed = changeOf(shell, folder);
-			databaseOfShell.runInTransaction = (async (
-				...args: Parameters<typeof runInTransaction>
-			) => {
-				databaseOfShell.runInTransaction = runInTransaction;
+			beforeNextTransaction(databases[0], async () => {
 				await workbench.delete(folder, deleteOptions);
 				await removed;
-				return runInTransaction(...args);
-			}) as typeof runInTransaction;
+			});
 			await shell.delete(backup, deleteOptions);
 
 			assert.deepStrictEqual({
@@ -138,6 +214,139 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 					['untitled', FileType.Directory],
 				],
 				afterDelete: [],
+			});
+		});
+
+	test('a late report of a delete keeps what was written after it',
+		async () => {
+			const file = resource('/folder/file');
+			const seen: Record<string, unknown> = {};
+			const expected: Record<string, unknown> = {};
+			for (const [name, deleted, written] of [
+				['file', file, file],
+				['same file in folder', resource('/folder'), file],
+				['new file in folder', resource('/folder'), resource('/folder/new')],
+			] as const) {
+				const { deleting, writing, third, lists } =
+					await createPages(file);
+				const releaseMessages = holdMessages(deleting);
+				await deleting.delete(deleted, deleteOptions);
+				const reports = [deleting, third].map(
+					page => changeOf(page, written, FileChangeType.UPDATED));
+				await writing.writeFile(written, content, writeOptions);
+				await Promise.all(reports);
+				const lateReports = [writing, third].map(
+					page => changeOf(page, deleted, FileChangeType.DELETED));
+				releaseMessages();
+				await Promise.all(lateReports);
+
+				seen[name] = await lists();
+				expected[name] = everywhere('/folder/', written.path);
+				await deleting.delete(resource('/'), deleteOptions);
+			}
+
+			assert.deepStrictEqual(seen, expected);
+		});
+
+	test('a recursive delete keeps a file that another page adds meanwhile',
+		async () => {
+			const folder = resource('/folder');
+			const added = resource('/folder/nested/new');
+			const { deleting, deletingDatabase, writing, third, lists } =
+				await createPages(
+					resource('/folder/file'),
+					resource('/folder/nested/file')
+				);
+			const reports = [writing, third].map(
+				page => changeOf(page, folder, FileChangeType.DELETED));
+			beforeNextTransaction(deletingDatabase, async () => {
+				const reported = changeOf(deleting, added);
+				await writing.writeFile(added, content, writeOptions);
+				await reported;
+			});
+			await deleting.delete(folder, deleteOptions);
+			await Promise.all(reports);
+
+			assert.deepStrictEqual(await lists(), everywhere(
+				'/folder/',
+				'/folder/nested/',
+				added.path
+			));
+		});
+
+	test('a late report of a write does not bring back a deleted file',
+		async () => {
+			const file = resource('/folder/file');
+			const { deleting, writing, third, lists } =
+				await createPages(file, resource('/folder/other'));
+			const releaseMessages = holdMessages(writing);
+			await writing.writeFile(file, content, writeOptions);
+			const reports = [writing, third].map(
+				page => changeOf(page, file, FileChangeType.DELETED));
+			await deleting.delete(file, deleteOptions);
+			await Promise.all(reports);
+			const lateReports = [deleting, third].map(
+				page => changeOf(page, file, FileChangeType.UPDATED));
+			releaseMessages();
+			await Promise.all(lateReports);
+
+			assert.deepStrictEqual(
+				await lists(),
+				everywhere('/folder/', '/folder/other')
+			);
+		});
+
+	test('a recursive delete removes empty folders', async () => {
+		const folder = resource('/folder');
+		const { deleting, writing, third, lists } =
+			await createPages(resource('/folder/file'));
+		await deleting.mkdir(resource('/folder/empty'));
+		await deleting.mkdir(resource('/folder/empty/nested'));
+		const before = await list(deleting);
+		const reports = [writing, third].map(page => changeOf(page, folder));
+		await deleting.delete(folder, deleteOptions);
+		await Promise.all(reports);
+
+		assert.deepStrictEqual({ before, after: await lists() }, {
+			before: [
+				'/folder/',
+				'/folder/empty/',
+				'/folder/empty/nested/',
+				'/folder/file',
+			],
+			after: everywhere(),
+		});
+	});
+
+	test('reports changes in order, also when the store cannot be read',
+		async () => {
+			const writing = await createProvider();
+			const reading = await createProvider();
+			const readingDatabase = databases[databases.length - 1];
+			await list(reading);
+			const reported: string[] = [];
+			disposables.add(reading.onDidChangeFile(changes =>
+				reported.push(...changes.map(change => change.resource.path))));
+			const firstRead = new DeferredPromise<void>();
+			beforeNextTransaction(readingDatabase, () => firstRead.p);
+
+			const secondMessage = Event.toPromise(Event.filter(
+				channelOf(reading).onDidReceiveData,
+				data => JSON.stringify(data).includes('/second')
+			));
+			const secondReport = changeOf(reading, resource('/second'));
+			await writing.writeFile(resource('/first'), content, writeOptions);
+			await writing.writeFile(resource('/second'), content, writeOptions);
+			await secondMessage;
+			// The second message has to wait although its own read would work.
+			await reading.readFile(resource('/second'));
+			const whileReading = [...reported];
+			void firstRead.error(new Error('unreadable'));
+			await secondReport;
+
+			assert.deepStrictEqual({ whileReading, reported }, {
+				whileReading: [],
+				reported: ['/first', '/second'],
 			});
 		});
 });
