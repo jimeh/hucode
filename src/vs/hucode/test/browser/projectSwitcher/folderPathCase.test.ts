@@ -59,23 +59,22 @@ suite('FolderPathCase', () => {
 				['/repo/foo', '/repo/bar'],
 				// `toLowerCase()` treats these unlike `isEqual()`.
 				['/A\u03a3', '/A\u03c3'],
+				['/A\u03a3', '/A\u03c2'],
 				['/\u0130', '/i\u0307'],
 			];
 			const compare = (environment: IWorkbenchEnvironmentService) => {
 				const pathsEqual = createFolderPathComparer(environment);
 				return pairs.map(([a, b]) => pathsEqual(a, b));
 			};
-			const expected = (ignoreCase: boolean) =>
-				pairs.map(([a, b]) => isEqual(a, b, ignoreCase));
 
 			assert.deepStrictEqual({
 				caseSensitiveServer: compare(webEnvironment(true)),
 				caseIgnoringServer: compare(webEnvironment(false)),
 				desktop: compare({} as IWorkbenchEnvironmentService),
 			}, {
-				caseSensitiveServer: expected(false),
-				caseIgnoringServer: expected(true),
-				desktop: expected(!isLinux),
+				caseSensitiveServer: [true, false, false, false, false, false],
+				caseIgnoringServer: [true, true, false, false, true, true],
+				desktop: pairs.map(([a, b]) => isEqual(a, b, !isLinux)),
 			});
 		});
 

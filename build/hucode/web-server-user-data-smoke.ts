@@ -539,7 +539,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			deadline
 		);
 		// Elsewhere, both names are usually the same folder.
-		if (process.platform === 'linux') {
+		const hasCaseVariants = process.platform === 'linux';
+		if (hasCaseVariants) {
 			await suspendCaseVariantInWindowsBrowser(
 				page,
 				upperEchoPath,
@@ -563,8 +564,9 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`that were on the server before setup; opened a row and an empty ` +
 			`window in regular workbenches; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle ` +
-			`state; used server paths, and the server's letter-case rule, in a ` +
-			`browser with a Windows user agent`
+			`state; used server paths` +
+			`${hasCaseVariants ? `, and the server's letter-case rule,` : ''} ` +
+			`in a browser with a Windows user agent`
 		);
 	} catch (error) {
 		if (page) {
