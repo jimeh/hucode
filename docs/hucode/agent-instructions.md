@@ -550,6 +550,10 @@ human-facing guides rather than replacing them.
 - Omni resident workbenches are keyed by worktree path. Hidden workbenches stay
   loaded and switch back to `active` instead of being recreated on each
   selection change.
+- On a server that ignores letter case, a hosted web workbench still finds its
+  unsaved edits by the exact folder path. Choose the path of a new instance with
+  `resolveHostedPaths()` in `webShellService.ts`, never the requested one alone:
+  it uses the stored spelling unless another known one has a backup.
 - Arbitrary workbench catalog records outlive their renderer. Unload must keep
   the record with desired state `unloaded`; dismiss removes it only after the
   normal unload handshake succeeds. Desired-loaded startup entries may be

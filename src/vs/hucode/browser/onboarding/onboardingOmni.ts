@@ -6,6 +6,7 @@
 import { localize } from '../../../nls.js';
 import { URI } from '../../../base/common/uri.js';
 import { IDialogService, IFileDialogService } from '../../../platform/dialogs/common/dialogs.js';
+import { getProjectFolderPath } from '../../../platform/projectManager/common/projectFolderPath.js';
 import { IProjectManagerService } from '../../../platform/projectManager/common/projectManager.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
@@ -85,9 +86,10 @@ export class OnboardingOmniAuthority implements IOnboardingOmniAuthority {
 			if (selected.kind === 'failed') { throw selected.error; }
 			if (selected.kind === 'cancelled') { return; }
 			const projects = await this.projectManagerService.getProjects();
-			let target = resolveOnboardingFolderTarget(selected.folder, projects, selected.project, createFolderPathComparer(this.environmentService));
+			const pathsEqual = createFolderPathComparer(this.environmentService);
+			let target = resolveOnboardingFolderTarget(selected.folder, projects, selected.project, pathsEqual);
 			if (!target) {
-				const project = selected.project ?? projects.find(candidate => candidate.rootUri.toString() === selected.folder.toString());
+				const project = selected.project ?? projects.find(candidate => pathsEqual(getProjectFolderPath(candidate.rootUri), getProjectFolderPath(selected.folder)));
 				const picked = await this.quickInputService.pick((project?.worktrees ?? []).map(worktree => ({ label: worktree.path, worktree })), { placeHolder: localize('onboarding.pickWorktree', "Choose a worktree to open") });
 				if (!picked || !project) { return; }
 				target = { worktreePath: picked.worktree.path, projectId: project.id };

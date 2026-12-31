@@ -2747,6 +2747,7 @@ suite('ProjectSwitcherContribution', () => {
 				},
 				hostService: {},
 				shellService: {
+					getState: async () => ({ instances: [] }),
 					prepareWorkspaceForStandaloneOpen: async (
 						request: { readonly folderUri: UriComponents }
 					) => {

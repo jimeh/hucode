@@ -18,6 +18,8 @@ import {
 	focusWorkspaceBestEffort,
 	setLastActiveWorktreeBestEffort,
 } from './projectSwitcher/openProjectSwitcherTarget.js';
+import type { FolderPathComparer } from
+	'./projectSwitcher/projectSwitcherCommon.js';
 
 /**
  * Opens the selected worktree target in the Omni window, or notifies when
@@ -85,6 +87,7 @@ export async function openSelectionInStandaloneWindow(
 	shellService: IHucodeShellControllerService,
 	projectManagerService: IProjectManagerService,
 	notificationService: INotificationService,
+	pathsEqual: FolderPathComparer,
 	noSelectionMessage: string,
 	retainedWorkbench?: {
 		readonly id: string;
@@ -95,6 +98,12 @@ export async function openSelectionInStandaloneWindow(
 		return;
 	}
 
+	// The new window finds unsaved edits by the exact path. Read it before the
+	// hosted workbench closes.
+	const { instances } = await shellService.getState();
+	const folderPath = instances.find(instance =>
+		pathsEqual(instance.worktreePath, selection.worktreePath)
+	)?.worktreePath ?? selection.worktreePath;
 	const disposition = await shellService.prepareWorkspaceForStandaloneOpen({
 		folderUri: URI.file(selection.worktreePath).toJSON(),
 		retainedWorkbenchId: retainedWorkbench?.id,
@@ -112,7 +121,7 @@ export async function openSelectionInStandaloneWindow(
 	}
 
 	await hostService.openWindow(
-		[{ folderUri: URI.file(selection.worktreePath) }],
+		[{ folderUri: URI.file(folderPath) }],
 		{ forceNewWindow: true }
 	);
 	await setLastActiveWorktreeBestEffort(

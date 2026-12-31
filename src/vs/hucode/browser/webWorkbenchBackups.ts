@@ -12,8 +12,8 @@ import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from
 	'../../platform/backup/common/backup.js';
 import {
 	FileOperationResult,
+	FileType,
 	IFileService,
-	IFileStat,
 	toFileOperationResult,
 } from '../../platform/files/common/files.js';
 import { getSingleFolderWorkspaceIdentifier } from
@@ -29,16 +29,22 @@ const MAX_PARALLEL_LOOKUPS = 5;
  * it discards one.
  */
 export async function getWebFoldersWithBackups(
-	fileService: Pick<IFileService, 'resolve'>,
+	fileService: Pick<IFileService, 'getProvider'>,
 	userRoamingDataHome: URI,
 	folderPaths: readonly string[],
 	remoteAuthority: string | undefined
 ): Promise<readonly string[]> {
+	const provider = fileService.getProvider(userRoamingDataHome.scheme);
+	if (!provider) {
+		throw new Error(`No file system for ${userRoamingDataHome}`);
+	}
+	// `IFileService.resolve()` returns a folder that it cannot read as empty,
+	// which would hide the unsaved edits in it.
 	const readFolder = async (
 		resource: URI
-	): Promise<readonly IFileStat[]> => {
+	): Promise<readonly [string, FileType][]> => {
 		try {
-			return (await fileService.resolve(resource)).children ?? [];
+			return await provider.readdir(resource);
 		} catch (error) {
 			if (toFileOperationResult(error) ===
 				FileOperationResult.FILE_NOT_FOUND) {
@@ -49,9 +55,9 @@ export async function getWebFoldersWithBackups(
 	};
 
 	const backupsHome = joinPath(userRoamingDataHome, 'Backups');
-	const listed = new Set(
-		(await readFolder(backupsHome)).map(entry => entry.name)
-	);
+	const listed = new Set((await readFolder(backupsHome))
+		.filter(([, type]) => type & FileType.Directory)
+		.map(([name]) => name));
 	const limiter = new Limiter<string | undefined>(MAX_PARALLEL_LOOKUPS);
 	try {
 		// After a failure, wait for the other reads too. Otherwise they would
@@ -62,10 +68,11 @@ export async function getWebFoldersWithBackups(
 			);
 			return listed.has(id)
 				? limiter.queue(async () => {
-					for (const scheme of
-						await readFolder(joinPath(backupsHome, id))) {
-						if (scheme.isDirectory &&
-							(await readFolder(scheme.resource)).some(isBackup)) {
+					const backupHome = joinPath(backupsHome, id);
+					for (const [scheme, type] of await readFolder(backupHome)) {
+						if (type & FileType.Directory &&
+							(await readFolder(joinPath(backupHome, scheme)))
+								.some(isBackup)) {
 							return folderPath;
 						}
 					}
@@ -95,7 +102,7 @@ function toFolderUri(
 		: URI.parse(folderPath);
 }
 
-function isBackup(entry: IFileStat): boolean {
-	return entry.isFile &&
-		!entry.name.endsWith(WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX);
+function isBackup([name, type]: [string, FileType]): boolean {
+	return (type & FileType.File) !== 0 &&
+		!name.endsWith(WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX);
 }

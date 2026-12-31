@@ -35,6 +35,9 @@ suite('OmniSelectionOpen', () => {
 		worktreePath: '/repo',
 	};
 
+	const pathsEqual = (a: string, b: string) =>
+		a.toLowerCase() === b.toLowerCase();
+
 	function notifications(messages: string[]): INotificationService {
 		return {
 			info(message: string) {
@@ -67,10 +70,17 @@ suite('OmniSelectionOpen', () => {
 			readonly focusWorkspaceError?: Error;
 			readonly prepareDisposition?:
 			HucodeStandaloneWorkspaceOpenDisposition;
+			readonly hostedPath?: string;
 		} = {}
 	): IHucodeShellControllerService {
 		const focusNormalResult = options.focusNormalResult ?? false;
+		let hostedPath = options.hostedPath;
 		return {
+			async getState() {
+				return {
+					instances: hostedPath ? [{ worktreePath: hostedPath }] : [],
+				};
+			},
 			async focusNormalWindowByPath(worktreePath: string) {
 				calls.push(`focusNormal:${worktreePath}`);
 				if (focusNormalResult instanceof Error) {
@@ -105,6 +115,7 @@ suite('OmniSelectionOpen', () => {
 					`prepare:${URI.revive(request.folderUri).fsPath}:` +
 					`${request.retainedWorkbenchId ?? ''}`
 				);
+				hostedPath = undefined;
 				return options.prepareDisposition ?? 'open-by-caller';
 			},
 		} as unknown as IHucodeShellControllerService;
@@ -217,6 +228,7 @@ suite('OmniSelectionOpen', () => {
 			shell(calls, { prepareDisposition: 'opened' }),
 			projectManager(calls),
 			notifications([]),
+			pathsEqual,
 			'Select first'
 		);
 
@@ -236,6 +248,7 @@ suite('OmniSelectionOpen', () => {
 			shell(calls),
 			projectManager(calls),
 			notifications(messages),
+			pathsEqual,
 			'Select first'
 		);
 
@@ -255,6 +268,7 @@ suite('OmniSelectionOpen', () => {
 				}),
 				projectManager(calls),
 				notifications([]),
+				pathsEqual,
 				'Select first'
 			);
 
@@ -273,6 +287,7 @@ suite('OmniSelectionOpen', () => {
 			shell(calls),
 			projectManager(calls),
 			notifications([]),
+			pathsEqual,
 			'Select first',
 			{ id: 'retained' }
 		);
@@ -296,6 +311,7 @@ suite('OmniSelectionOpen', () => {
 			shell(calls, { prepareDisposition: 'failed' }),
 			projectManager(calls),
 			notifications([]),
+			pathsEqual,
 			'Select first',
 			{ id: 'retained' }
 		);
@@ -313,6 +329,7 @@ suite('OmniSelectionOpen', () => {
 				shell(calls),
 				projectManager(calls),
 				notifications([]),
+				pathsEqual,
 				'Select first',
 				{ id: 'retained' }
 			);
@@ -338,6 +355,7 @@ suite('OmniSelectionOpen', () => {
 				shell(calls),
 				projectManager(calls),
 				notifications([]),
+				pathsEqual,
 				'Select first'
 			);
 
@@ -346,6 +364,32 @@ suite('OmniSelectionOpen', () => {
 				'hostOpen',
 				JSON.stringify({
 					toOpen: [{ folderUri: URI.file('/repo') }],
+					options: { forceNewWindow: true },
+				}),
+				'setLastActive:project:/repo',
+			]);
+		}
+	);
+
+	test('opens the standalone window under the spelling of the hosted workbench',
+		async () => {
+			const calls: string[] = [];
+
+			await openSelectionInStandaloneWindow(
+				selection,
+				host(calls),
+				shell(calls, { hostedPath: '/Repo' }),
+				projectManager(calls),
+				notifications([]),
+				pathsEqual,
+				'Select first'
+			);
+
+			assert.deepStrictEqual(calls, [
+				'prepare:/repo:',
+				'hostOpen',
+				JSON.stringify({
+					toOpen: [{ folderUri: URI.file('/Repo') }],
 					options: { forceNewWindow: true },
 				}),
 				'setLastActive:project:/repo',

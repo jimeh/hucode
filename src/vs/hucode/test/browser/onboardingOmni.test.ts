@@ -16,6 +16,7 @@ import { INotificationService } from '../../../platform/notification/common/noti
 import { IProjectManagerService, ProjectRecord } from '../../../platform/projectManager/common/projectManager.js';
 import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
 import { IHucodeShellControllerService } from '../../../platform/window/common/hucodeShellControllerService.js';
+import { IBrowserWorkbenchEnvironmentService } from '../../../workbench/services/environment/browser/environmentService.js';
 import { IWorkbenchEnvironmentService } from '../../../workbench/services/environment/common/environmentService.js';
 import { HucodeOnboardingOpenRequest, HucodeOnboardingOpenResult, HucodeOnboardingTarget } from '../../../platform/window/common/hucodeOnboardingHandoff.js';
 import { USLayoutResolvedKeybinding } from '../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
@@ -36,6 +37,7 @@ suite('OnboardingOmniAuthority', () => {
 		offers?: HucodeOnboardingTarget[];
 		choices?: number[];
 		results?: HucodeOnboardingOpenResult[];
+		environment?: Partial<IBrowserWorkbenchEnvironmentService>;
 	} = {}) {
 		const instantiation = disposables.add(new TestInstantiationService());
 		instantiation.stub(IKeybindingService, new class extends MockKeybindingService {
@@ -50,8 +52,12 @@ suite('OnboardingOmniAuthority', () => {
 			getProjects: async () => options.project ? [options.project] : [],
 			addProject: async () => { if (!options.project) { throw new Error('discovery failed'); } return options.project; },
 		});
-		instantiation.stub(IWorkbenchEnvironmentService, {});
-		instantiation.stub(IQuickInputService, { pick: async () => undefined });
+		instantiation.stub(IWorkbenchEnvironmentService, options.environment ?? {});
+		const pickable: (string | undefined)[][] = [];
+		instantiation.stub(IQuickInputService, {}, 'pick', async (picks: { label?: string }[]) => {
+			pickable.push(picks.map(pick => pick.label));
+			return undefined;
+		});
 		instantiation.stub(INotificationService, {
 			info: message => { notifications.push(String(message)); },
 			error: message => { notifications.push(String(message)); },
@@ -66,7 +72,7 @@ suite('OnboardingOmniAuthority', () => {
 			inspectOnboardingTarget: async worktreePath => options.offers?.shift() ?? { worktreePath, alreadyOpen: false },
 			openOnboardingWorkbench: async request => { opened.push(request); return options.results?.shift() ?? { kind: 'opened', associationSaved: !!request.profileId }; },
 		});
-		return { authority: instantiation.createInstance(OnboardingOmniAuthority), dialogs, opened, notifications, promoted };
+		return { authority: instantiation.createInstance(OnboardingOmniAuthority), dialogs, opened, notifications, promoted, pickable };
 	}
 
 	test('lists the four commands with a resolved chord where one is bound and none otherwise', () => {
@@ -191,5 +197,19 @@ suite('OnboardingOmniAuthority', () => {
 		await main.authority.addProject();
 		await unresolved.authority.addProject();
 		assert.deepStrictEqual([last.opened[0].worktreePath, main.opened[0].worktreePath, unresolved.opened], ['/checkouts/feature', '/checkouts/main', []]);
+	});
+
+	test('lists the worktrees of a repository picked under another spelling', async () => {
+		const project: ProjectRecord = {
+			id: 'project', label: 'Repository', rootUri: URI.file('/Bare.git'), pinned: false, order: 0, worktreeState: 'current',
+			worktrees: [{ path: '/checkouts/feature', label: 'feature', isMain: false, isDetached: false }],
+		};
+		const pickable = [];
+		for (const hucodeServerPathCaseSensitive of [false, true]) {
+			const onboarding = setup({}, { folder: URI.file('/bare.git'), project, environment: { options: { hucodeServerPathCaseSensitive } as IBrowserWorkbenchEnvironmentService['options'] } });
+			await onboarding.authority.openFolderAsWorkbench();
+			pickable.push(onboarding.pickable);
+		}
+		assert.deepStrictEqual(pickable, [[['/checkouts/feature']], []]);
 	});
 });

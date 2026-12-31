@@ -37,6 +37,26 @@ suite('getWebFoldersWithBackups', () => {
 		})).id
 	);
 
+	/** Runs `beforeRead` before each folder of the file service is read. */
+	const interceptReads = (
+		fileService: FileService,
+		beforeRead: (resource: URI) => void | Promise<void>
+	): Pick<FileService, 'getProvider'> => {
+		const provider = fileService.getProvider(home.scheme);
+		assert.ok(provider);
+		const readdir = async (resource: URI) => {
+			await beforeRead(resource);
+			return provider.readdir(resource);
+		};
+		return {
+			getProvider: () => new Proxy(provider, {
+				get: (target, property) => property === 'readdir'
+					? readdir
+					: Reflect.get(target, property),
+			}),
+		};
+	};
+
 	function createFileService(): FileService {
 		const fileService = disposables.add(
 			new FileService(new NullLogService())
@@ -94,12 +114,9 @@ suite('getWebFoldersWithBackups', () => {
 		const reads: string[] = [];
 
 		const found = await getWebFoldersWithBackups(
-			{
-				resolve: ((resource: URI) => {
-					reads.push(resource.path);
-					return fileService.resolve(resource);
-				}) as FileService['resolve'],
-			},
+			interceptReads(fileService, resource => {
+				reads.push(resource.path);
+			}),
 			home,
 			['/requested', ...Array.from({ length: 100 }, (_, i) => `/clean-${i}`)],
 			authority
@@ -126,19 +143,16 @@ suite('getWebFoldersWithBackups', () => {
 		const slowRead = new DeferredPromise<void>();
 		const events: string[] = [];
 		const lookup = getWebFoldersWithBackups(
-			{
-				resolve: (async (resource: URI) => {
-					if (resource.path === backupsOf('/unreadable').path) {
-						events.push('read failed');
-						throw new Error('unreadable');
-					}
-					if (resource.path === backupsOf('/slow').path) {
-						await slowRead.p;
-						events.push('slow read ended');
-					}
-					return fileService.resolve(resource);
-				}) as FileService['resolve'],
-			},
+			interceptReads(fileService, async resource => {
+				if (resource.path === backupsOf('/unreadable').path) {
+					events.push('read failed');
+					throw new Error('unreadable');
+				}
+				if (resource.path === backupsOf('/slow').path) {
+					await slowRead.p;
+					events.push('slow read ended');
+				}
+			}),
 			home,
 			['/unreadable', '/slow'],
 			authority
