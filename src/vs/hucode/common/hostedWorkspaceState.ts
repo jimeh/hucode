@@ -78,9 +78,8 @@ export class HostedWorkspaceStateModel<T extends IHostedWorkspaceStateEntry> {
 	 * is what makes removing a superseded instance safe: a replacement added
 	 * for the same path keeps its own entries, so removing the workspace it
 	 * replaced cannot leave it live in the page yet unreachable by path. The
-	 * web shell removes unconditionally once a workbench has committed its
-	 * unload and relies on this; dropping either guard would turn that into a
-	 * live orphan.
+	 * web shell itself keeps a replacement, or another document in the same
+	 * iframe, when an unload of the old workbench completes.
 	 */
 	removeInstance(instance: T): void {
 		this.instancesById.delete(instance.instanceId);

@@ -48,6 +48,7 @@ import { showBrowserToast } from './toasts.js';
 import { IHucodeHostedShellService } from '../../../../platform/window/common/hucodeHostedShellService.js';
 import { HucodeHostedWindowActivity } from './hucodeHostedWindowActivity.js';
 import { dispatchHucodeOmniBrowserOpen } from './hucodeOmniBrowserOpen.js';
+import { tryReloadThroughHucodeHostedShell } from './hucodeHostedReload.js';
 
 enum HostShutdownReason {
 
@@ -89,7 +90,7 @@ export class BrowserHostService extends Disposable implements IHostService {
 		@IDialogService private readonly dialogService: IDialogService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@IUserDataProfilesService private readonly userDataProfilesService: IUserDataProfilesService,
-		@IHucodeHostedShellService hucodeHostedShellService: IHucodeHostedShellService
+		@IHucodeHostedShellService private readonly hucodeHostedShellService: IHucodeHostedShellService
 	) {
 		super();
 
@@ -648,6 +649,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 	}
 
 	async reload(): Promise<void> {
+		if (await tryReloadThroughHucodeHostedShell(this.environmentService, this.hucodeHostedShellService)) {
+			return;
+		}
+
 		await this.handleExpectedShutdown(ShutdownReason.RELOAD);
 
 		mainWindow.location.reload();

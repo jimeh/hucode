@@ -71,18 +71,22 @@ import {
 	isHucodeWorkspaceUnavailableError,
 } from '../../common/omniWindow.js';
 import {
-	ConfirmHostedReload,
+	ConfirmHostedOperation,
 	createWebHucodeShellFolderAccess,
 	getWebHucodeShellFolderResource,
-	HostedReloadObjection,
+	HostedObjection,
+	HostedOperation,
 	IWebHucodeShellBrowserAdapter,
 	IWebHucodeShellFolderAccess,
 	IWebHucodeShellPersistedState,
 	IWebHucodeShellPersistenceAdapter,
 	SessionStorageWebHucodeShellPersistence,
+	ShowHostedOperationProgress,
 	IWebHucodeHostedNavigationProjectManager,
 	WebHucodeShellController,
 } from '../../browser/webShellService.js';
+import { WebShellControllerServiceAdapter } from
+	'../../browser/webShellControllerServiceAdapter.js';
 import {
 	IHostedWorkspaceContractState,
 	IHostedWorkspaceLifecycleContractAdapter,
@@ -600,7 +604,8 @@ suite('WebHucodeShellService', () => {
 		} = { async executeCommand<T>() { return undefined as T; } },
 		navigationProjectManager?: IWebHucodeHostedNavigationProjectManager,
 		serverPathCaseSensitive = true,
-		confirmReload?: ConfirmHostedReload
+		confirmOperation?: ConfirmHostedOperation,
+		showOperationProgress?: ShowHostedOperationProgress
 	): {
 		readonly service: WebHucodeShellController;
 		readonly surface: HTMLElement;
@@ -630,7 +635,8 @@ suite('WebHucodeShellService', () => {
 			folderAccess,
 			logService,
 			navigationProjectManager,
-			confirmReload
+			confirmOperation,
+			showOperationProgress
 		));
 		return { service, surface, browser, logService };
 	}
@@ -2001,7 +2007,7 @@ suite('WebHucodeShellService', () => {
 		);
 	});
 
-	test('reports page focus while an unload holds back other state',
+	test('reports page focus while a shutdown holds back other state',
 		async () => {
 			const { service, surface, browser } = createService();
 			const first = await service.openWorkspace(
@@ -2029,9 +2035,10 @@ suite('WebHucodeShellService', () => {
 			));
 			await visible.shell.getState();
 
-			const closed = service.closeWorkspace(
+			visible.workbench.prepareUnloadResult = false;
+			const closed = service.shutdownWindowWorkspaces(
 				browser.windowId,
-				first.activeInstanceId!
+				1
 			);
 			await closing.workbench.commitUnloadStarted.p;
 			// The blur of the focused iframe is the only signal here.
@@ -2672,7 +2679,7 @@ suite('WebHucodeShellService', () => {
 		const second = child.shell.reopenSelfInNormalWindow();
 		assert.strictEqual(
 			await second,
-			HucodeHostedShellOperationOutcome.Unavailable
+			HucodeHostedShellOperationOutcome.Superseded
 		);
 		await prepareGate.complete(true);
 
@@ -5035,54 +5042,78 @@ suite('WebHucodeShellService', () => {
 		]);
 	});
 
-	suite('hosted reload handshake', () => {
-		const worktreePath = '/tmp/reload-handshake';
+	suite('hosted reload and close handshakes', () => {
+		const worktreePath = '/tmp/hosted-handshake';
 
 		/** Records the questions the shell asks and lets a test answer them. */
-		class ReloadQuestions {
+		class HostedQuestions {
 			readonly asked: {
-				readonly objection: HostedReloadObjection;
+				readonly operation: HostedOperation;
+				readonly path: string;
+				readonly objection: HostedObjection;
 				readonly token: CancellationToken;
 				readonly answer: DeferredPromise<boolean>;
 			}[] = [];
 
-			readonly confirm: ConfirmHostedReload = (path, objection, token) => {
-				assert.strictEqual(path, worktreePath);
+			readonly confirm: ConfirmHostedOperation = (
+				operation,
+				path,
+				objection,
+				token
+			) => {
 				const answer = new DeferredPromise<boolean>();
-				this.asked.push({ objection, token, answer });
+				this.asked.push({ operation, path, objection, token, answer });
 				return answer.p;
 			};
 
-			get objections(): readonly HostedReloadObjection[] {
+			get objections(): readonly HostedObjection[] {
 				return this.asked.map(question => question.objection);
+			}
+
+			get operations(): readonly HostedOperation[] {
+				return this.asked.map(question => question.operation);
 			}
 		}
 
-		async function openHarness() {
+		async function openHarness(retained = false) {
 			const browser = new ManualTimeoutBrowserAdapter();
-			const questions = new ReloadQuestions();
+			const persistence = new FakePersistence();
+			const questions = new HostedQuestions();
+			const progress: { operation: HostedOperation; ended: boolean }[] = [];
 			const { service, surface } = createService(
 				browser,
+				persistence,
 				undefined,
 				undefined,
 				undefined,
 				undefined,
 				undefined,
 				undefined,
-				undefined,
-				questions.confirm
+				questions.confirm,
+				(operation, _path, answered) => {
+					const entry = { operation, ended: false };
+					progress.push(entry);
+					void answered.then(() => { entry.ended = true; });
+				}
 			);
-			const opened = await service.openWorkspace(
-				browser.windowId,
-				worktreePath,
-				'project'
-			);
+			const opened = retained
+				? await service.retainAndOpenWorkbench(
+					browser.windowId,
+					URI.file(worktreePath).toJSON()
+				)
+				: await service.openWorkspace(
+					browser.windowId,
+					worktreePath,
+					'project'
+				);
 			const instanceId = opened.activeInstanceId;
 			assert.ok(instanceId);
 			const original = getIframe(surface, instanceId);
 			return {
 				browser,
+				persistence,
 				questions,
+				progress,
 				service,
 				surface,
 				instanceId,
@@ -5099,8 +5130,8 @@ suite('WebHucodeShellService', () => {
 			};
 		}
 
-		async function openConnected() {
-			const harness = await openHarness();
+		async function openConnected(retained = false) {
+			const harness = await openHarness(retained);
 			const child = connectChild(
 				harness.browser,
 				harness.surface,
@@ -5120,10 +5151,10 @@ suite('WebHucodeShellService', () => {
 		async function waitForQuestion(
 			{ questions }: Harness,
 			count = 1
-		): Promise<ReloadQuestions['asked'][number]> {
+		): Promise<HostedQuestions['asked'][number]> {
 			await waitFor(
 				() => questions.asked.length === count,
-				'expected the shell to ask about the reload'
+				'expected the shell to ask the user'
 			);
 			return questions.asked[count - 1];
 		}
@@ -5168,6 +5199,7 @@ suite('WebHucodeShellService', () => {
 					phases: workbench.unloadPhases,
 					reasons: workbench.prepareUnloadReasons,
 					questions: harness.questions.objections,
+					progress: harness.progress,
 				}, {
 					whilePreparing: {
 						kept: true,
@@ -5179,6 +5211,7 @@ suite('WebHucodeShellService', () => {
 					phases: ['prepare', 'commit'],
 					reasons: ['reload'],
 					questions: [],
+					progress: [{ operation: 'reload', ended: true }],
 				});
 			});
 
@@ -5234,7 +5267,7 @@ suite('WebHucodeShellService', () => {
 
 		const refusals: readonly {
 			readonly name: string;
-			readonly objection: HostedReloadObjection;
+			readonly objection: HostedObjection;
 			refuse(
 				browser: ManualTimeoutBrowserAdapter,
 				workbench: FakeHostedWorkbench
@@ -5337,11 +5370,17 @@ suite('WebHucodeShellService', () => {
 				await harness.reload();
 				const failed = await waitForQuestion(harness);
 				await failed.answer.error(new Error('no dialog'));
+				const { available } = await harness.shell.getState();
 				const kept = harness.isKept();
 				await harness.reload();
 				await waitForQuestion(harness, 2);
 
-				assert.deepStrictEqual({ kept, states: await harness.getStates() }, {
+				assert.deepStrictEqual({
+					available,
+					kept,
+					states: await harness.getStates(),
+				}, {
+					available: true,
 					kept: true,
 					states: ['active'],
 				});
@@ -5461,12 +5500,19 @@ suite('WebHucodeShellService', () => {
 						workbench.prepareUnloadResult = true;
 					};
 					await unloadPreparation.complete(unloadAgrees);
+					let reasonsWhileAsking;
+					if (!unloadAgrees) {
+						const question = await waitForQuestion(harness);
+						reasonsWhileAsking = [...workbench.prepareUnloadReasons];
+						await question.answer.complete(false);
+					}
 					await closing;
 					await waitForSwap(harness);
 
 					results.push({
 						unloadAgrees,
 						keptWhileUnloading,
+						reasonsWhileAsking,
 						states: await harness.getStates(),
 						reasons: workbench.prepareUnloadReasons,
 					});
@@ -5475,11 +5521,13 @@ suite('WebHucodeShellService', () => {
 				assert.deepStrictEqual(results, [{
 					unloadAgrees: true,
 					keptWhileUnloading: true,
+					reasonsWhileAsking: undefined,
 					states: [],
 					reasons: [undefined],
 				}, {
 					unloadAgrees: false,
 					keptWhileUnloading: true,
+					reasonsWhileAsking: [undefined],
 					states: ['loading'],
 					reasons: [undefined, 'reload'],
 				}]);
@@ -5509,6 +5557,12 @@ suite('WebHucodeShellService', () => {
 					'expected the unload to continue'
 				);
 				if (!reloadAgrees) {
+					// The question about the reload can come first.
+					await waitFor(
+						() => harness.questions.operations.at(-1) === 'close',
+						'expected the shell to ask about the unload'
+					);
+					await harness.questions.asked.at(-1)!.answer.complete(false);
 					await closing;
 				}
 
@@ -5554,6 +5608,11 @@ suite('WebHucodeShellService', () => {
 				const closing = harness.close();
 				workbench.prepareUnloadResult = false;
 				await commit.complete(false);
+				await waitFor(
+					() => harness.questions.operations.at(-1) === 'close',
+					'expected the shell to ask about the unload'
+				);
+				await harness.questions.asked.at(-1)!.answer.complete(false);
 				await closing;
 
 				assert.deepStrictEqual({
@@ -5588,6 +5647,7 @@ suite('WebHucodeShellService', () => {
 				await harness.reload();
 				const secondClose = firstClose.then(() => harness.close());
 				await firstAnswer.complete(answers[0]);
+				await (await waitForQuestion(harness)).answer.complete(false);
 				await secondClose;
 
 				assert.deepStrictEqual({
@@ -5694,6 +5754,11 @@ suite('WebHucodeShellService', () => {
 					await harness.getStates();
 					const keptWhileUnloading = harness.isKept();
 					await unloadPreparation.complete(unloadAgrees);
+					if (!unloadAgrees) {
+						const closeQuestion = await waitForQuestion(harness, 2);
+						assert.ok(harness.isKept(), 'expected the reload to wait');
+						await closeQuestion.answer.complete(false);
+					}
 					await closing;
 					await waitForSwap(harness);
 
@@ -5802,6 +5867,947 @@ suite('WebHucodeShellService', () => {
 					questions: ['vetoed'],
 				}]);
 			});
+
+		for (const refusal of refusals) {
+			test(`asks before it closes a workbench after ${refusal.name}`,
+				async () => {
+					const harness = await openConnected();
+					const { browser, workbench, service, shell } = harness;
+					refusal.refuse(browser, workbench);
+
+					const kept = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the unload preparation'
+					);
+					refusal.settle?.(browser);
+					const cancelled = await waitForQuestion(harness);
+					const whileAsking = {
+						operation: cancelled.operation,
+						path: cancelled.path,
+						objection: cancelled.objection,
+						progress: harness.progress.map(entry => ({ ...entry })),
+						kept: harness.isKept(),
+						states: await harness.getStates(),
+					};
+					await cancelled.answer.complete(false);
+					await kept;
+					const afterCancel = {
+						kept: harness.isKept(),
+						states: await harness.getStates(),
+						shellAvailable: (await shell.getState()).available,
+						commandRan: await service.runActionInWorkspace(
+							browser.windowId,
+							{ id: 'test.command.afterCancel', from: 'menu' }
+						),
+					};
+
+					const closed = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 2,
+						'expected the second unload preparation'
+					);
+					refusal.settle?.(browser);
+					const confirmed = await waitForQuestion(harness, 2);
+					await confirmed.answer.complete(true);
+					await closed;
+
+					assert.deepStrictEqual({
+						whileAsking,
+						afterCancel,
+						statesAfterConfirm: await harness.getStates(),
+						iframeConnected: harness.original.isConnected,
+						prepareCalls: workbench.prepareUnloadCalls,
+					}, {
+						whileAsking: {
+							operation: 'close',
+							path: worktreePath,
+							objection: refusal.objection,
+							progress: [{ operation: 'close', ended: true }],
+							kept: true,
+							states: ['active'],
+						},
+						afterCancel: {
+							kept: true,
+							states: ['active'],
+							shellAvailable: true,
+							commandRan: true,
+						},
+						statesAfterConfirm: [],
+						iframeConnected: false,
+						prepareCalls: 2,
+					});
+				});
+		}
+
+		type ConnectedHarness = Awaited<ReturnType<typeof openConnected>>;
+		const { Accepted, Superseded } = HucodeHostedShellOperationOutcome;
+		const closers: readonly {
+			readonly name: string;
+			run(
+				harness: ConnectedHarness,
+				workbenchId: string
+			): Promise<unknown>;
+			/** What the request returns after Cancel and after Close Anyway. */
+			readonly results?: readonly [unknown, unknown];
+			readonly closed: {
+				readonly states: readonly string[];
+				readonly records: readonly string[];
+				readonly openedWindows: number;
+			};
+		}[] = [{
+			name: 'suspend',
+			run: ({ service, browser, instanceId }) =>
+				service.suspendWorkspace(browser.windowId, instanceId),
+			closed: { states: ['dormant'], records: ['loaded'], openedWindows: 0 },
+		}, {
+			name: 'unload',
+			run: ({ service, browser }, workbenchId) =>
+				service.unloadRetainedWorkbench(browser.windowId, workbenchId),
+			closed: { states: [], records: ['unloaded'], openedWindows: 0 },
+		}, {
+			name: 'dismiss',
+			run: ({ service, browser }, workbenchId) =>
+				service.dismissRetainedWorkbench(browser.windowId, workbenchId),
+			closed: { states: [], records: [], openedWindows: 0 },
+		}, {
+			name: 'close',
+			run: harness => harness.close(),
+			closed: { states: [], records: ['unloaded'], openedWindows: 0 },
+		}, {
+			name: 'reopen in a normal window',
+			run: ({ service, browser, instanceId }) =>
+				service.reopenWorkspaceInNormalWindow(
+					browser.windowId,
+					instanceId
+				),
+			results: [false, true],
+			closed: { states: [], records: ['unloaded'], openedWindows: 1 },
+		}, {
+			name: 'close from the workbench',
+			run: ({ shell }) => shell.closeSelf(),
+			results: [Superseded, Accepted],
+			closed: { states: [], records: ['unloaded'], openedWindows: 0 },
+		}, {
+			name: 'reopen from the workbench',
+			run: ({ shell }) => shell.reopenSelfInNormalWindow(),
+			results: [Superseded, Accepted],
+			closed: { states: [], records: ['unloaded'], openedWindows: 1 },
+		}, {
+			name: 'open standalone',
+			run: ({ service }, workbenchId) =>
+				new WebShellControllerServiceAdapter(service)
+					.prepareWorkspaceForStandaloneOpen({
+						folderUri: URI.file(worktreePath).toJSON(),
+						retainedWorkbenchId: workbenchId,
+					}),
+			results: ['failed', 'open-by-caller'],
+			closed: { states: [], records: ['unloaded'], openedWindows: 0 },
+		}];
+
+		for (const closer of closers) {
+			test(`applies the outcome of "${closer.name}" only after Close Anyway`,
+				async () => {
+					const harness = await openConnected(true);
+					const { workbench, service, browser, persistence } = harness;
+					workbench.prepareUnloadResult = false;
+					const snapshot = async () => {
+						const state = await service.getWindowState(
+							browser.windowId
+						);
+						return {
+							states: state.instances.map(({ state }) => state),
+							records: state.retainedWorkbenches?.map(
+								record => record.desiredState
+							),
+							openedWindows: browser.openedUrls.length,
+						};
+					};
+					const workbenchId = (await service.getWindowState(
+						browser.windowId
+					)).retainedWorkbenches?.[0].id;
+					assert.ok(workbenchId);
+
+					const observed = [];
+					for (const confirm of [false, true]) {
+						const savesBefore = persistence.saveCalls;
+						const running = closer.run(harness, workbenchId);
+						const question = await waitForQuestion(
+							harness,
+							confirm ? 2 : 1
+						);
+						await question.answer.complete(confirm);
+						const result = await running;
+						observed.push({
+							result: closer.results && result,
+							saves: persistence.saveCalls - savesBefore,
+							...await snapshot(),
+						});
+					}
+
+					assert.deepStrictEqual(observed, [{
+						result: closer.results?.[0],
+						saves: 0,
+						states: ['active'],
+						records: ['loaded'],
+						openedWindows: 0,
+					}, {
+						result: closer.results?.[1],
+						saves: 1,
+						...closer.closed,
+					}]);
+				});
+		}
+
+		test('fails a standalone open of a project workbench after Cancel',
+			async () => {
+				const harness = await openConnected();
+				harness.workbench.prepareUnloadResult = false;
+
+				const preparing = new WebShellControllerServiceAdapter(
+					harness.service
+				).prepareWorkspaceForStandaloneOpen({
+					folderUri: URI.file(worktreePath).toJSON(),
+				});
+				await (await waitForQuestion(harness)).answer.complete(false);
+
+				assert.deepStrictEqual({
+					result: await preparing,
+					kept: harness.isKept(),
+				}, { result: 'failed', kept: true });
+			});
+
+		test('requests made while the user is asked share the question',
+			async () => {
+				const harness = await openConnected(true);
+				const { service, browser, workbench, instanceId } = harness;
+				workbench.prepareUnloadResult = false;
+
+				const suspending = service.suspendWorkspace(
+					browser.windowId,
+					instanceId
+				);
+				const question = await waitForQuestion(harness);
+				const workbenchId = (await service.getWindowState(
+					browser.windowId
+				)).retainedWorkbenches![0].id;
+				const dismissing = service.dismissRetainedWorkbench(
+					browser.windowId,
+					workbenchId
+				);
+				const closing = harness.close();
+				await harness.reload();
+				await question.answer.complete(true);
+				await Promise.all([suspending, dismissing, closing]);
+
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					instances: state.instances,
+					records: state.retainedWorkbenches,
+					prepareCalls: workbench.prepareUnloadCalls,
+					questions: harness.questions.operations,
+				}, {
+					instances: [],
+					records: [],
+					prepareCalls: 1,
+					questions: ['close'],
+				});
+			});
+
+		test('keeps emitting state while the user is asked', async () => {
+			const harness = await openConnected();
+			const { service, browser, surface, persistence } = harness;
+			harness.workbench.prepareUnloadResult = false;
+			const closing = harness.close();
+			const question = await waitForQuestion(harness);
+
+			const otherPath = `${worktreePath}-other`;
+			const otherReady = raceTimeout(Event.toPromise(Event.filter(
+				service.onDidChangeWindowState,
+				({ state }) => state.instances.some(instance =>
+					instance.worktreePath === otherPath &&
+					instance.state === 'active')
+			)), 2000);
+			const { activeInstanceId } = await service.openWorkspace(
+				browser.windowId,
+				otherPath,
+				'project'
+			);
+			assert.ok(activeInstanceId);
+			connectChild(browser, surface, activeInstanceId);
+			const emitted = !!await otherReady;
+			const persistedPaths = persistence.state?.residentWorkspaces.map(
+				entry => entry.worktreePath
+			);
+			// The other workbench became the active one, which does not make
+			// the answer outdated.
+			await question.answer.complete(true);
+			await closing;
+
+			assert.deepStrictEqual({
+				emitted,
+				persistedPaths,
+				states: await harness.getStates(),
+				kept: harness.isKept(),
+			}, {
+				emitted: true,
+				persistedPaths: [worktreePath, otherPath],
+				states: ['active'],
+				kept: false,
+			});
+		});
+
+		test('acts on the answer although the workbench was activated meanwhile',
+			async () => {
+				const results = [];
+				for (const activateDuring of ['handshake', 'question']) {
+					const harness = await openConnected();
+					const { service, browser, workbench } = harness;
+					const activate = () => service.openWorkspace(
+						browser.windowId,
+						worktreePath,
+						'project'
+					);
+					const preparation = new DeferredPromise<boolean>();
+					workbench.prepareUnloadResult = preparation.p;
+					const closing = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the unload preparation'
+					);
+					if (activateDuring === 'handshake') {
+						// This request is newer than the unload.
+						await activate();
+						await preparation.complete(false);
+					} else {
+						await preparation.complete(false);
+						const question = await waitForQuestion(harness);
+						await activate();
+						await question.answer.complete(true);
+					}
+					await closing;
+					results.push({
+						activateDuring,
+						questions: harness.questions.operations,
+						kept: harness.isKept(),
+					});
+				}
+
+				assert.deepStrictEqual(results, [
+					{ activateDuring: 'handshake', questions: [], kept: true },
+					{ activateDuring: 'question', questions: ['close'], kept: false },
+				]);
+			});
+
+		async function runAfterMicrotasks(
+			count: number,
+			run: () => unknown
+		): Promise<void> {
+			for (let i = 0; i < count; i++) {
+				await Promise.resolve();
+			}
+			run();
+		}
+
+		// Each side of these races starts up to this many microtasks after the
+		// other, so that every order of their steps occurs.
+		const raceOffsets = Array.from({ length: 31 }, (_, i) => i - 15);
+
+		test('does not ask when the workbench was activated just before',
+			async () => {
+				const orders = new Set<string>();
+				for (const offset of raceOffsets) {
+					const harness = await openConnected();
+					const { service, browser, workbench, questions } = harness;
+					workbench.prepareUnloadResult =
+						new DeferredPromise<boolean>().p;
+					const closing = harness.close();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the unload preparation'
+					);
+
+					let askedBefore: boolean | undefined;
+					disposables.add(service.onDidChangeWindowState(() => {
+						askedBefore ??= questions.asked.length > 0;
+					}));
+					let activating: Promise<unknown> | undefined;
+					await Promise.all([
+						runAfterMicrotasks(offset, () => {
+							activating = service.openWorkspace(
+								browser.windowId,
+								worktreePath,
+								'project'
+							);
+						}),
+						runAfterMicrotasks(
+							-offset,
+							() => browser.expireTimeouts(5000)
+						),
+					]);
+					await activating;
+					// Everything that needs no answer has settled by now.
+					await observeWithinTurns(() => false, 2);
+					const asked = questions.asked.length > 0;
+					await questions.asked.at(0)?.answer.complete(false);
+					await closing;
+
+					assert.ok(harness.isKept());
+					orders.add(`asked: ${asked}, before: ${askedBefore}`);
+				}
+
+				assert.deepStrictEqual([...orders].sort(), [
+					'asked: false, before: false',
+					'asked: true, before: true',
+				]);
+			});
+
+		test('does not ask about a reload of a document that is gone',
+			async () => {
+				const orders = new Set<string>();
+				for (const offset of raceOffsets.filter(offset => offset >= 0)) {
+					const harness = await openConnected();
+					const { browser, surface, instanceId, workbench } = harness;
+					workbench.prepareUnloadResult =
+						new DeferredPromise<boolean>().p;
+					await harness.reload();
+					await waitFor(
+						() => workbench.prepareUnloadCalls === 1,
+						'expected the reload preparation'
+					);
+
+					browser.expireTimeouts(5000);
+					let askedBefore: boolean | undefined;
+					await runAfterMicrotasks(offset, () => {
+						askedBefore = harness.questions.asked.length > 0;
+						connectChild(browser, surface, instanceId);
+					});
+					await observeWithinTurns(() => false, 2);
+					orders.add(
+						`asked: ${harness.questions.asked.length > 0}, ` +
+						`before: ${askedBefore}`
+					);
+				}
+
+				assert.deepStrictEqual([...orders].sort(), [
+					'asked: false, before: false',
+					'asked: true, before: true',
+				]);
+			});
+
+		test('opens a new workbench right after closing one that still loads',
+			async () => {
+				const harness = await openHarness();
+				const { service, browser, surface, instanceId } = harness;
+
+				const closing = harness.close();
+				const opening = service.openWorkspace(
+					browser.windowId,
+					worktreePath,
+					'project'
+				);
+				await Promise.all([closing, opening]);
+
+				const { instances } = await service.getWindowState(
+					browser.windowId
+				);
+				assert.deepStrictEqual({
+					states: instances.map(({ state }) => state),
+					isNew: instances[0]?.instanceId !== instanceId,
+					iframes: surface.querySelectorAll('iframe').length,
+				}, { states: ['loading'], isNew: true, iframes: 1 });
+			});
+
+		test('lets the commit decide when the workbench was activated meanwhile',
+			async () => {
+				const results = [];
+				for (const outcome of ['done', 'timeout', 'refused'] as const) {
+					const harness = await openConnected();
+					const { service, browser, workbench } = harness;
+					const commit = new DeferredPromise<boolean>();
+					workbench.commitUnloadResult = commit.p;
+					const closing = harness.close();
+					await waitFor(
+						() => workbench.commitUnloadCalls === 1,
+						'expected the unload commit'
+					);
+					await service.openWorkspace(
+						browser.windowId,
+						worktreePath,
+						'project'
+					);
+					if (outcome === 'timeout') {
+						browser.expireTimeouts(5000);
+					} else {
+						await commit.complete(outcome === 'done');
+					}
+					let settled = false;
+					void closing.then(() => { settled = true; });
+					await waitFor(
+						() => settled || harness.questions.asked.length > 0,
+						'expected the unload to settle or to ask'
+					);
+					results.push({
+						outcome,
+						states: await harness.getStates(),
+						questions: harness.questions.operations,
+					});
+				}
+
+				assert.deepStrictEqual(results, [
+					{ outcome: 'done', states: [], questions: [] },
+					{ outcome: 'timeout', states: [], questions: [] },
+					{ outcome: 'refused', states: ['active'], questions: [] },
+				]);
+			});
+
+		/** Opens a single-phase workbench that does not answer until told to. */
+		async function openSilentLegacy() {
+			const harness = await openHarness(true);
+			const { browser, surface, instanceId, service } = harness;
+			const { workbench } = connectLegacyChild(
+				browser,
+				surface,
+				instanceId
+			);
+			await waitForInstanceState(
+				service,
+				browser.windowId,
+				instanceId,
+				'active'
+			);
+			const shutdown = new DeferredPromise<void>();
+			workbench.prepareUnloadGate = shutdown.p;
+			const { retainedWorkbenches } = await service.getWindowState(
+				browser.windowId
+			);
+			const workbenchId = retainedWorkbenches![0].id;
+			return {
+				...harness,
+				legacy: workbench,
+				shutdown,
+				suspend: () => service.suspendWorkspace(
+					browser.windowId,
+					instanceId
+				),
+				dismiss: () => service.dismissRetainedWorkbench(
+					browser.windowId,
+					workbenchId
+				),
+				reopen: () => service.reopenWorkspaceInNormalWindow(
+					browser.windowId,
+					instanceId
+				),
+				async timeOutUntilAsked() {
+					await workbench.prepareUnloadStarted.p;
+					browser.expireTimeouts(5000);
+					return waitForQuestion(harness);
+				},
+			};
+		}
+
+		type LegacyHarness = Awaited<ReturnType<typeof openSilentLegacy>>;
+		const lateShutdowns: readonly {
+			readonly name: string;
+			/** Leaves a question open and returns what waits for it. */
+			ask(harness: LegacyHarness): Promise<{
+				readonly requests: Promise<unknown>;
+				readonly question: HostedQuestions['asked'][number];
+			}>;
+			readonly expected: {
+				readonly result?: boolean;
+				readonly records: readonly string[];
+				readonly openedWindows: number;
+			};
+		}[] = [{
+			name: 'a suspend that a dismiss joined',
+			ask: async harness => {
+				const suspending = harness.suspend();
+				const question = await harness.timeOutUntilAsked();
+				return {
+					requests: Promise.all([suspending, harness.dismiss()])
+						.then(() => undefined),
+					question,
+				};
+			},
+			expected: { result: undefined, records: [], openedWindows: 0 },
+		}, {
+			name: 'a reopen in a normal window',
+			ask: async harness => {
+				const requests = harness.reopen();
+				const question = await harness.timeOutUntilAsked();
+				return { requests, question };
+			},
+			expected: { result: true, records: ['unloaded'], openedWindows: 1 },
+		}, {
+			name: 'a reopen after a cancelled dismiss',
+			ask: async harness => {
+				const dismissing = harness.dismiss();
+				const cancelled = await harness.timeOutUntilAsked();
+				await cancelled.answer.complete(false);
+				await dismissing;
+				const requests = harness.reopen();
+				return {
+					requests,
+					question: await waitForQuestion(harness, 2),
+				};
+			},
+			expected: { result: true, records: [], openedWindows: 1 },
+		}];
+
+		for (const { name, ask, expected } of lateShutdowns) {
+			test(`a late single-phase shutdown completes ${name}`, async () => {
+				const harness = await openSilentLegacy();
+				const { service, browser, persistence } = harness;
+				const { requests, question } = await ask(harness);
+				await harness.getStates();
+				const savesBefore = persistence.saveCalls;
+
+				await harness.shutdown.complete();
+				const result = await requests;
+				const withdrawn = question.token.isCancellationRequested;
+				await question.answer.complete(true);
+
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					result,
+					withdrawn,
+					instances: state.instances,
+					records: state.retainedWorkbenches?.map(
+						record => record.desiredState
+					),
+					openedWindows: browser.openedUrls.length,
+					saves: persistence.saveCalls - savesBefore,
+					prepareCalls: harness.legacy.prepareUnloadCalls,
+				}, {
+					...expected,
+					withdrawn: true,
+					instances: [],
+					saves: 1,
+					prepareCalls: 1,
+				});
+			});
+		}
+
+		test('asks again about a single-phase workbench that is still silent',
+			async () => {
+				const results = [];
+				for (const first of ['cancelled', 'failed'] as const) {
+					const harness = await openSilentLegacy();
+					const { service, browser, questions, legacy } = harness;
+					const kept = harness.close();
+					const { answer } = await harness.timeOutUntilAsked();
+					if (first === 'cancelled') {
+						await answer.complete(false);
+					} else {
+						await answer.error(new Error('no dialog'));
+					}
+					await kept;
+					await service.shutdownWindowWorkspaces(browser.windowId, 1);
+					const afterShutdown = {
+						states: await harness.getStates(),
+						questions: questions.asked.length,
+					};
+
+					const closing = harness.close();
+					await (await waitForQuestion(harness, 2)).answer
+						.complete(true);
+					await closing;
+					results.push({
+						first,
+						afterShutdown,
+						objections: questions.objections,
+						prepareCalls: legacy.prepareUnloadCalls,
+						states: await harness.getStates(),
+					});
+				}
+
+				const asked = {
+					afterShutdown: { states: ['active'], questions: 1 },
+					objections: ['unresponsive', 'unresponsive'],
+					prepareCalls: 1,
+					states: [],
+				};
+				assert.deepStrictEqual(results, [
+					{ first: 'cancelled', ...asked },
+					{ first: 'failed', ...asked },
+				]);
+			});
+
+		test('never asks during a shutdown and recovers afterwards', async () => {
+			const results = [];
+			for (const scenario of [
+				'refusal',
+				'joined by a user request',
+				'started while the user is asked',
+			] as const) {
+				const harness = await openConnected();
+				const { service, browser, workbench, persistence } = harness;
+				const preparation = new DeferredPromise<boolean>();
+				workbench.prepareUnloadResult = preparation.p;
+				const requests: Promise<unknown>[] = [];
+				if (scenario === 'started while the user is asked') {
+					requests.push(harness.close());
+					await preparation.complete(false);
+					await waitForQuestion(harness);
+				}
+				const shutdown = service.shutdownWindowWorkspaces(
+					browser.windowId,
+					1
+				);
+				if (scenario === 'joined by a user request') {
+					requests.push(harness.close());
+				}
+				await preparation.complete(false);
+				await Promise.all([shutdown, ...requests]);
+				const afterShutdown = {
+					// Only questions that nobody withdrew.
+					openQuestions: harness.questions.asked.filter(
+						({ token }) => !token.isCancellationRequested
+					).length,
+					prepareCalls: workbench.prepareUnloadCalls,
+					states: await harness.getStates(),
+				};
+
+				let emissions = 0;
+				disposables.add(service.onDidChangeWindowState(
+					() => emissions++
+				));
+				const savesBefore = persistence.saveCalls;
+				const closing = harness.close();
+				await waitFor(
+					() => harness.questions.asked.some(({ token }) =>
+						!token.isCancellationRequested),
+					'expected a later unload to ask again'
+				);
+				await harness.questions.asked.at(-1)!.answer.complete(true);
+				await closing;
+
+				results.push({
+					scenario,
+					...afterShutdown,
+					emissions,
+					saves: persistence.saveCalls - savesBefore,
+				});
+			}
+
+			const recovered = {
+				openQuestions: 0,
+				prepareCalls: 1,
+				states: ['active'],
+				emissions: 1,
+				saves: 1,
+			};
+			assert.deepStrictEqual(results, [
+				{ scenario: 'refusal', ...recovered },
+				{ scenario: 'joined by a user request', ...recovered },
+				{ scenario: 'started while the user is asked', ...recovered },
+			]);
+		});
+
+		test('keeps a document that connected during a close from the shell',
+			async () => {
+				const results = [];
+				for (const phase of ['prepare', 'commit'] as const) {
+					for (const answer of [true, false]) {
+						const harness = await openConnected();
+						const { workbench, browser, surface, instanceId } = harness;
+						const gate = new DeferredPromise<boolean>();
+						if (phase === 'prepare') {
+							workbench.prepareUnloadResult = gate.p;
+						} else {
+							workbench.commitUnloadResult = gate.p;
+						}
+						const closing = harness.close();
+						await waitFor(
+							() => workbench.unloadPhases.at(-1) === phase,
+							`expected the unload ${phase}`
+						);
+						const reloaded = connectChild(
+							browser,
+							surface,
+							instanceId
+						);
+						await gate.complete(answer);
+						await closing;
+						results.push({
+							phase,
+							answer,
+							kept: harness.isKept(),
+							states: await harness.getStates(),
+							questions: harness.questions.operations,
+							askedNewDocument: reloaded.workbench.unloadPhases,
+						});
+					}
+				}
+
+				const kept = {
+					kept: true,
+					states: ['active'],
+					questions: [],
+					askedNewDocument: [],
+				};
+				assert.deepStrictEqual(results, [
+					{ phase: 'prepare', answer: true, ...kept },
+					{ phase: 'prepare', answer: false, ...kept },
+					{ phase: 'commit', answer: true, ...kept },
+					{ phase: 'commit', answer: false, ...kept },
+				]);
+			});
+
+		test('replaces the question about a reload with that about an unload',
+			async () => {
+				const harness = await openConnected();
+				const { workbench } = harness;
+				workbench.prepareUnloadResult = false;
+				await harness.reload();
+				const reloadQuestion = await waitForQuestion(harness);
+				const closing = harness.close();
+				const closeQuestion = await waitForQuestion(harness, 2);
+
+				await reloadQuestion.answer.complete(true);
+				await harness.reload();
+				await harness.getStates();
+				const afterLateAnswer = {
+					operations: harness.questions.operations,
+					withdrawn: harness.questions.asked.map(
+						({ token }) => token.isCancellationRequested
+					),
+					kept: harness.isKept(),
+					prepareCalls: workbench.prepareUnloadCalls,
+				};
+				await closeQuestion.answer.complete(false);
+				await closing;
+
+				assert.deepStrictEqual({
+					afterLateAnswer,
+					kept: harness.isKept(),
+					states: await harness.getStates(),
+				}, {
+					afterLateAnswer: {
+						operations: ['reload', 'close'],
+						withdrawn: [true, false],
+						kept: true,
+						prepareCalls: 2,
+					},
+					kept: true,
+					states: ['active'],
+				});
+			});
+
+		const withdrawals: readonly {
+			readonly name: string;
+			withdraw(harness: ConnectedHarness): Promise<unknown> | void;
+			readonly states: readonly string[];
+		}[] = [{
+			name: 'the page reloads itself',
+			withdraw: ({ browser, surface, instanceId }) => {
+				connectChild(browser, surface, instanceId);
+			},
+			states: ['active'],
+		}, {
+			name: 'the workbench is replaced',
+			withdraw: async ({ service, workbench, browser, instanceId }) => {
+				await crashConnectedInstance(
+					service,
+					workbench,
+					browser.windowId,
+					instanceId
+				);
+				await service.openWorkspace(
+					browser.windowId,
+					worktreePath,
+					'project'
+				);
+			},
+			states: ['loading'],
+		}, {
+			name: 'the server has another version',
+			withdraw: ({ browser, surface, instanceId }) =>
+				markHostedCapabilityReady(
+					browser,
+					surface,
+					instanceId,
+					undefined,
+					undefined,
+					undefined,
+					'another-build'
+				),
+			states: ['active'],
+		}, {
+			name: 'the shell is disposed',
+			withdraw: ({ service }) => service.dispose(),
+			states: ['active'],
+		}];
+
+		for (const { name, withdraw, states } of withdrawals) {
+			test(`withdraws the question about an unload when ${name}`,
+				async () => {
+					const harness = await openConnected();
+					harness.workbench.prepareUnloadResult = false;
+					const closing = harness.close();
+					const question = await waitForQuestion(harness);
+
+					await withdraw(harness);
+					await closing; // without an answer
+					await question.answer.complete(true);
+
+					assert.deepStrictEqual({
+						withdrawn: question.token.isCancellationRequested,
+						states: await harness.getStates(),
+						questions: harness.questions.operations,
+					}, { withdrawn: true, states, questions: ['close'] });
+				});
+		}
+
+		test('returns focus after the last of several questions', async () => {
+			const harness = await openConnected();
+			const { browser, service, surface, workbench, original } = harness;
+			const other = await service.openWorkspace(
+				browser.windowId,
+				`${worktreePath}-other`,
+				'project'
+			);
+			assert.ok(other.activeInstanceId);
+			const otherChild = connectChild(
+				browser,
+				surface,
+				other.activeInstanceId
+			);
+			await waitForInstanceState(
+				service,
+				browser.windowId,
+				other.activeInstanceId,
+				'active'
+			);
+			const focused = getIframe(surface, other.activeInstanceId);
+			workbench.prepareUnloadResult = false;
+			otherChild.workbench.prepareUnloadResult = false;
+			browser.activeIframe = focused;
+
+			const firstClose = harness.close();
+			const first = await waitForQuestion(harness);
+			browser.activeIframe = undefined; // the dialog takes focus
+			const secondClose = service.closeWorkspace(
+				browser.windowId,
+				other.activeInstanceId
+			);
+			const second = await waitForQuestion(harness, 2);
+			await first.answer.complete(false); // the second dialog has focus
+			await firstClose;
+			const restoredEarly = browser.restoredIframeFocus.length;
+			browser.activeIframe = focused; // the last dialog returns it
+			await second.answer.complete(false);
+			await secondClose;
+
+			assert.deepStrictEqual({
+				restoredEarly,
+				restored: browser.restoredIframeFocus.map(
+					iframe => iframe === focused
+				),
+				kept: original.isConnected && focused.isConnected,
+			}, { restoredEarly: 0, restored: [true], kept: true });
+		});
 	});
 
 	test('does not surface or revive crashed iframe instances', async () => {

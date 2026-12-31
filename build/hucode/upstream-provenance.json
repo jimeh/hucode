@@ -527,6 +527,17 @@
 			"testSuites": []
 		},
 		{
+			"path": "src/vs/workbench/services/host/browser/browserHostService.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode opens folders through Omni, reports whether the window of a hosted workbench has focus, and lets the Omni shell reload a hosted workbench so that unsaved edits are backed up first",
+			"upstream": {
+				"path": "src/vs/workbench/services/host/browser/browserHostService.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "3c13432433983268dfa7c77e01e60f090c55f462"
+			},
+			"testSuites": []
+		},
+		{
 			"path": "src/vs/workbench/services/lifecycle/browser/lifecycleService.ts",
 			"kind": "upstream-patch",
 			"reason": "Hucode splits the browser shutdown into a preparation that can veto and an irreversible commit, and lets a hosted workbench protect its unsaved edits in both",

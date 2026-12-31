@@ -125,20 +125,24 @@ workbench has recovered by the time you answer, it backs up or asks as usual,
 and a save prompt that was already open is the one that counts. **Cancel** keeps
 the workbench open even if you have answered that prompt.
 
-In the browser, reloading or unloading a workbench from Omni backs up its unsaved
-edits first, and they return the next time the folder opens. A reload asks
-instead when `files.hotExit` is `off` and there are unsaved edits, when a backup
-cannot be written, when something else in the workbench objects, or when the
-workbench does not respond to the request within a few seconds. **Cancel** keeps
-the workbench and its text. **Reload Anyway** loses the edits that were not
-backed up. An unload never asks: the workbench stays open when its edits cannot
-be backed up. Closing or reloading the browser tab is still up to the browser's
-own prompt.
+In the browser, closing a workbench (suspend, unload, dismiss, or reopen in a
+normal window) or reloading it backs up its unsaved edits first, and they return
+the next time the folder opens. **Developer: Reload Window** inside a workbench
+works like a reload from Omni. Hucode asks instead when `files.hotExit` is `off`
+and there are unsaved edits, when a backup cannot be written, when something else
+in the workbench objects, or when the workbench does not respond to the request
+within a few seconds. **Cancel** keeps the workbench and its text. **Close
+Anyway** and **Reload Anyway** go on without asking the workbench again, and the
+edits that were not backed up are lost. Automatic backups also run while
+`files.hotExit` is `off`, so the folder can open again with a slightly older
+version of the unsaved text. Closing or reloading the browser tab is still up to
+the browser's own prompt.
 
-A reload does not ask, and cannot protect new text, while the workbench is still
+Hucode does not ask, and cannot protect new text, while the workbench is still
 loading and has not connected to Omni yet. It also does not ask when a workbench
-stops responding after it agreed to reload, or when one that still runs an older
-Hucode version does not respond, because either may already have shut down.
+stops responding after it agreed to close or reload, because it may already have
+shut down. The same goes for a reload when a workbench that still runs an older
+Hucode version does not respond.
 
 ## Profiles and Appearance
 
