@@ -8,6 +8,8 @@ import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { Emitter } from '../../../base/common/event.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
+import { runWithFakedTimers } from
+	'../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
 import {
@@ -126,6 +128,93 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 			false, // everything saved
 		]);
 	});
+
+	test('reports edits that auto save has not written 3 seconds after the last change',
+		() => runWithFakedTimers({}, async () => {
+			/** Runs steps at the given times and returns when it reported what. */
+			const run = async (
+				options: { readonly dirty?: boolean; readonly backups?: boolean },
+				steps: Readonly<Record<number, (
+					file: TestWorkingCopy,
+					otherFile: TestWorkingCopy,
+					contribution: HostedWorkbenchUnsavedEditsContribution
+				) => void>>
+			) => {
+				const start = Date.now();
+				const times: number[] = [];
+				const harness = createHarness({
+					backups: async () => options.backups ? [{}] : [],
+					publish: async () => {
+						times.push(Date.now() - start);
+						return Accepted;
+					},
+				});
+				const file = harness.file('/auto/file', options.dirty);
+				const otherFile = harness.file('/auto/other');
+				const contribution = harness.start();
+				for (const [time, step] of Object.entries(steps)) {
+					await timeout(start + Number(time) - Date.now());
+					step(file, otherFile, contribution);
+				}
+				await timeout(10_000);
+				return harness.published.map(
+					(unsaved, index) => [times[index], unsaved]
+				);
+			};
+			const edit = (file: TestWorkingCopy) => {
+				file.setDirty(true);
+				file.setContent('');
+			};
+			const save = (file: TestWorkingCopy) => file.setDirty(false);
+
+			assert.deepStrictEqual({
+				saved: await run({}, { 1000: edit, 2000: save }),
+				notSaved: await run({}, { 1000: edit }),
+				typing: await run({}, {
+					1000: edit, 3000: edit, 5000: edit, 7000: edit,
+				}),
+				savedAfterTyping: await run({}, {
+					1000: edit, 3000: edit, 5000: edit, 6000: save,
+				}),
+				savedLater: await run({}, { 1000: edit, 6000: save }),
+				savedOneByOne: await run({}, {
+					1000: (file, otherFile) => { edit(file); edit(otherFile); },
+					2000: save,
+					2500: (_file, otherFile) => save(otherFile),
+				}),
+				savedOnlyOne: await run({}, {
+					1000: (file, otherFile) => { edit(file); edit(otherFile); },
+					2000: save,
+				}),
+				cleanFileChanges: await run({}, {
+					1000: edit, 3000: (_file, otherFile) => otherFile.setContent(''),
+				}),
+				initiallyDirty: await run({ dirty: true }, {}),
+				initiallyDirtySaved: await run({ dirty: true }, { 1000: save }),
+				initiallyDirtyWithBackups: await run(
+					{ dirty: true, backups: true }, {}),
+				restored: await run({ backups: true }, { 1000: edit }),
+				disposed: await run({}, {
+					1000: edit,
+					2000: (_file, _otherFile, contribution) =>
+						contribution.dispose(),
+				}),
+			}, {
+				saved: [[0, false]],
+				notSaved: [[0, false], [4000, true]],
+				typing: [[0, false], [10_000, true]],
+				savedAfterTyping: [[0, false]],
+				savedLater: [[0, false], [4000, true], [6000, false]],
+				savedOneByOne: [[0, false]],
+				savedOnlyOne: [[0, false], [4000, true]],
+				cleanFileChanges: [[0, false], [4000, true]],
+				initiallyDirty: [[0, false], [3000, true]],
+				initiallyDirtySaved: [[0, false]],
+				initiallyDirtyWithBackups: [[3000, true]],
+				restored: [[4000, true]],
+				disposed: [[0, false]],
+			});
+		}));
 
 	test('says nothing about a clean start while backups exist', async () => {
 		const published: Record<string, boolean[]> = {};

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../base/common/async.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import {
 	HucodeHostedShellOperationOutcome,
@@ -25,9 +26,14 @@ import { IWorkingCopyService } from
 	'../../workbench/services/workingCopy/common/workingCopyService.js';
 import { observeHucodeHostedShellState } from './hostedShellStateObserver.js';
 
+/** Leaves time for a short auto-save delay, at most 1 second, and the save. */
+const MISSED_AUTO_SAVE_DELAY = 3000;
+
 /**
- * Tells the Omni shell whether this hosted workbench has unsaved edits. It
- * ignores short-delay auto save in the same way as `DirtyFilesIndicator`.
+ * Tells the Omni shell whether this hosted workbench has unsaved edits. Like
+ * `DirtyFilesIndicator`, it ignores edits that short-delay auto save is about
+ * to write. If they are still unsaved a while after the last change, because
+ * the save failed or did not run, it reports them after all.
  */
 export class HostedWorkbenchUnsavedEditsContribution extends Disposable
 	implements IWorkbenchContribution {
@@ -40,6 +46,10 @@ export class HostedWorkbenchUnsavedEditsContribution extends Disposable
 	private published: boolean | undefined;
 	private isPublishing = false;
 	private publishRequested = false;
+	private readonly missedAutoSaveCheck = this._register(new RunOnceScheduler(
+		() => this.reportMissedAutoSave(),
+		MISSED_AUTO_SAVE_DELAY
+	));
 
 	constructor(
 		@IWorkbenchEnvironmentService
@@ -60,11 +70,24 @@ export class HostedWorkbenchUnsavedEditsContribution extends Disposable
 		}
 
 		this._register(workingCopyService.onDidChangeDirty(workingCopy => {
-			if (workingCopy.isDirty() && this.isSavedShortly(workingCopy)) {
+			if (!workingCopyService.hasDirty) {
+				this.unsaved = false;
+			} else if (!workingCopy.isDirty()) {
+				return; // the others are reported or waiting for auto save
+			} else if (this.isSavedShortly(workingCopy)) {
+				this.missedAutoSaveCheck.schedule();
 				return;
+			} else {
+				this.unsaved = true;
 			}
-			this.unsaved = workingCopyService.hasDirty;
 			void this.publish();
+		}));
+		this._register(workingCopyService.onDidChangeContent(workingCopy => {
+			// The content of a clean copy changes when its file does.
+			if (workingCopy.isDirty() &&
+				this.missedAutoSaveCheck.isScheduled()) {
+				this.missedAutoSaveCheck.schedule();
+			}
 		}));
 		this._register(observeHucodeHostedShellState(shellService, state => {
 			if (state.available) {
@@ -83,11 +106,23 @@ export class HostedWorkbenchUnsavedEditsContribution extends Disposable
 			);
 	}
 
+	private reportMissedAutoSave(): void {
+		// Without dirty copies there is nothing to add: a save has already
+		// updated the value, and backups may still wait to be restored.
+		if (this.workingCopyService.hasDirty) {
+			this.unsaved = true;
+			void this.publish();
+		}
+	}
+
 	private async publishInitialValue(): Promise<void> {
 		const unsaved = this.workingCopyService.dirtyWorkingCopies.some(
 			workingCopy => !this.isSavedShortly(workingCopy)
 		);
 		if (!unsaved) {
+			if (this.workingCopyService.hasDirty) {
+				this.missedAutoSaveCheck.schedule();
+			}
 			// The backup tracker restores backups after this contribution
 			// starts. Until then, the shell looks them up itself.
 			const hasBackups = await this.workingCopyBackupService.getBackups()

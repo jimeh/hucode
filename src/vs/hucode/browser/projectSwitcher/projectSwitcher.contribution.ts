@@ -197,6 +197,7 @@ import {
 import { removeProjectWithHostedWorkbenchCleanup } from './removeProject.js';
 import {
 	deleteWorktreeWithPreview,
+	hasUnsavedWorktreeEdits,
 	isCurrentWorktreePath,
 } from './removeWorktree.js';
 
@@ -748,6 +749,12 @@ export class ProjectSwitcherRenderer
 		);
 		const unsavedEdits = getShownUnsavedEdits(item, node.collapsed);
 		templateData.unsavedDot.hidden = !unsavedEdits;
+		// Other rows are dimmed as a whole while their workbench is not loaded.
+		templateData.unsavedDot.classList.toggle(
+			'hucode-project-switcher-unsaved-dot-dimmed',
+			unsavedEdits === 'backup' &&
+			(isProjectItem(item) || isOmniSectionItem(item))
+		);
 		templateData.container.title = [
 			item.tooltip,
 			unsavedEdits === 'live'
@@ -3853,6 +3860,10 @@ registerAction2(class extends Action2 {
 		const dialogService = accessor.get(IDialogService);
 		const notificationService = accessor.get(INotificationService);
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const logService = accessor.get(ILogService);
+		const shellService = accessor.get(IWorkbenchEnvironmentService).isOmniWindow
+			? accessor.get(IHucodeShellControllerService)
+			: undefined;
 
 		try {
 			const parsed = parseWorktreeHandle(handle.$treeItemHandle);
@@ -3888,7 +3899,12 @@ registerAction2(class extends Action2 {
 					? getWorktreeDisplayLabel(worktree)
 					: basename(parsed.worktreePath),
 				projectManagerService,
-				dialogService
+				dialogService,
+				shellService && (() => hasUnsavedWorktreeEdits(
+					parsed.worktreePath,
+					shellService,
+					logService
+				))
 			);
 		} catch (error) {
 			notificationService.error(String(error));

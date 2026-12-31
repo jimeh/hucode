@@ -95,7 +95,9 @@ The related actions have deliberately different meanings:
   Its confirmation dialog previews uncommitted paths: clean worktrees offer
   **Delete**, while dirty worktrees require **Force Delete** and discard the
   listed changes. Very large previews show at most 1,000 paths plus the number
-  omitted. Treat it as destructive; it is not a synonym for unload or dismiss.
+  omitted. The dialog also says when the worktree has unsaved edits, including
+  edits that exist only as a backup, because they are lost with the folder.
+  Treat it as destructive; it is not a synonym for unload or dismiss.
 
 Hidden loaded workbenches still use memory and processes. Suspend or unload
 them when fast switching is less important than resource use.
@@ -106,10 +108,11 @@ The Projects sidebar shows a dot at the end of the row of each workbench with
 unsaved edits. A workbench that is not loaded gets a dimmed dot when its edits
 exist only as a backup, and its tooltip says "Unsaved edits, backed up". A
 collapsed project or section shows a dot for the rows it hides. As in VS Code's
-own indicators, edits that Auto Save writes after a short delay do not count. A
-folder that is open in another desktop window shows no dot here. In the browser,
-backups made in another tab count too, and Hucode notices them when a workbench
-changes state or the Omni shell gets focus.
+own indicators, edits that Auto Save writes after a short delay do not count. If
+such edits are still unsaved 3 seconds after the last change, for example because
+the save failed, the dot appears. A folder that is open in another desktop window
+shows no dot here. In the browser, backups made in another tab count too, and
+Hucode notices them when a workbench changes state or the Omni shell gets focus.
 
 On desktop, a hosted workbench treats unsaved edits as a regular VS Code window
 does. Each operation backs the edits up or asks, depending on `files.hotExit`:

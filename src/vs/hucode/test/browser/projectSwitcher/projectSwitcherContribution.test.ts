@@ -32,7 +32,7 @@ import { IConfigurationChangeEvent, IConfigurationService } from
 	'../../../../platform/configuration/common/configuration.js';
 import { IContext, IContextKeyService } from
 	'../../../../platform/contextkey/common/contextkey.js';
-import { IFileDialogService } from
+import { IDialogService, IFileDialogService, IPrompt } from
 	'../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from
 	'../../../../platform/instantiation/common/instantiation.js';
@@ -42,6 +42,7 @@ import { INotificationService } from
 	'../../../../platform/notification/common/notification.js';
 import { ILabelService } from
 	'../../../../platform/label/common/label.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IQuickInputService } from
 	'../../../../platform/quickinput/common/quickInput.js';
 import { WorkbenchObjectTree } from
@@ -94,6 +95,7 @@ import {
 	SwitchWorktreeQuickPick,
 } from '../../../common/projectSwitcher/switchProjectWorktreeModel.js';
 import {
+	encodeWorktreeHandle,
 	PROJECTS_SECTION_HANDLE,
 	ProjectSwitcherItem,
 	ProjectSwitcherProjectItem,
@@ -2455,6 +2457,57 @@ suite('ProjectSwitcherContribution', () => {
 		});
 	});
 
+	test('warns about unsaved edits before removing a worktree in Omni only',
+		async () => {
+			const warned: Record<string, boolean> = {};
+			for (const isOmniWindow of [true, false]) {
+				const services = new Map<unknown, unknown>([
+					[IProjectManagerService, {
+						getProjects: async () => [projectRecord()],
+						getWorktreeStatus: async () => ({
+							fingerprint: 'clean',
+							totalCount: 0,
+							entries: [],
+							omittedCount: 0,
+						}),
+					}],
+					[IDialogService, {
+						prompt: async (prompt: IPrompt<unknown>) => {
+							assert.ok(typeof prompt.custom === 'object');
+							warned[isOmniWindow ? 'omni' : 'regular'] =
+								/unsaved edits/.test(prompt.custom
+									.markdownDetails![0].markdown.value);
+							return {};
+						},
+					}],
+					[INotificationService, {
+						error: (message: unknown) => assert.fail(String(message)),
+					}],
+					[IWorkspaceContextService, {
+						getWorkbenchState: () => WorkbenchState.EMPTY,
+					}],
+					[ILogService, {}],
+					[IWorkbenchEnvironmentService, { isOmniWindow }],
+					[IHucodeShellControllerService, {
+						getState: async () => hostedStateWithInstance({
+							worktreePath: '/repo/previous',
+							hasUnsavedEdits: true,
+						}),
+					}],
+				]);
+				await CommandsRegistry.getCommand(
+					'hucode.projectSwitcher.removeWorktree'
+				)!.handler({
+					get: (service: unknown) => services.get(service),
+				} as ServicesAccessor, {
+					$treeItemHandle:
+						encodeWorktreeHandle('project-1', '/repo/previous'),
+				});
+			}
+
+			assert.deepStrictEqual(warned, { omni: true, regular: false });
+		});
+
 	test('does not report an open whose reply timed out as failed', async () => {
 		const bravo = worktreeItem({
 			label: 'Bravo',
@@ -3346,6 +3399,7 @@ suite('ProjectSwitcherContribution', () => {
 		assert.ok(tree);
 		return {
 			tree,
+			container,
 			calls,
 			stateChanges,
 			item: (label: string) => {
@@ -3440,6 +3494,61 @@ suite('ProjectSwitcherContribution', () => {
 						'Unsaved edits',
 						'Projects section, unsaved edits',
 					],
+				},
+			});
+		});
+
+	test('dims the dot of a group whose unsaved edits are all backed up',
+		async () => {
+			const project = projectRecord({
+				worktrees: [
+					worktreeRecord('/repo/live', 'live'),
+					worktreeRecord('/repo/backup', 'backup'),
+				],
+			});
+			const state = (hasUnsavedEdits: boolean) => hostedStateWithInstance({
+				worktreePath: '/repo/live',
+				hasUnsavedEdits,
+			});
+			const { tree, container, item, stateChanges } =
+				await renderOmniTreeWidget({
+					projects: [project],
+					state: state(true),
+					backups: ['/repo/backup'],
+				});
+			container.classList.add('hucode-omni-workbench');
+			const opacities = () => Object.fromEntries(
+				[...container.querySelectorAll<HTMLElement>(
+					'.hucode-project-switcher-unsaved-dot:not([hidden])'
+				)].map(dot => [
+					dot.parentElement!.querySelector(
+						'.hucode-project-switcher-label')!.textContent,
+					mainWindow.getComputedStyle(dot).opacity,
+				])
+			);
+			const collapsed = async () => {
+				tree.collapse(item('repo'));
+				const repo = opacities();
+				tree.collapse(item('Projects'));
+				const section = opacities();
+				tree.expand(item('Projects'));
+				tree.expand(item('repo'));
+				return { repo, section, expanded: opacities() };
+			};
+			const live = await collapsed();
+			stateChanges.fire(state(false));
+			await timeout(0); // the fake services answer without a delay
+
+			assert.deepStrictEqual({ live, backedUp: await collapsed() }, {
+				live: {
+					repo: { repo: '1' },
+					section: { Projects: '1' },
+					expanded: { live: '1', backup: '1' },
+				},
+				backedUp: {
+					repo: { repo: '0.72' },
+					section: { Projects: '0.72' },
+					expanded: { backup: '1' }, // dimmed with its row, if at all
 				},
 			});
 		});

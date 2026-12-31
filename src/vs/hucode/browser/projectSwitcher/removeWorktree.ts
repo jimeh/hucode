@@ -9,12 +9,15 @@ import type {
 	IPrompt,
 	IPromptResult,
 } from '../../../platform/dialogs/common/dialogs.js';
+import type { ILogService } from '../../../platform/log/common/log.js';
 import type {
 	IProjectManagerService,
 	RemoveWorktreeOptions,
 	WorktreeStatusEntry,
 	WorktreeStatusPreview,
 } from '../../../platform/projectManager/common/projectManager.js';
+import type { IHucodeShellControllerService } from
+	'../../../platform/window/common/hucodeShellControllerService.js';
 import { pathsEqual } from './projectSwitcherCommon.js';
 
 type DeleteWorktreeAction = 'delete' | 'force';
@@ -34,14 +37,47 @@ export function isCurrentWorktreePath(
 }
 
 /**
+ * Returns whether the worktree has unsaved edits, in its hosted workbench or as
+ * a backup. When this cannot be determined, logs why and returns false.
+ */
+export async function hasUnsavedWorktreeEdits(
+	worktreePath: string,
+	shellService: Pick<
+		IHucodeShellControllerService,
+		'getState' | 'getWorkbenchesWithBackups'
+	>,
+	logService: Pick<ILogService, 'warn'>
+): Promise<boolean> {
+	try {
+		const { instances } = await shellService.getState();
+		const reported = instances.find(instance =>
+			pathsEqual(instance.worktreePath, worktreePath)
+		)?.hasUnsavedEdits;
+		return reported ??
+			(await shellService.getWorkbenchesWithBackups([worktreePath]))
+				.length > 0;
+	} catch (error) {
+		logService.warn(
+			`[ProjectSwitcher] Failed to check "${worktreePath}" for unsaved edits: ${error}`
+		);
+		return false;
+	}
+}
+
+/**
  * Builds the themed, status-aware worktree deletion prompt.
  */
 export function createDeleteWorktreePrompt(
 	worktreeName: string,
 	worktreePath: string,
-	status: WorktreeStatusPreview
+	status: WorktreeStatusPreview,
+	hasUnsavedEdits = false
 ): IPrompt<DeleteWorktreeAction> {
 	const dirty = status.totalCount > 0;
+	const unsavedEditsWarning = localize(
+		'deleteWorktreeUnsavedEdits',
+		"**This worktree has unsaved edits, which will be lost.**"
+	);
 	const markdown = new MarkdownString();
 	if (status.missing) {
 		markdown.appendMarkdown(localize(
@@ -81,6 +117,12 @@ export function createDeleteWorktreePrompt(
 					)
 			);
 		}
+		if (hasUnsavedEdits) {
+			markdown.appendMarkdown('\n\n');
+			markdown.appendMarkdown(unsavedEditsWarning);
+		}
+	} else if (hasUnsavedEdits) {
+		markdown.appendMarkdown(unsavedEditsWarning);
 	} else {
 		markdown.appendMarkdown(localize(
 			'deleteWorktreeClean',
@@ -141,6 +183,8 @@ export function createDeleteWorktreePrompt(
 /**
  * Runs status preview, confirmation, and conditional removal until canceled
  * or a snapshot-matched deletion succeeds.
+ *
+ * @param hasUnsavedEdits Asked again for each prompt about an existing folder.
  */
 export async function deleteWorktreeWithPreview(
 	projectId: string,
@@ -152,7 +196,8 @@ export async function deleteWorktreeWithPreview(
 	>,
 	dialogService: {
 		prompt<T>(prompt: IPrompt<T>): Promise<IPromptResult<T>>;
-	}
+	},
+	hasUnsavedEdits?: () => Promise<boolean>
 ): Promise<void> {
 	let status: WorktreeStatusPreview;
 	try {
@@ -175,7 +220,8 @@ export async function deleteWorktreeWithPreview(
 				createDeleteWorktreePrompt(
 					worktreeName,
 					worktreePath,
-					status
+					status,
+					!status.missing && await hasUnsavedEdits?.()
 				)
 			)
 		);

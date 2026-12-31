@@ -17,10 +17,13 @@ import type {
 	RemoveWorktreeResult,
 	WorktreeStatusPreview,
 } from '../../../../platform/projectManager/common/projectManager.js';
+import type { IHucodeShellControllerService } from
+	'../../../../platform/window/common/hucodeShellControllerService.js';
 import {
 	createDeleteWorktreePrompt,
 	deleteWorktreeWithPreview,
 	formatWorktreeStatusEntry,
+	hasUnsavedWorktreeEdits,
 	isCurrentWorktreePath,
 } from '../../../browser/projectSwitcher/removeWorktree.js';
 
@@ -235,6 +238,138 @@ suite('Remove Worktree', () => {
 		}
 	);
 
+	test('warns about unsaved edits without changing the choices', () => {
+		const dirty = preview('dirty', [entry('?', '?', 'new.ts')]);
+		const statuses = {
+			clean: cleanPreview,
+			dirty,
+			truncated: { ...dirty, totalCount: 3, omittedCount: 2 },
+		};
+		const warning =
+			'**This worktree has unsaved edits, which will be lost.**';
+		const actual: Record<string, unknown> = {};
+		for (const [name, status] of Object.entries(statuses)) {
+			const [without, withEdits] = [false, true].map(hasUnsavedEdits =>
+				createDeleteWorktreePrompt(
+					'feature',
+					'/repo.worktrees/feature',
+					status,
+					hasUnsavedEdits
+				));
+			assert.deepStrictEqual(
+				[customButtonEnabled, customButtonFocus, customButtonOrder]
+					.map(read => read(withEdits)),
+				[customButtonEnabled, customButtonFocus, customButtonOrder]
+					.map(read => read(without))
+			);
+			actual[name] = promptMarkdown(withEdits)
+				?.replace(promptMarkdown(without)!, '<without edits>');
+		}
+
+		assert.deepStrictEqual(actual, {
+			clean: warning,
+			dirty: `<without edits>\n\n${warning}`,
+			truncated: `<without edits>\n\n${warning}`,
+		});
+	});
+
+	test('asks about unsaved edits for every prompt about an existing folder',
+		async () => {
+			const harness = createHarness([cleanPreview]);
+			harness.actions.push('delete', 'delete', 'delete', 'cancel');
+			harness.removeResults.push(
+				{ removed: false, status: cleanPreview },
+				{ removed: false, status: cleanPreview },
+				{ removed: false, status: { ...cleanPreview, missing: true } }
+			);
+			const answers = [false, true, false];
+
+			await run(harness, async () => {
+				const answer = answers.shift();
+				assert.ok(answer !== undefined);
+				return answer;
+			});
+
+			assert.deepStrictEqual(
+				harness.prompts.map(prompt => promptMarkdown(prompt)),
+				[
+					'No uncommitted changes were found.',
+					'**This worktree has unsaved edits, which will be lost.**',
+					'No uncommitted changes were found.',
+					'The worktree folder no longer exists. **Delete removes only its stale Git worktree metadata.**',
+				]
+			);
+		}
+	);
+
+	test('prefers the live report over backups', async () => {
+		const path = '/repo.worktrees/feature';
+		type State = Awaited<
+			ReturnType<IHucodeShellControllerService['getState']>
+		>;
+		const check = async (options: {
+			readonly reports?: Readonly<Record<string, boolean | undefined>>;
+			readonly backups?: readonly string[];
+			readonly fails?: 'getState' | 'getWorkbenchesWithBackups';
+		}) => {
+			const calls: string[] = [];
+			const fail = (name: string) => {
+				if (options.fails === name) {
+					throw new Error('lost');
+				}
+			};
+			const result = await hasUnsavedWorktreeEdits(path, {
+				getState: async () => {
+					fail('getState');
+					return {
+						instances: Object.entries(options.reports ?? {}).map(
+							([worktreePath, hasUnsavedEdits]) =>
+							({ worktreePath, hasUnsavedEdits })
+						),
+					} as unknown as State;
+				},
+				getWorkbenchesWithBackups: async paths => {
+					calls.push(`backups of ${paths.join()}`);
+					fail('getWorkbenchesWithBackups');
+					return paths.filter(
+						candidate => options.backups?.includes(candidate)
+					);
+				},
+			}, {
+				warn: () => { calls.push('warn'); },
+			});
+			return [result, ...calls];
+		};
+		const lookup = `backups of ${path}`;
+
+		assert.deepStrictEqual({
+			liveUnsaved: await check({ reports: { [path]: true } }),
+			liveClean: await check({
+				reports: { [path]: false },
+				backups: [path],
+			}),
+			noReport: await check({
+				reports: { [path]: undefined },
+				backups: [path],
+			}),
+			notHosted: await check({
+				reports: { '/repo': true },
+				backups: [path],
+			}),
+			nothing: await check({ backups: ['/repo'] }),
+			stateFails: await check({ fails: 'getState', backups: [path] }),
+			lookupFails: await check({ fails: 'getWorkbenchesWithBackups' }),
+		}, {
+			liveUnsaved: [true],
+			liveClean: [false],
+			noReport: [true, lookup],
+			notHosted: [true, lookup],
+			nothing: [false, lookup],
+			stateFails: [false, 'warn'],
+			lookupFails: [false, lookup, 'warn'],
+		});
+	});
+
 	test('reports omitted changes after the 1000-entry preview boundary', () => {
 		const exact = preview(
 			'exact',
@@ -334,13 +469,17 @@ function createHarness(
 	};
 }
 
-function run(harness: Harness): Promise<void> {
+function run(
+	harness: Harness,
+	hasUnsavedEdits?: () => Promise<boolean>
+): Promise<void> {
 	return deleteWorktreeWithPreview(
 		'project',
 		'/repo.worktrees/feature',
 		'feature',
 		harness.projectManager,
-		harness.dialog
+		harness.dialog,
+		hasUnsavedEdits
 	);
 }
 
