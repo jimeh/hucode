@@ -156,6 +156,15 @@ export interface IHucodeShellService {
 	readonly onDidChangeWindowState: Event<IHucodeShellWindowStateChange>;
 
 	getWindowState(windowId: number): Promise<IHucodeHostedWorkspaceState>;
+	/** Returns the given folders that have backed-up unsaved edits. */
+	getWorkbenchesWithBackups(
+		folderPaths: readonly string[]
+	): Promise<readonly string[]>;
+	/**
+	 * Returns the path under which a new window finds the folder's unsaved
+	 * edits. It can differ from the given one in letter case.
+	 */
+	getFolderPathToOpen(folderPath: string): Promise<string>;
 	findHostedWorkspaceByPath(
 		worktreePath: string
 	): Promise<IHucodeHostedWorkspaceOwner | undefined>;

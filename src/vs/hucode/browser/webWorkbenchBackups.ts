@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { coalesce } from '../../base/common/arrays.js';
-import { Limiter, Promises } from '../../base/common/async.js';
+import { Limiter } from '../../base/common/async.js';
 import { Schemas } from '../../base/common/network.js';
 import { joinPath } from '../../base/common/resources.js';
 import { URI } from '../../base/common/uri.js';
@@ -21,8 +20,16 @@ import { getSingleFolderWorkspaceIdentifier } from
 
 const MAX_PARALLEL_LOOKUPS = 5;
 
+/** Which folders have backed-up unsaved edits. */
+export interface IWebFolderBackups {
+	readonly found: ReadonlySet<string>;
+	/** Folders whose backups could not be read, with the reason. */
+	readonly unreadable: ReadonlyMap<string, unknown>;
+}
+
 /**
- * Returns the given folders that have backed-up unsaved edits.
+ * Looks up which of the given folders have backed-up unsaved edits. Rejects
+ * when the list of all backups cannot be read.
  *
  * `BrowserWorkingCopyBackupService` stores a backup as
  * `Backups/<workspace id>/<scheme>/<file>` and leaves empty folders behind when
@@ -33,7 +40,7 @@ export async function getWebFoldersWithBackups(
 	userRoamingDataHome: URI,
 	folderPaths: readonly string[],
 	remoteAuthority: string | undefined
-): Promise<readonly string[]> {
+): Promise<IWebFolderBackups> {
 	const provider = fileService.getProvider(userRoamingDataHome.scheme);
 	if (!provider) {
 		throw new Error(`No file system for ${userRoamingDataHome}`);
@@ -58,31 +65,37 @@ export async function getWebFoldersWithBackups(
 	const listed = new Set((await readFolder(backupsHome))
 		.filter(([, type]) => type & FileType.Directory)
 		.map(([name]) => name));
-	const limiter = new Limiter<string | undefined>(MAX_PARALLEL_LOOKUPS);
+	const found = new Set<string>();
+	const unreadable = new Map<string, unknown>();
+	const limiter = new Limiter<void>(MAX_PARALLEL_LOOKUPS);
 	try {
-		// After a failure, wait for the other reads too. Otherwise they would
-		// overlap with those of the next lookup.
-		return coalesce(await Promises.settled(folderPaths.map(async folderPath => {
-			const { id } = getSingleFolderWorkspaceIdentifier(
-				toFolderUri(folderPath, remoteAuthority)
-			);
-			return listed.has(id)
-				? limiter.queue(async () => {
+		await Promise.all(folderPaths.map(async folderPath => {
+			try {
+				const { id } = getSingleFolderWorkspaceIdentifier(
+					toFolderUri(folderPath, remoteAuthority)
+				);
+				if (!listed.has(id)) {
+					return;
+				}
+				await limiter.queue(async () => {
 					const backupHome = joinPath(backupsHome, id);
 					for (const [scheme, type] of await readFolder(backupHome)) {
 						if (type & FileType.Directory &&
 							(await readFolder(joinPath(backupHome, scheme)))
 								.some(isBackup)) {
-							return folderPath;
+							found.add(folderPath);
+							return;
 						}
 					}
-					return undefined;
-				})
-				: undefined;
-		})));
+				});
+			} catch (error) {
+				unreadable.set(folderPath, error);
+			}
+		}));
 	} finally {
 		limiter.dispose();
 	}
+	return { found, unreadable };
 }
 
 /**

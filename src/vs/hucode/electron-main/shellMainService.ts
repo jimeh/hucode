@@ -768,7 +768,9 @@ export class HucodeShellMainService extends Disposable
 			checkpointOnboarding: record => this.onboarding.checkpoint(record),
 			getState: () => this.getWindowState(windowId),
 			getWorkbenchesWithBackups: folderPaths =>
-				getHucodeFoldersWithBackups(this.backupMainService, folderPaths),
+				this.getWorkbenchesWithBackups(folderPaths),
+			getFolderPathToOpen: folderPath =>
+				this.getFolderPathToOpen(folderPath),
 			// These searches intentionally span windows so existing workbenches are
 			// reused instead of duplicated in the requesting shell.
 			focusHostedWorkspaceByPath: async (path, projectId) => {
@@ -938,6 +940,16 @@ export class HucodeShellMainService extends Disposable
 			void this.attemptPendingWorkbenchAdoption(windowId, worktreePath);
 		}
 		return this.withDesktopOwnershipState(windowId, controller.getState());
+	}
+
+	async getWorkbenchesWithBackups(
+		folderPaths: readonly string[]
+	): Promise<readonly string[]> {
+		return getHucodeFoldersWithBackups(this.backupMainService, folderPaths);
+	}
+
+	async getFolderPathToOpen(folderPath: string): Promise<string> {
+		return folderPath;
 	}
 
 	async findHostedWorkspaceByPath(

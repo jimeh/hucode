@@ -70,7 +70,6 @@ suite('OmniWindowUI', () => {
 				calls.push(`setLastActive:${projectId}:${path}`);
 			},
 		} as unknown as IProjectManagerService);
-		services.stub(IWorkbenchEnvironmentService, {});
 		services.stub(IHostService, {
 			onDidChangeFocus: Event.None,
 			openWindow: async (toOpen: readonly { folderUri: URI }[]) => {
@@ -79,7 +78,7 @@ suite('OmniWindowUI', () => {
 		} as unknown as IHostService);
 		services.stub(IHucodeShellControllerService, {
 			onDidChangeState: Event.None,
-			getState: async () => ({ instances: [] }),
+			getFolderPathToOpen: async (path: string) => path,
 			setProjectSwitcherNavigationState: async () => undefined,
 			focusNormalWindowByPath: async () => false,
 			prepareWorkspaceForStandaloneOpen: async () => 'open-by-caller',

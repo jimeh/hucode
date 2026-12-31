@@ -346,6 +346,9 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 		return this.withShell(shell =>
 			shell.getWorkbenchesWithBackups(folderPaths));
 	}
+	getFolderPathToOpen(folderPath: string) {
+		return this.withShell(shell => shell.getFolderPathToOpen(folderPath));
+	}
 	focusHostedWorkspaceByPath(path: string, projectId?: string) {
 		return this.withShellWaitingOnUser(shell =>
 			shell.focusHostedWorkspaceByPath(path, projectId));

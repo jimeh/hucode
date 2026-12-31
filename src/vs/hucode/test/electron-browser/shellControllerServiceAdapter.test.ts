@@ -311,7 +311,7 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		}
 	);
 
-	test('forwards the workbench id of a reload and the paths of a lookup',
+	test('forwards the arguments of a reload and of the folder lookups',
 		async () => {
 			const calls: unknown[] = [];
 			const client = createHucodeShellControllerClient({
@@ -336,11 +336,13 @@ suite('DesktopShellControllerServiceAdapter', () => {
 				'/clean',
 				'/dirty',
 			]);
+			await adapter.getFolderPathToOpen('/Repo');
 
 			assert.deepStrictEqual({ calls, found }, {
 				calls: [
 					['reloadWorkspace', ['background']],
 					['getWorkbenchesWithBackups', [['/clean', '/dirty']]],
+					['getFolderPathToOpen', ['/Repo']],
 				],
 				found: ['/dirty'],
 			});

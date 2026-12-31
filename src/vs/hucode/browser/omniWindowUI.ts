@@ -32,8 +32,6 @@ import { INotificationService } from
 import { IProjectManagerService } from
 	'../../platform/projectManager/common/projectManager.js';
 import { IHostService } from '../../workbench/services/host/browser/host.js';
-import { IWorkbenchEnvironmentService } from
-	'../../workbench/services/environment/common/environmentService.js';
 import { IWorkbenchLayoutService, Parts } from
 	'../../workbench/services/layout/browser/layoutService.js';
 import {
@@ -42,8 +40,6 @@ import {
 } from './omniSelectionOpen.js';
 import { getSelectedProjectSwitcherTarget } from
 	'./projectSwitcher/projectSwitcher.contribution.js';
-import { createFolderPathComparer } from
-	'./projectSwitcher/projectSwitcherCommon.js';
 
 abstract class BaseOmniWindowAction extends Action2 {
 	constructor(
@@ -120,7 +116,6 @@ registerOmniShellAction2(OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID, class extends B
 			accessor.get(IHucodeShellControllerService),
 			accessor.get(IProjectManagerService),
 			accessor.get(INotificationService),
-			createFolderPathComparer(accessor.get(IWorkbenchEnvironmentService)),
 			localize(
 				'omniSelectWorktreeFirstStandalone',
 				'Select a project or worktree first.'

@@ -2493,7 +2493,6 @@ export class ProjectSwitcherWidget extends Disposable {
 						this.shellService,
 						this.projectManagerService,
 						this.notificationService,
-						this.pathsEqual,
 						localize(
 							'openRetainedWorkbenchSelectionMissing',
 							'Select a workbench first.'
@@ -2683,7 +2682,6 @@ export class ProjectSwitcherWidget extends Disposable {
 						this.shellService,
 						this.projectManagerService,
 						this.notificationService,
-						this.pathsEqual,
 						localize(
 							'openWorktreeSelectionMissing',
 							'Select a worktree first.'

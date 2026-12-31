@@ -9,9 +9,6 @@ import { Emitter } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
-import { IFileService } from '../../../platform/files/common/files.js';
-import { IWorkbenchEnvironmentService } from
-	'../../../workbench/services/environment/common/environmentService.js';
 import {
 	IHucodeHostedWorkspaceState,
 	IHucodeShellService,
@@ -107,11 +104,7 @@ suite('WebShellControllerServiceAdapter', () => {
 function createAdapter(
 	shell: IHucodeShellService
 ): WebShellControllerServiceAdapter {
-	return new WebShellControllerServiceAdapter(
-		shell,
-		{} as IFileService,
-		{} as IWorkbenchEnvironmentService
-	);
+	return new WebShellControllerServiceAdapter(shell);
 }
 
 function state(activeInstanceId: string): IHucodeHostedWorkspaceState {

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { onUnexpectedError } from '../../base/common/errors.js';
 import { URI } from '../../base/common/uri.js';
 import { INotificationService } from
 	'../../platform/notification/common/notification.js';
@@ -18,8 +19,6 @@ import {
 	focusWorkspaceBestEffort,
 	setLastActiveWorktreeBestEffort,
 } from './projectSwitcher/openProjectSwitcherTarget.js';
-import type { FolderPathComparer } from
-	'./projectSwitcher/projectSwitcherCommon.js';
 
 /**
  * Opens the selected worktree target in the Omni window, or notifies when
@@ -87,7 +86,6 @@ export async function openSelectionInStandaloneWindow(
 	shellService: IHucodeShellControllerService,
 	projectManagerService: IProjectManagerService,
 	notificationService: INotificationService,
-	pathsEqual: FolderPathComparer,
 	noSelectionMessage: string,
 	retainedWorkbench?: {
 		readonly id: string;
@@ -98,12 +96,11 @@ export async function openSelectionInStandaloneWindow(
 		return;
 	}
 
-	// The new window finds unsaved edits by the exact path. Read it before the
-	// hosted workbench closes.
-	const { instances } = await shellService.getState();
-	const folderPath = instances.find(instance =>
-		pathsEqual(instance.worktreePath, selection.worktreePath)
-	)?.worktreePath ?? selection.worktreePath;
+	// A hosted workbench knows the path only until it closes.
+	const folderPath = await getFolderPathToOpenBestEffort(
+		shellService,
+		selection.worktreePath
+	);
 	const disposition = await shellService.prepareWorkspaceForStandaloneOpen({
 		folderUri: URI.file(selection.worktreePath).toJSON(),
 		retainedWorkbenchId: retainedWorkbench?.id,
@@ -129,4 +126,17 @@ export async function openSelectionInStandaloneWindow(
 		selection.projectId,
 		selection.worktreePath
 	);
+}
+
+/** A failed lookup does not prevent the open. */
+async function getFolderPathToOpenBestEffort(
+	shellService: IHucodeShellControllerService,
+	folderPath: string
+): Promise<string> {
+	try {
+		return await shellService.getFolderPathToOpen(folderPath);
+	} catch (error) {
+		onUnexpectedError(error);
+		return folderPath;
+	}
 }

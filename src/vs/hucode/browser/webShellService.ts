@@ -26,6 +26,7 @@ import {
 	IDisposable,
 	toDisposable,
 } from '../../base/common/lifecycle.js';
+import { equals } from '../../base/common/objects.js';
 import { basename } from '../../base/common/path.js';
 import { generateUuid } from '../../base/common/uuid.js';
 import { URI, UriComponents } from '../../base/common/uri.js';
@@ -151,7 +152,8 @@ import {
 import product from '../../platform/product/common/product.js';
 import { showHucodeWebVersionMismatchBlocker } from
 	'./hucodeWebVersionMismatch.js';
-import { getWebFoldersWithBackups } from './webWorkbenchBackups.js';
+import { getWebFoldersWithBackups, IWebFolderBackups } from
+	'./webWorkbenchBackups.js';
 
 interface IHostedIframeConnection {
 	readonly workbench: IHucodeOmniWebWorkbenchClient;
@@ -261,8 +263,8 @@ export interface IWebHucodeShellPersistedState {
 	}[];
 	readonly activeWorktreePath?: string;
 	/**
-	 * Folders that this tab last hosted under another spelling than the stored
-	 * one, or that have no stored one.
+	 * One spelling per folder that this tab has hosted, under which the folder
+	 * may have unsaved edits. Absent where letter case tells folders apart.
 	 */
 	readonly lastHostedPaths?: readonly string[];
 }
@@ -278,10 +280,17 @@ export interface IWebHucodeShellFolderAccess {
 	exists(worktreePath: string): Promise<boolean>;
 }
 
-/** Returns which of the given folder paths have backed-up unsaved edits. */
+/** Looks up which of the given folder paths have backed-up unsaved edits. */
 export type FindFoldersWithBackups = (
 	folderPaths: readonly string[]
-) => Promise<readonly string[]>;
+) => Promise<IWebFolderBackups>;
+
+/** The paths under which a folder may have unsaved edits. */
+interface IKnownSpellings {
+	/** Without duplicates, in the order in which an open considers them. */
+	readonly spellings: readonly string[];
+	readonly storedPath: string;
+}
 
 /** Resolves a server path through the active remote file-system provider. */
 export function getWebHucodeShellFolderResource(
@@ -774,7 +783,11 @@ export class WebHucodeShellController extends Disposable
 	private activationIntentGeneration = 0;
 	private lifecycleGeneration = 0;
 	private projectCatalogSnapshot: IProjectCatalogSnapshot | undefined;
-	/** Stays empty on a server where the letter case of a path matters. */
+	/**
+	 * One spelling per folder that this tab has hosted. An entry stays when it
+	 * has no backup, because its workbench may still write one. Stays empty on
+	 * a server where the letter case of a path matters.
+	 */
 	private readonly lastHostedPathsByKey = new Map<string, string>();
 	private versionMismatchBlocked = false;
 	private readonly buildIdentity = getServerProductSegment(product);
@@ -808,7 +821,7 @@ export class WebHucodeShellController extends Disposable
 		private readonly showOperationProgress: ShowHostedOperationProgress =
 			() => { },
 		private readonly findFoldersWithBackups: FindFoldersWithBackups =
-			async () => [],
+			async () => ({ found: new Set(), unreadable: new Map() }),
 	) {
 		super();
 
@@ -1389,56 +1402,97 @@ export class WebHucodeShellController extends Disposable
 	 *
 	 * The server may ignore letter case, but a workbench finds its unsaved
 	 * edits by the exact path. The stored spelling is therefore used unless the
-	 * edits are under the given path or under the one this tab hosted last.
+	 * edits are under the given path or under the one this tab remembers.
 	 * Returns undefined when there is nothing to decide, so that callers do not
 	 * wait.
 	 */
 	private resolveHostedPaths(
 		worktreePaths: readonly string[]
 	): Promise<readonly string[]> | undefined {
-		const folders = worktreePaths.map(worktreePath => {
-			const key = this.toPathKey(worktreePath);
-			const lastHostedPath = this.lastHostedPathsByKey.get(key);
-			const storedPath = this.getStoredPath(worktreePath) ?? worktreePath;
-			return {
-				key,
-				lastHostedPath,
-				storedPath,
-				spellings: distinct(coalesce([
-					worktreePath,
-					lastHostedPath,
-					storedPath,
-				])),
-			};
-		});
-		const undecided = folders.filter(folder => folder.spellings.length > 1);
-		if (undecided.length === 0) {
-			return undefined;
-		}
+		const folders = worktreePaths.map(path => this.getKnownSpellings(path));
+		return folders.some(({ spellings }) => spellings.length > 1)
+			? this.lookUpHostedPaths(worktreePaths, folders)
+			: undefined;
+	}
 
-		const lookUp = async () => {
-			try {
-				const found = new Set(await this.findFoldersWithBackups(
-					undecided.flatMap(folder => folder.spellings)
-				));
-				for (const { key, lastHostedPath } of undecided) {
-					if (lastHostedPath !== undefined &&
-						!found.has(lastHostedPath) &&
-						this.lastHostedPathsByKey.get(key) === lastHostedPath) {
-						this.lastHostedPathsByKey.delete(key);
-					}
-				}
-				return folders.map(({ spellings, storedPath }) =>
-					spellings.find(path => found.has(path)) ?? storedPath);
-			} catch (error) {
-				this.logService.warn(
-					`[hucode] Unsaved edits lookup failed; opening folders as ` +
-					`requested: ${String(error)}`
-				);
-				return worktreePaths;
+	private async lookUpHostedPaths(
+		worktreePaths: readonly string[],
+		folders: readonly IKnownSpellings[]
+	): Promise<readonly string[]> {
+		let backups: IWebFolderBackups;
+		try {
+			backups = await this.lookUpBackups(folders.flatMap(({ spellings }) =>
+				spellings.length > 1 ? spellings : []));
+		} catch (error) {
+			this.logService.warn(
+				`[hucode] Unsaved edits lookup failed; opening folders as ` +
+				`requested: ${String(error)}`
+			);
+			return worktreePaths;
+		}
+		// The catalog can store another spelling since the lookup started.
+		if (!equals(folders, worktreePaths.map(path =>
+			this.getKnownSpellings(path)))) {
+			return await this.resolveHostedPaths(worktreePaths) ?? worktreePaths;
+		}
+		const { found, unreadable } = backups;
+		return folders.map(({ spellings, storedPath }, index) => {
+			const path = spellings.find(candidate =>
+				found.has(candidate) || unreadable.has(candidate));
+			if (path === undefined) {
+				return storedPath;
 			}
+			return found.has(path) ? path : worktreePaths[index];
+		});
+	}
+
+	private getKnownSpellings(worktreePath: string): IKnownSpellings {
+		const storedPath = this.getStoredPath(worktreePath) ?? worktreePath;
+		return {
+			storedPath,
+			spellings: distinct(coalesce([
+				worktreePath,
+				this.lastHostedPathsByKey.get(this.toPathKey(worktreePath)),
+				storedPath,
+			])),
 		};
-		return lookUp();
+	}
+
+	private async lookUpBackups(
+		folderPaths: readonly string[]
+	): Promise<IWebFolderBackups> {
+		const backups = await this.findFoldersWithBackups(distinct(folderPaths));
+		if (backups.unreadable.size > 0) {
+			this.logService.warn(
+				`[hucode] Failed to look for unsaved edits: ` +
+				Array.from(backups.unreadable, ([path, error]) =>
+					`${path}: ${String(error)}`).join('; ')
+			);
+		}
+		return backups;
+	}
+
+	async getWorkbenchesWithBackups(
+		folderPaths: readonly string[]
+	): Promise<readonly string[]> {
+		const folders = folderPaths.map(path => this.getKnownSpellings(path));
+		const { found } = await this.lookUpBackups(
+			folders.flatMap(({ spellings }) => spellings)
+		);
+		return folderPaths.filter((_, index) =>
+			folders[index].spellings.some(path => found.has(path)));
+	}
+
+	async getFolderPathToOpen(folderPath: string): Promise<string> {
+		await this.initialization;
+		// A hosted workbench can still write a backup when it closes.
+		const hostedPath =
+			this.getAvailableInstanceByPath(folderPath)?.worktreePath;
+		if (hostedPath !== undefined) {
+			return hostedPath;
+		}
+		const hostedPaths = await this.resolveHostedPaths([folderPath]);
+		return hostedPaths ? hostedPaths[0] : folderPath;
 	}
 
 	/** Returns the path under which Hucode has saved a folder, if it has. */
@@ -1462,8 +1516,8 @@ export class WebHucodeShellController extends Disposable
 
 	private rememberHostedPath(worktreePath: string): void {
 		const key = this.toPathKey(worktreePath);
-		// Hosting the stored spelling keeps another one that is remembered. Its
-		// unsaved edits are still due, or the lookup would have dropped it.
+		// Hosting the stored spelling keeps another one that is remembered. Only
+		// that one needs an entry to be found again.
 		if (!this.serverPathCaseSensitive && (
 			!this.lastHostedPathsByKey.has(key) ||
 			worktreePath !== this.getStoredPath(worktreePath)
@@ -3175,7 +3229,10 @@ export class WebHucodeShellController extends Disposable
 						)
 					),
 				} : undefined, true, true);
-				this.applyGlobalCatalog(imported.catalog);
+				// A newer catalog may already lack a row that the user dismissed.
+				this.applyGlobalCatalog(
+					this.deferredRecoveryCatalog ?? imported.catalog
+				);
 			})
 			.catch(error => this.logService.warn(
 				`[hucode] Workbench catalog retry failed: ${String(error)}`
@@ -3412,7 +3469,11 @@ export class WebHucodeShellController extends Disposable
 		const availableCandidates = await this.filterAvailableRestoreCandidates([
 			...persisted.residentWorkspaces.filter(entry => !!entry.projectId),
 			...retainedCandidates,
-		]);
+		].map(candidate => ({
+			...candidate,
+			// The user can close rows while a recovery restore waits.
+			isRowOpen: this.closedWorkbenchRows.track(candidate.worktreePath),
+		})));
 		if (this.initializationCancelled) {
 			return;
 		}
@@ -3429,7 +3490,7 @@ export class WebHucodeShellController extends Disposable
 			return;
 		}
 		const plan = createHostedWorkbenchRestorePlan(
-			candidates,
+			candidates.filter(candidate => candidate.isRowOpen()),
 			persisted.activeWorktreePath,
 			this.restorePolicy,
 			(a, b) =>
@@ -3490,6 +3551,7 @@ export class WebHucodeShellController extends Disposable
 			readonly projectId?: string;
 			readonly retainedWorkbenchId?: string;
 			readonly lastActiveAt?: number;
+			readonly isRowOpen: () => boolean;
 		}[]
 	): Promise<typeof candidates> {
 		const available = [];
@@ -3505,6 +3567,9 @@ export class WebHucodeShellController extends Disposable
 			}
 			if (this.initializationCancelled) {
 				break;
+			}
+			if (!candidate.isRowOpen()) {
+				continue;
 			}
 			if (exists) {
 				if (candidate.retainedWorkbenchId) {
@@ -4406,8 +4471,7 @@ export class WebHucodeShellController extends Disposable
 		if (!this.shuttingDown && !this.pendingGlobalRestore &&
 			(!this.navigationProjectManager?.getCatalog ||
 				this.globalCatalogHydrated)) {
-			const lastHostedPaths = Array.from(this.lastHostedPathsByKey.values())
-				.filter(path => path !== this.getStoredPath(path));
+			const lastHostedPaths = Array.from(this.lastHostedPathsByKey.values());
 			this.persistence.save({
 				retainedWorkbenches: this.retainedWorkbenches.all.filter(
 					workbench => !this.navigationProjectManager?.getCatalog ||

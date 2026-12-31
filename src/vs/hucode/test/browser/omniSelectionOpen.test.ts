@@ -35,9 +35,6 @@ suite('OmniSelectionOpen', () => {
 		worktreePath: '/repo',
 	};
 
-	const pathsEqual = (a: string, b: string) =>
-		a.toLowerCase() === b.toLowerCase();
-
 	function notifications(messages: string[]): INotificationService {
 		return {
 			info(message: string) {
@@ -70,16 +67,17 @@ suite('OmniSelectionOpen', () => {
 			readonly focusWorkspaceError?: Error;
 			readonly prepareDisposition?:
 			HucodeStandaloneWorkspaceOpenDisposition;
-			readonly hostedPath?: string;
+			readonly hostedPath?: string | Error;
 		} = {}
 	): IHucodeShellControllerService {
 		const focusNormalResult = options.focusNormalResult ?? false;
 		let hostedPath = options.hostedPath;
 		return {
-			async getState() {
-				return {
-					instances: hostedPath ? [{ worktreePath: hostedPath }] : [],
-				};
+			async getFolderPathToOpen(folderPath: string) {
+				if (hostedPath instanceof Error) {
+					throw hostedPath;
+				}
+				return hostedPath ?? folderPath;
 			},
 			async focusNormalWindowByPath(worktreePath: string) {
 				calls.push(`focusNormal:${worktreePath}`);
@@ -228,7 +226,6 @@ suite('OmniSelectionOpen', () => {
 			shell(calls, { prepareDisposition: 'opened' }),
 			projectManager(calls),
 			notifications([]),
-			pathsEqual,
 			'Select first'
 		);
 
@@ -248,7 +245,6 @@ suite('OmniSelectionOpen', () => {
 			shell(calls),
 			projectManager(calls),
 			notifications(messages),
-			pathsEqual,
 			'Select first'
 		);
 
@@ -268,7 +264,6 @@ suite('OmniSelectionOpen', () => {
 				}),
 				projectManager(calls),
 				notifications([]),
-				pathsEqual,
 				'Select first'
 			);
 
@@ -287,7 +282,6 @@ suite('OmniSelectionOpen', () => {
 			shell(calls),
 			projectManager(calls),
 			notifications([]),
-			pathsEqual,
 			'Select first',
 			{ id: 'retained' }
 		);
@@ -311,7 +305,6 @@ suite('OmniSelectionOpen', () => {
 			shell(calls, { prepareDisposition: 'failed' }),
 			projectManager(calls),
 			notifications([]),
-			pathsEqual,
 			'Select first',
 			{ id: 'retained' }
 		);
@@ -329,7 +322,6 @@ suite('OmniSelectionOpen', () => {
 				shell(calls),
 				projectManager(calls),
 				notifications([]),
-				pathsEqual,
 				'Select first',
 				{ id: 'retained' }
 			);
@@ -355,7 +347,6 @@ suite('OmniSelectionOpen', () => {
 				shell(calls),
 				projectManager(calls),
 				notifications([]),
-				pathsEqual,
 				'Select first'
 			);
 
@@ -381,7 +372,6 @@ suite('OmniSelectionOpen', () => {
 				shell(calls, { hostedPath: '/Repo' }),
 				projectManager(calls),
 				notifications([]),
-				pathsEqual,
 				'Select first'
 			);
 
@@ -397,4 +387,28 @@ suite('OmniSelectionOpen', () => {
 		}
 	);
 
+	test('opens the selected path when its spelling cannot be looked up',
+		async () => {
+			const calls: string[] = [];
+
+			await withExpectedUnexpectedError(() => openSelectionInStandaloneWindow(
+				selection,
+				host(calls),
+				shell(calls, { hostedPath: new Error('lookup failed') }),
+				projectManager(calls),
+				notifications([]),
+				'Select first'
+			));
+
+			assert.deepStrictEqual(calls, [
+				'prepare:/repo:',
+				'hostOpen',
+				JSON.stringify({
+					toOpen: [{ folderUri: URI.file('/repo') }],
+					options: { forceNewWindow: true },
+				}),
+				'setLastActive:project:/repo',
+			]);
+		}
+	);
 });
