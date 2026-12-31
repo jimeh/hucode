@@ -141,6 +141,12 @@ suite('OnboardingOmniAuthority', () => {
 		assert.match(notifications[0], /association was saved.*load failed/);
 	});
 
+	test('an open dropped because its row was closed ends silently', async () => {
+		const { authority, opened, notifications } = setup({}, { folder: URI.file('/repo'), results: [{ kind: 'dropped' }] });
+		await authority.openFolderAsWorkbench();
+		assert.deepStrictEqual({ opened: opened.length, notifications }, { opened: 1, notifications: [] });
+	});
+
 	test('re-prompts an association conflict with a fresh main-owned offer', async () => {
 		const offer: HucodeOnboardingTarget = { worktreePath: '/repo', alreadyOpen: false, importedProfile: { id: 'imported', name: 'Imported' } };
 		const { authority, opened, dialogs } = setup({}, { folder: URI.file('/repo'), offers: [offer, offer], choices: [1, 0], results: [{ kind: 'conflict' }, { kind: 'opened', associationSaved: false }] });

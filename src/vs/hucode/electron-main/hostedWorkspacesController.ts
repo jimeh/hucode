@@ -491,7 +491,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				canApply: () => boolean
 			) => Promise<HucodeHostedShellOperationOutcome>,
 		private readonly focusNormalWindowByPath:
-			(worktreePath: string) => Promise<boolean>,
+			(
+				worktreePath: string,
+				canApply: () => boolean
+			) => Promise<boolean>,
 		private readonly recordLastActiveWorktreeByPath:
 			(worktreePath: string) => Promise<void>,
 		private readonly onStateChange: (state: IHucodeHostedWorkspaceState) => void,
@@ -1741,7 +1744,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		projectId?: string,
 		canActivate: () => boolean = () => true,
 		canApply: () => boolean = () => true,
-		beforeCreate?: () => Promise<void>
+		beforeCreate?: (canApply: () => boolean) => Promise<void>
 	): Promise<boolean> {
 		if (this.shuttingDown) {
 			return true;
@@ -1992,6 +1995,12 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				() => supersededOpenRolledBack = true,
 				beforeCreate
 			);
+		} catch (error) {
+			// Closing the row aborts the page load of its workbench.
+			if (!isRowOpen()) {
+				return true;
+			}
+			throw error;
 		} finally {
 			if (recoveryOperation) {
 				this.finishCrashRecovery(pathKey, recoveryOperation);
@@ -2225,7 +2234,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return hostedFocusOutcome;
 		}
 		if (canApply() &&
-			await this.focusNormalWindowByPath(resource.fsPath)) {
+			await this.focusNormalWindowByPath(resource.fsPath, canApply)) {
 			await this.recordAcceptedHostedNavigation(
 				resource.fsPath,
 				HucodeHostedShellOperationOutcome.Accepted
@@ -2682,7 +2691,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		canActivate: () => boolean = () => true,
 		canApply: () => boolean = () => true,
 		onSupersededRollback: () => void = () => { },
-		beforeCreate?: () => Promise<void>
+		beforeCreate?: (canApply: () => boolean) => Promise<void>
 	): Promise<IHostedWorkbenchInstance | undefined> {
 		if (this.shuttingDown || !canApply() || this._store.isDisposed) {
 			return undefined;
@@ -2779,7 +2788,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 
 		try {
-			await beforeCreate?.();
+			await beforeCreate?.(canApply);
 			const currentOwnership = this.ownershipCoordinator.lookup(
 				instance.ownershipPath
 			);
@@ -3397,13 +3406,16 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			this.closeInstanceByRequest(target, undefined, dropsWaitingOpens);
 	}
 
+	/** Closes the bound workbench; the flag works as in {@link closeWorkspace}. */
 	async closeHostedShellSelf(
-		binding: IHucodeHostedShellBinding
+		binding: IHucodeHostedShellBinding,
+		dropsWaitingOpens = false
 	): Promise<boolean> {
 		const instance = this.getBoundHostedShellInstance(binding);
 		return !!instance && this.closeInstanceByRequest(
 			instance,
-			binding.connectionGeneration
+			binding.connectionGeneration,
+			dropsWaitingOpens
 		);
 	}
 

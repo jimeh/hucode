@@ -651,6 +651,24 @@ function defaultWebHucodeShellBrowserAdapter():
 }
 
 /**
+ * Waits for one step of an open. A failure of an open that no longer applies is
+ * no error, and resolves to undefined instead.
+ */
+async function settleOpenStep<T>(
+	step: Promise<T>,
+	canApply: () => boolean
+): Promise<T | undefined> {
+	try {
+		return await step;
+	} catch (error) {
+		if (canApply()) {
+			throw error;
+		}
+		return undefined;
+	}
+}
+
+/**
  * Browser implementation of the Hucode Omni shell service.
  *
  * Hosted iframes bootstrap over window messages (`Ready`/`Focus`) and are
@@ -868,10 +886,13 @@ export class WebHucodeShellController extends Disposable
 				effectiveProjectId,
 				false
 			);
+			if (!isRowOpen()) {
+				// Callers open the folder when this returns false.
+				return true;
+			}
 			instance = this.getAvailableInstanceByPath(worktreePath);
 			if (!instance) {
-				// Callers open the folder when this returns false.
-				return !isRowOpen();
+				return false;
 			}
 		}
 		effectiveProjectId = this.resolveProjectIdAgainstCatalog(
@@ -1021,7 +1042,9 @@ export class WebHucodeShellController extends Disposable
 					}
 				}
 			} catch {
-				return HucodeHostedShellOperationOutcome.Rejected;
+				return isRowOpen()
+					? HucodeHostedShellOperationOutcome.Rejected
+					: HucodeHostedShellOperationOutcome.Superseded;
 			}
 		}
 		if (!await authorization.isCurrentAndActiveVisible() ||
@@ -1029,16 +1052,12 @@ export class WebHucodeShellController extends Disposable
 			activationIntent !== this.activationIntentGeneration) {
 			return HucodeHostedShellOperationOutcome.Superseded;
 		}
-		let folderExists: boolean | undefined;
-		try {
-			folderExists = this.getAvailableInstanceByPath(worktreePath)
-				? undefined
-				: await this.folderAccess.exists(worktreePath);
-		} catch (error) {
-			if (isRowOpen()) {
-				throw error;
-			}
-		}
+		const folderExists = this.getAvailableInstanceByPath(worktreePath)
+			? undefined
+			: await settleOpenStep(
+				this.folderAccess.exists(worktreePath),
+				isRowOpen
+			);
 		if (!await authorization.isCurrentAndActiveVisible() ||
 			!isRowOpen() ||
 			activationIntent !== this.activationIntentGeneration) {
@@ -1120,10 +1139,13 @@ export class WebHucodeShellController extends Disposable
 			this.navigationProjectManager?.ensureWorkbench &&
 			this.navigationProjectManager.getCatalog) {
 			this.assertWorkbenchMigrationComplete();
-			const ensured = await this.navigationProjectManager.ensureWorkbench(
-				URI.file(worktreePath)
+			const ensured = await settleOpenStep(
+				this.navigationProjectManager.ensureWorkbench(
+					URI.file(worktreePath)
+				),
+				canApply
 			);
-			if (!canApply()) {
+			if (!ensured || !canApply()) {
 				return true;
 			}
 			if (ensured.kind === 'projectWorktree') {
@@ -1132,8 +1154,11 @@ export class WebHucodeShellController extends Disposable
 			} else {
 				worktreePath = ensured.workbench.folderUri.fsPath;
 			}
-			const catalog = await this.navigationProjectManager.getCatalog();
-			if (!canApply()) {
+			const catalog = await settleOpenStep(
+				this.navigationProjectManager.getCatalog(),
+				canApply
+			);
+			if (!catalog || !canApply()) {
 				return true;
 			}
 			this.applyGlobalCatalog(catalog);
@@ -1181,14 +1206,10 @@ export class WebHucodeShellController extends Disposable
 			return true;
 		}
 
-		let folderExists = knownFolderExists;
-		try {
-			folderExists ??= await this.folderAccess.exists(worktreePath);
-		} catch (error) {
-			if (canApply()) {
-				throw error;
-			}
-		}
+		const folderExists = knownFolderExists ?? await settleOpenStep(
+			this.folderAccess.exists(worktreePath),
+			canApply
+		);
 		if (!canApply()) {
 			this.focusActiveInstanceIfCurrent(
 				activationIntent,
@@ -1330,8 +1351,11 @@ export class WebHucodeShellController extends Disposable
 		const isRowOpen = this.closedWorkbenchRows.track(folder.fsPath);
 		if (this.navigationProjectManager?.ensureWorkbench &&
 			this.navigationProjectManager.getCatalog) {
-			const ensured = await this.navigationProjectManager.ensureWorkbench(folder);
-			if (!isRowOpen()) {
+			const ensured = await settleOpenStep(
+				this.navigationProjectManager.ensureWorkbench(folder),
+				isRowOpen
+			);
+			if (!ensured || !isRowOpen()) {
 				return this.getState();
 			}
 			if (ensured.kind === 'projectWorktree') {
@@ -1342,8 +1366,11 @@ export class WebHucodeShellController extends Disposable
 					false
 				);
 			}
-			const catalog = await this.navigationProjectManager.getCatalog();
-			if (!isRowOpen()) {
+			const catalog = await settleOpenStep(
+				this.navigationProjectManager.getCatalog(),
+				isRowOpen
+			);
+			if (!catalog || !isRowOpen()) {
 				return this.getState();
 			}
 			this.applyGlobalCatalog(catalog);

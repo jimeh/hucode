@@ -7907,12 +7907,13 @@ suite('WebHucodeShellService', () => {
 				projects: [],
 				workbenches: [{ id: 'target', folderUri: URI.file(target), order: 0 }],
 			};
+			type HeldCall = 'getProjects' | 'getCatalog' | 'ensureWorkbench';
 			let held: {
-				readonly call: 'getProjects' | 'getCatalog';
+				readonly call: HeldCall;
 				readonly started: DeferredPromise<void>;
 				readonly release: DeferredPromise<void>;
 			} | undefined;
-			const wait = async (call: 'getProjects' | 'getCatalog') => {
+			const wait = async (call: HeldCall) => {
 				if (held?.call === call) {
 					const { started, release } = held;
 					held = undefined;
@@ -7932,6 +7933,7 @@ suite('WebHucodeShellService', () => {
 				},
 				importWorkbenches: async () => ({ catalog, outcomes: [] }),
 				ensureWorkbench: async uri => {
+					await wait('ensureWorkbench');
 					let workbench = catalog.workbenches.find(candidate =>
 						candidate.folderUri.fsPath === uri.fsPath);
 					const created = !workbench;
@@ -7959,7 +7961,7 @@ suite('WebHucodeShellService', () => {
 			};
 			return {
 				manager,
-				hold: (call: 'getProjects' | 'getCatalog') => held = {
+				hold: (call: HeldCall) => held = {
 					call,
 					started: new DeferredPromise<void>(),
 					release: new DeferredPromise<void>(),
@@ -8064,6 +8066,98 @@ suite('WebHucodeShellService', () => {
 					saved: projects.savedPaths(),
 				}, { instances: [], retained: [], saved: [] });
 			});
+
+		for (const entryPoint of ['open', 'add', 'navigate'] as const) {
+			for (const call of ['ensureWorkbench', 'getCatalog'] as const) {
+				for (const dismissed of [true, false]) {
+					test(`a failing ${call} ${dismissed ? 'is ignored after a dismissal' : 'fails a current request'} (${entryPoint})`,
+						async () => {
+							const caller = '/tmp/closed-while-opening-caller';
+							const projects = createProjectManager();
+							const { service, surface, browser } = createService(
+								new FakeBrowserAdapter(),
+								undefined,
+								'none',
+								{ exists: async () => true },
+								undefined,
+								undefined,
+								projects.manager
+							);
+							const opened = await service.openWorkspace(
+								browser.windowId,
+								caller
+							);
+							assert.ok(opened.activeInstanceId);
+							const child = connectCurrentChild(
+								browser,
+								surface,
+								opened.activeInstanceId
+							);
+							if (entryPoint === 'open') {
+								// Only a folder without a row asks the catalog.
+								await service.dismissRetainedWorkbench(
+									browser.windowId,
+									'target'
+								);
+							}
+							const held = projects.hold(call);
+							const request = entryPoint === 'navigate'
+								? child.shell.navigateToFolder({
+									folderUri: URI.file(target).toJSON(),
+								})
+								: entryPoint === 'add'
+									? service.retainAndOpenWorkbench(
+										browser.windowId,
+										URI.file(target).toJSON()
+									)
+									: service.openWorkspace(browser.windowId, target);
+							await held.started.p;
+
+							if (dismissed) {
+								if (entryPoint === 'open') {
+									// A second request adds the row that is closed.
+									await service.retainAndOpenWorkbench(
+										browser.windowId,
+										URI.file(target).toJSON()
+									);
+								}
+								const state = await service.getWindowState(browser.windowId);
+								const row = state.retainedWorkbenches?.find(record =>
+									URI.revive(record.folderUri).fsPath === target);
+								assert.ok(row);
+								const dismissal = service.dismissRetainedWorkbench(
+									browser.windowId,
+									row.id
+								);
+								const instance = state.instances.find(candidate =>
+									candidate.worktreePath === target);
+								if (instance) {
+									connectChild(browser, surface, instance.instanceId);
+								}
+								await dismissal;
+							}
+							void held.release.error(new Error('catalog unavailable'));
+							const result = await request.then(
+								value => typeof value === 'string' ? value : 'resolved',
+								error => error.message
+							);
+
+							assert.deepStrictEqual({
+								result,
+								hasRow: rows(await service.getWindowState(browser.windowId))
+									.retained?.some(([path]) => path === target),
+							}, {
+								result: entryPoint === 'navigate'
+									? dismissed
+										? HucodeHostedShellOperationOutcome.Superseded
+										: HucodeHostedShellOperationOutcome.Rejected
+									: dismissed ? 'resolved' : 'catalog unavailable',
+								hasRow: !dismissed && entryPoint !== 'open',
+							});
+						});
+				}
+			}
+		}
 
 		for (const order of ['older first', 'newer first'] as const) {
 			test(`an unload drops only the opens before it (${order})`, async () => {
@@ -8242,6 +8336,43 @@ suite('WebHucodeShellService', () => {
 					rows(await service.getWindowState(browser.windowId)),
 					{ instances: [], retained: [] }
 				);
+			});
+
+		test('a dropped focus request does not activate a newer workbench',
+			async () => {
+				const other = '/tmp/closed-while-opening-other';
+				const { checks, folderAccess } = createHeldFolderChecks(1);
+				const { service, browser } = createService(
+					new FakeBrowserAdapter(),
+					new FakePersistence({
+						retainedWorkbenches: [{
+							id: 'target',
+							folderUri: URI.file(target).toJSON(),
+							desiredState: 'loaded',
+							order: 0,
+						}],
+						residentWorkspaces: [],
+					}),
+					'none',
+					folderAccess
+				);
+				await service.getWindowState(browser.windowId);
+				const focusing = service.focusHostedWorkspaceByPath(target);
+				await checks[0].started.p;
+				await service.unloadRetainedWorkbench(browser.windowId, 'target');
+				void checks[1].exists.complete(true);
+				await service.openWorkspace(browser.windowId, target);
+				await service.openWorkspace(browser.windowId, other);
+
+				void checks[0].exists.complete(true);
+
+				assert.strictEqual(await focusing, true);
+				const state = await service.getWindowState(browser.windowId);
+				assert.deepStrictEqual({
+					active: state.instances.find(instance =>
+						instance.instanceId === state.activeInstanceId)?.worktreePath,
+					paths: state.instances.map(instance => instance.worktreePath).sort(),
+				}, { active: other, paths: [target, other] });
 			});
 	});
 

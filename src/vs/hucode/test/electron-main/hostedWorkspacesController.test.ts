@@ -8245,6 +8245,32 @@ suite('ResidentHostedWorkspacesController', () => {
 					});
 			}
 
+			for (const dropsWaitingOpens of [true, false]) {
+				test(`a hosted close ${dropsWaitingOpens ? 'for the user drops' : 'for a transfer keeps'} an earlier open`,
+					async () => {
+						const { controller, earlier, folder, statCall } =
+							await openWithEarlierOpenHeld(`hosted-closed-${dropsWaitingOpens}`);
+						const binding = controller.acquireHostedShellBinding(1)!;
+
+						assert.strictEqual(await controller.closeHostedShellSelf(
+							binding,
+							dropsWaitingOpens
+						), true);
+						statCall.release();
+						await earlier;
+
+						assert.deepStrictEqual(rows(controller), {
+							retained: [{
+								desiredState: dropsWaitingOpens ? 'unloaded' : 'loaded',
+								folderStatus: undefined,
+							}],
+							instances: dropsWaitingOpens
+								? []
+								: [{ path: basename(folder), state: 'loading' }],
+						});
+					});
+			}
+
 			test('a vetoed dismissal keeps an earlier open', async () => {
 				const { controller, earlier, folder, ipcMain, statCall, viewFactory } =
 					await openWithEarlierOpenHeld('vetoed');
@@ -8401,6 +8427,69 @@ suite('ResidentHostedWorkspacesController', () => {
 						});
 				}
 			}
+
+			test('a dismissal drops an open during its last step before creation',
+				async () => {
+					const { controller, folder, ownershipCoordinator, viewFactory } =
+						createRow('dismissed-before-create');
+					const reached = new DeferredPromise<void>();
+					const release = new DeferredPromise<void>();
+					const checks: (boolean | undefined)[] = [];
+					const open = controller.openAdmittedWorkspace(
+						folder,
+						undefined,
+						undefined,
+						undefined,
+						async canApply => {
+							checks.push(canApply?.());
+							void reached.complete();
+							await release.p;
+							checks.push(canApply?.());
+						}
+					);
+					await reached.p;
+
+					await controller.dismissRetainedWorkbench('record');
+					void release.complete();
+
+					assert.deepStrictEqual({
+						result: await open,
+						checks,
+						...rows(controller),
+						views: viewFactory.views.length,
+						owners: ownershipCoordinator.snapshot(),
+					}, {
+						result: true,
+						checks: [true, false],
+						retained: [],
+						instances: [],
+						views: 0,
+						owners: [],
+					});
+				});
+
+			test('a dismissal that aborts the page load reports no error',
+				async () => {
+					const load = new DeferredPromise<void>();
+					const { controller, folder, heldStat, viewFactory } =
+						createRow('dismissed-while-loading', {
+							loadUrlPromises: [load.p],
+						});
+					heldStat.hold(folder);
+					const open = controller.openAdmittedWorkspace(folder);
+					(await heldStat.next(folder)).release();
+					await drainMicrotasks();
+					assert.strictEqual(viewFactory.views.length, 1);
+
+					await controller.dismissRetainedWorkbench('record');
+					void load.error(new Error('ERR_FAILED'));
+					const result = await open.catch(error => error.message);
+
+					assert.deepStrictEqual(
+						{ result, ...rows(controller) },
+						{ result: true, retained: [], instances: [] }
+					);
+				});
 
 			for (const wait of ['owner lookup', 'folder check'] as const) {
 				test(`a dismissal drops a hosted navigation during its ${wait}`,

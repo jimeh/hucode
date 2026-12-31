@@ -597,7 +597,7 @@ export class HucodeShellMainService extends Disposable
 			publishAppearance: async (current, appearance) =>
 				controller.publishHostedShellAppearance(current, appearance),
 			closeSelf: async current =>
-				await controller.closeHostedShellSelf(current) ||
+				await controller.closeHostedShellSelf(current, true) ||
 				this.getKeptHostedShellOutcome(controller, current),
 			reopenSelfInNormalWindow: current =>
 				this.reopenHostedShellSelf(controller, current),
@@ -767,11 +767,12 @@ export class HucodeShellMainService extends Disposable
 			// reused instead of duplicated in the requesting shell.
 			focusHostedWorkspaceByPath: async (path, projectId) => {
 				const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(path);
-				return await this.focusHostedWorkspaceByPath(path, projectId) || !isRowOpen();
+				return await this.focusHostedWorkspaceByPathWithContinuation(path, projectId, isRowOpen) ===
+					HucodeHostedShellOperationOutcome.Accepted || !isRowOpen();
 			},
 			focusNormalWindowByPath: async path => {
 				const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(path);
-				return await this.focusNormalWindowByPath(path) || !isRowOpen();
+				return await this.focusNormalWindowByPath(path, isRowOpen) || !isRowOpen();
 			},
 			openWorkspace: (path, projectId) =>
 				this.openWorkspace(windowId, path, projectId),
@@ -995,7 +996,7 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId?: string,
 		canApply: () => boolean = () => true,
-		beforeCreate?: () => Promise<void>
+		beforeCreate?: (canApply: () => boolean) => Promise<void>
 	): Promise<HucodeDesktopWorkbenchRouteOutcome> {
 		const requestCanApply = canApply;
 		try {
@@ -1087,7 +1088,7 @@ export class HucodeShellMainService extends Disposable
 		worktreePath: string,
 		projectId: string | undefined,
 		canApply: () => boolean,
-		beforeCreate?: () => Promise<void>
+		beforeCreate?: (canApply: () => boolean) => Promise<void>
 	): Promise<void> {
 		const folderExists = await controller.openAdmittedWorkspace(
 			worktreePath,
@@ -1157,7 +1158,10 @@ export class HucodeShellMainService extends Disposable
 			: HucodeHostedShellOperationOutcome.Accepted;
 	}
 
-	async focusNormalWindowByPath(worktreePath: string): Promise<boolean> {
+	async focusNormalWindowByPath(
+		worktreePath: string,
+		canApply: () => boolean = () => true
+	): Promise<boolean> {
 		const [, path] = await Promise.all([
 			this.reconcileAllRegularWindowOwnership(),
 			resolveHucodeDesktopWorkbenchPath(worktreePath),
@@ -1174,7 +1178,7 @@ export class HucodeShellMainService extends Disposable
 					.filter(window => !window.isOmniWindow),
 				URI.file(worktreePath)
 			);
-		if (!window) {
+		if (!window || !canApply()) {
 			return false;
 		}
 
@@ -1204,14 +1208,16 @@ export class HucodeShellMainService extends Disposable
 	}
 
 	private async openOnboardingWorkbench(windowId: number, request: HucodeOnboardingOpenRequest): Promise<HucodeOnboardingOpenResult> {
+		const isRowOpen = this.getOrCreateController(windowId).trackOpenRequest(request.worktreePath);
 		let associationSaved = false;
 		let conflict = false;
 		let created = false;
 		const canonical = (
 			await resolveHucodeDesktopWorkbenchPath(request.worktreePath)
 		).canonicalPath;
-		const beforeCreate = createOnboardingAssociationCommit(async () => {
+		const beforeCreate = createOnboardingAssociationCommit(async canApply => {
 			const workspace = await resolveOnboardingWorkspaceIdentifier(canonical);
+			if (!canApply()) { return false; }
 			const saved = await this.userDataProfilesMainService.setProfileForWorkspaceWithAcknowledgement(workspace, request.profileId, request.expectedProfileId);
 			if (!saved) {
 				conflict = true;
@@ -1220,8 +1226,10 @@ export class HucodeShellMainService extends Disposable
 			associationSaved = request.profileId !== undefined;
 			conflict = false;
 			created = true;
+			return true;
 		});
-		const outcome = await this.routeWorkspaceOpen(windowId, canonical, request.projectId, () => true, beforeCreate);
+		const outcome = await this.routeWorkspaceOpen(windowId, canonical, request.projectId, isRowOpen, beforeCreate);
+		if (!isRowOpen() && (outcome.kind === 'failed' || outcome.kind === 'superseded')) { return { kind: 'dropped' }; }
 		if (conflict) { return { kind: 'conflict' }; }
 		if (outcome.kind === 'failed' || outcome.kind === 'superseded') {
 			return { kind: 'failed', associationSaved, message: outcome.kind === 'failed' && outcome.error instanceof Error ? outcome.error.message : 'The workbench could not be opened.' };
@@ -1866,7 +1874,8 @@ export class HucodeShellMainService extends Disposable
 						? HucodeHostedShellOperationOutcome.Rejected
 						: HucodeHostedShellOperationOutcome.Accepted;
 				},
-				worktreePath => this.focusNormalWindowByPath(worktreePath),
+				(worktreePath, canApply) =>
+					this.focusNormalWindowByPath(worktreePath, canApply),
 				worktreePath =>
 					this.recordLastActiveWorktreeByPath(worktreePath),
 				(state: IHucodeHostedWorkspaceState) =>
