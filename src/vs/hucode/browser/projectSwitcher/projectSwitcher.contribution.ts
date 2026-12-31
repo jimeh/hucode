@@ -87,6 +87,8 @@ import {
 	PROJECT_MANAGER_GIT_TARGET_LIMIT,
 	ProjectRecord,
 } from '../../../platform/projectManager/common/projectManager.js';
+import { getProjectFolderPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { OPEN_SELECTED_IN_NEW_WINDOW_COMMAND_ID } from
 	'../../../platform/window/common/hucodeOmniCommandRouting.js';
 import {
@@ -105,6 +107,7 @@ import {
 	GO_FORWARD_WORKTREE_COMMAND_ID,
 	ADD_PROJECT_COMMAND_ID,
 	COLLAPSE_ALL_PROJECTS_COMMAND_ID,
+	getProjectFolderPathLabel,
 	getWorktreeDisplayLabel,
 	isFolderPathCaseSensitive,
 	pathsEqual,
@@ -1546,7 +1549,7 @@ export class ProjectSwitcherWidget extends Disposable {
 	}
 
 	private getPathLabel(path: string): string {
-		return this.labelService.getUriLabel(URI.file(path));
+		return getProjectFolderPathLabel(this.labelService, path);
 	}
 
 	private getItemLayout(
@@ -2226,7 +2229,7 @@ export class ProjectSwitcherWidget extends Disposable {
 					this.gitMonitorConsumerId,
 					retainedWorkbenches
 						.slice(0, PROJECT_MANAGER_GIT_TARGET_LIMIT)
-						.map(record => URI.revive(record.folderUri).fsPath)
+						.map(record => getProjectFolderPath(URI.revive(record.folderUri)))
 				);
 			if (generation !== this.gitMonitorGeneration) {
 				return;
@@ -2970,7 +2973,7 @@ export class ProjectSwitcherWidget extends Disposable {
 			.retainedWorkbenches ?? [])
 			.filter(record => record.lastActiveAt !== undefined)
 			.map(record => ({
-				worktreePath: URI.revive(record.folderUri).fsPath,
+				worktreePath: getProjectFolderPath(URI.revive(record.folderUri)),
 				lastVisitedAt: record.lastActiveAt ?? 0,
 			}))
 			.map(target => ({
@@ -3195,7 +3198,7 @@ registerAction2(class extends Action2 {
 						'Workbench label'
 					),
 					value: record.label ?? basename(
-						URI.revive(record.folderUri).fsPath
+						getProjectFolderPath(URI.revive(record.folderUri))
 					),
 					validateInput: async value => value.trim()
 						? undefined
@@ -3270,9 +3273,9 @@ registerAction2(class extends Action2 {
 			if (result.kind === 'failed') { throw result.error; }
 			if (result.kind === 'cancelled') { return; }
 			const uri = result.folder;
-			folderName = basename(uri.fsPath);
+			folderName = basename(getProjectFolderPath(uri));
 			const target = canonicalizeProjectSwitcherTarget(
-				{ worktreePath: uri.fsPath },
+				{ worktreePath: getProjectFolderPath(uri) },
 				await projectManagerService.getProjects(),
 				pathsEqual
 			);
@@ -3335,7 +3338,7 @@ registerAction2(class extends Action2 {
 			);
 			if (record) {
 				await openProjectSwitcherTarget(
-					{ worktreePath: URI.revive(record.folderUri).fsPath },
+					{ worktreePath: getProjectFolderPath(URI.revive(record.folderUri)) },
 					projectManagerService,
 					environmentService,
 					shellService,
@@ -3377,7 +3380,7 @@ registerAction2(class extends Action2 {
 			if (!record) {
 				return;
 			}
-			const worktreePath = URI.revive(record.folderUri).fsPath;
+			const worktreePath = getProjectFolderPath(URI.revive(record.folderUri));
 			const instance = state.instances.find(candidate =>
 				pathsEqual(candidate.worktreePath, worktreePath)
 			);

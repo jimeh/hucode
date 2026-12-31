@@ -6,11 +6,13 @@
 import { isEqual } from '../../../base/common/extpath.js';
 import { basename } from '../../../base/common/path.js';
 import { isLinux, isWeb } from '../../../base/common/platform.js';
+import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { RawContextKey } from
 	'../../../platform/contextkey/common/contextkey.js';
 import { getHucodeServerPathCaseSensitive } from
 	'../../../platform/environment/common/hucodeWebConfiguration.js';
+import { ILabelService } from '../../../platform/label/common/label.js';
 import { WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
 import type { IBrowserWorkbenchEnvironmentService } from
@@ -87,6 +89,21 @@ export function isFolderPathCaseSensitive(
 
 export function pathsEqual(pathA: string, pathB: string): boolean {
 	return isEqual(pathA, pathB, !isLinux);
+}
+
+/**
+ * Returns the label of a project, worktree or workbench path. Labels of `file`
+ * folders use the separator of the browser's system by default, but on the web
+ * these folders are on the server.
+ */
+export function getProjectFolderPathLabel(
+	labelService: ILabelService,
+	path: string
+): string {
+	return labelService.getUriLabel(
+		URI.file(path),
+		path.startsWith('/') ? { separator: '/' } : undefined
+	);
 }
 
 export function getWorktreeDisplayLabel(worktree: WorktreeRecord): string {

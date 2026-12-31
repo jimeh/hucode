@@ -15,6 +15,8 @@ import {
 	ProjectRecord,
 	WorktreeRecord,
 } from '../../../platform/projectManager/common/projectManager.js';
+import { getProjectFolderPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { projectManagerPathsEqual } from
 	'../../../platform/projectManager/common/projectManagerState.js';
 import {
@@ -421,7 +423,7 @@ export function getRetainedWorkbenchPresentation(
 	readonly label: string;
 	readonly pathLabel: string;
 } {
-	const path = URI.revive(record.folderUri).fsPath;
+	const path = getProjectFolderPath(URI.revive(record.folderUri));
 	return {
 		path,
 		label: record.label ?? basename(path),
@@ -680,7 +682,7 @@ export function buildProjectSwitcherTreeModel(
 	const workbenchChildren = (options.hostedWorkspaceState
 		.retainedWorkbenches ?? [])
 		.filter(record =>
-			!projectWorktrees.get(URI.revive(record.folderUri).fsPath)
+			!projectWorktrees.get(getProjectFolderPath(URI.revive(record.folderUri)))
 		)
 		.toSorted((a, b) => a.order - b.order)
 		.map(record => toRetainedWorkbenchElement(record, options, itemsById));
@@ -829,7 +831,7 @@ function toProjectElement(
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
 	const rootUri = URI.revive(project.rootUri);
-	const rootPath = rootUri.fsPath;
+	const rootPath = getProjectFolderPath(rootUri);
 	const rootBasename = basename(rootPath);
 	const rootParentPath = dirname(rootPath);
 	const rootPathLabel = options.getPathLabel(rootPath);

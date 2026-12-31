@@ -31,6 +31,8 @@ import {
 	WorktreeRefRecord,
 	WorktreeStatusPreview,
 } from '../../../platform/projectManager/common/projectManager.js';
+import { getProjectFolderPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { IBrowserWorkbenchEnvironmentService } from
 	'../../../workbench/services/environment/browser/environmentService.js';
 import { getHucodeOmniProjectsApi } from '../../../platform/environment/common/hucodeWebConfiguration.js';
@@ -164,7 +166,7 @@ export class WebProjectManagerClient extends Disposable
 			readonly catalog: ProjectsResponse;
 		}>('workbenches/ensure', {
 			method: 'POST',
-			body: { folderPath: uri.fsPath || uri.path },
+			body: { folderPath: getProjectFolderPath(uri) },
 		});
 		this.readProjectsResponse(response.catalog);
 		return reviveEnsureWorkbenchResult(response.result);
@@ -180,7 +182,7 @@ export class WebProjectManagerClient extends Disposable
 				body: {
 					entries: entries.map(entry => ({
 						...entry,
-						folderPath: entry.folderUri.fsPath || entry.folderUri.path,
+						folderPath: getProjectFolderPath(entry.folderUri),
 						folderUri: undefined,
 					})),
 				},
@@ -223,7 +225,7 @@ export class WebProjectManagerClient extends Disposable
 	async addProject(uri: URI): Promise<ProjectRecord> {
 		return this.readProjectResponse(await this.request<ProjectResponse>('', {
 			method: 'POST',
-			body: { rootPath: uri.fsPath || uri.path },
+			body: { rootPath: getProjectFolderPath(uri) },
 		}));
 	}
 

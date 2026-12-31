@@ -298,6 +298,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   its real implementation loads. `IHucodeHostedShellService` does this with a
   no-connection default registered beside its decorator. Implementations
   import that module, so they always register later and replace the default.
+- On the web, `URI.fsPath` follows the browser's system, not the server's: in a
+  Windows browser it turns `/home/me/repo` into `\home\me\repo`. In code that
+  web Omni runs, get the path of a project, worktree, or workbench folder with
+  `getProjectFolderPath()` from `platform/projectManager/common/`. Unit suites
+  cannot detect a slip on Linux, where both give the same path. The serve-web
+  smoke covers it in a browser context with a Windows user agent.
 - An unregistered service dependency does not stop workbench startup. Each
   affected contribution logs `depends on <id> which is NOT registered` and the
   page continues without those features, so lifecycle assertions stay green.

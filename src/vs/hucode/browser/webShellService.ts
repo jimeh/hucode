@@ -125,6 +125,8 @@ import {
 	getHucodeOmniWorkbenchRoute,
 	getHucodeServerPathCaseSensitive,
 } from '../../platform/environment/common/hucodeWebConfiguration.js';
+import { getProjectFolderPath } from
+	'../../platform/projectManager/common/projectFolderPath.js';
 import { getProjectManagerPathComparisonKey } from
 	'../../platform/projectManager/common/projectManagerState.js';
 import { IHucodeWebOmniHostSurfaceService } from
@@ -795,7 +797,7 @@ export class WebHucodeShellController extends Disposable
 				this.navigationProjectManager.importWorkbenches
 				? undefined
 				: persisted?.retainedWorkbenches,
-			uri => this.toPathKey(uri.fsPath),
+			uri => this.toPathKey(getProjectFolderPath(uri)),
 			generateUuid
 		);
 		for (const pending of persisted?.pendingWorkbenchAdoptions ?? []) {
@@ -999,8 +1001,8 @@ export class WebHucodeShellController extends Disposable
 		}
 
 		const activationIntent = ++this.activationIntentGeneration;
-		const isRowOpen = this.closedWorkbenchRows.track(resource.fsPath);
-		let worktreePath = resource.fsPath;
+		const isRowOpen = this.closedWorkbenchRows.track(getProjectFolderPath(resource));
+		let worktreePath = getProjectFolderPath(resource);
 		let projectId: string | undefined;
 		if (this.navigationProjectManager) {
 			let projects: Awaited<ReturnType<
@@ -1163,7 +1165,7 @@ export class WebHucodeShellController extends Disposable
 				worktreePath = ensured.worktree.path;
 				projectId = ensured.projectId;
 			} else {
-				worktreePath = ensured.workbench.folderUri.fsPath;
+				worktreePath = getProjectFolderPath(ensured.workbench.folderUri);
 			}
 			const catalog = await settleOpenStep(
 				this.navigationProjectManager.getCatalog(),
@@ -1359,7 +1361,7 @@ export class WebHucodeShellController extends Disposable
 		}
 		this.assertWorkbenchMigrationComplete();
 		const folder = URI.revive(folderUri);
-		const isRowOpen = this.closedWorkbenchRows.track(folder.fsPath);
+		const isRowOpen = this.closedWorkbenchRows.track(getProjectFolderPath(folder));
 		if (this.navigationProjectManager?.ensureWorkbench &&
 			this.navigationProjectManager.getCatalog) {
 			const ensured = await settleOpenStep(
@@ -1389,7 +1391,7 @@ export class WebHucodeShellController extends Disposable
 		}
 		return this.openWorkspaceOrThrow(
 			windowId,
-			folder.fsPath,
+			getProjectFolderPath(folder),
 			undefined,
 			false,
 			isRowOpen
@@ -1471,7 +1473,7 @@ export class WebHucodeShellController extends Disposable
 		record: IHucodeRetainedWorkbench,
 		disposition: 'unload' | 'dismiss'
 	): Promise<void> {
-		const worktreePath = URI.revive(record.folderUri).fsPath;
+		const worktreePath = getProjectFolderPath(URI.revive(record.folderUri));
 		const instance = this.getInstanceByPath(worktreePath);
 		if (instance && instance.state !== 'dormant') {
 			await this.unloadAndRemoveInstance(instance, disposition);
@@ -1577,7 +1579,7 @@ export class WebHucodeShellController extends Disposable
 			}))
 		);
 		const projectIdsByPath = new Map(projectFolders.map(folder => [
-			this.toPathKey(folder.folderUri.fsPath),
+			this.toPathKey(getProjectFolderPath(folder.folderUri)),
 			folder.projectId,
 		]));
 		this.projectCatalogSnapshot = {
@@ -1665,7 +1667,7 @@ export class WebHucodeShellController extends Disposable
 		let changed = false;
 		for (const projectFolder of projectFolders) {
 			const instance = this.getInstanceByPath(
-				projectFolder.folderUri.fsPath
+				getProjectFolderPath(projectFolder.folderUri)
 			);
 			if (instance) {
 				changed ||= instance.projectId !== projectFolder.projectId ||
@@ -1697,7 +1699,7 @@ export class WebHucodeShellController extends Disposable
 		for (const projectFolder of projectFolders) {
 			liveProjectIds?.add(projectFolder.projectId);
 			projectIdsByPath.set(
-				this.toPathKey(projectFolder.folderUri.fsPath),
+				this.toPathKey(getProjectFolderPath(projectFolder.folderUri)),
 				projectFolder.projectId
 			);
 		}
@@ -2958,7 +2960,7 @@ export class WebHucodeShellController extends Disposable
 				continue;
 			}
 			const project = imported.catalog.projects.find(candidate =>
-				this.toPathKey(URI.revive(candidate.rootUri).fsPath) === key ||
+				this.toPathKey(getProjectFolderPath(URI.revive(candidate.rootUri))) === key ||
 				(candidate.worktreeState === 'current' &&
 					candidate.worktrees.some(worktree =>
 						this.toPathKey(worktree.path) === key))
@@ -3029,11 +3031,11 @@ export class WebHucodeShellController extends Disposable
 	private applyGlobalCatalog(catalog: ProjectCatalogSnapshot): void {
 		let pendingChanged = false;
 		const workbenchesByPath = new Map(catalog.workbenches.map(workbench => [
-			this.toPathKey(URI.revive(workbench.folderUri).fsPath),
+			this.toPathKey(getProjectFolderPath(URI.revive(workbench.folderUri))),
 			workbench,
 		]));
 		const projectPathKeys = new Set(catalog.projects.flatMap(project => [
-			URI.revive(project.rootUri).fsPath,
+			getProjectFolderPath(URI.revive(project.rootUri)),
 			...(project.worktreeState === 'current'
 				? project.worktrees.map(worktree => worktree.path)
 				: []),
@@ -3081,7 +3083,7 @@ export class WebHucodeShellController extends Disposable
 		changed = this.retainedWorkbenches.synchronizeGlobalRecords(
 			catalog.workbenches,
 			record => {
-				const worktreePath = URI.revive(record.folderUri).fsPath;
+				const worktreePath = getProjectFolderPath(URI.revive(record.folderUri));
 				return !!this.getInstanceByPath(worktreePath) ||
 					this.pendingWorkbenchAdoptions.has(this.toPathKey(worktreePath));
 			}
@@ -3124,7 +3126,7 @@ export class WebHucodeShellController extends Disposable
 			}))
 			: [])]);
 		const projectIdsByPath = new Map(projectFolders.map(folder => [
-			this.toPathKey(folder.folderUri.fsPath),
+			this.toPathKey(getProjectFolderPath(folder.folderUri)),
 			folder.projectId,
 		]));
 		this.projectCatalogSnapshot = {
@@ -3238,7 +3240,7 @@ export class WebHucodeShellController extends Disposable
 			: [])
 			.filter(record => record.desiredState === 'loaded')
 			.map(record => ({
-				worktreePath: URI.revive(record.folderUri).fsPath,
+				worktreePath: getProjectFolderPath(URI.revive(record.folderUri)),
 				retainedWorkbenchId: record.id,
 				lastActiveAt: record.lastActiveAt,
 			}));

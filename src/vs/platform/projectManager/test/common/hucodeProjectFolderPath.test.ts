@@ -1,0 +1,54 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Hucode contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { deepStrictEqual } from 'assert';
+import { URI } from '../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { getProjectFolderPath } from '../../common/projectFolderPath.js';
+
+suite('ProjectFolderPath', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const posixFolders = [
+		URI.from({ scheme: 'file', path: '/home/me/repo' }),
+		URI.from({ scheme: 'vscode-remote', authority: 'localhost:8000', path: '/home/me/repo' }),
+		URI.from({ scheme: 'file', path: '/' }),
+	];
+	const windowsFolders = [
+		URI.from({ scheme: 'file', path: '/c:/Users/me/repo' }),
+		URI.from({ scheme: 'vscode-remote', authority: 'localhost:8000', path: '/C:/Users/me/repo' }),
+		URI.from({ scheme: 'file', authority: 'server', path: '/share/repo' }),
+	];
+
+	test('keeps the path of a POSIX server folder in a Windows browser', () => {
+		// On Linux and macOS fsPath gives the same result, so only a Windows
+		// host sees this fail when the rule is gone.
+		deepStrictEqual(
+			posixFolders.map(uri => getProjectFolderPath(uri, true)),
+			['/home/me/repo', '/home/me/repo', '/']
+		);
+	});
+
+	test('uses the file system path of a Windows server folder in a Windows browser', () => {
+		deepStrictEqual(
+			windowsFolders.map(uri => getProjectFolderPath(uri, true)),
+			windowsFolders.map(uri => uri.fsPath)
+		);
+	});
+
+	test('uses the file system path outside a Windows browser', () => {
+		const folders = [...posixFolders, ...windowsFolders];
+		deepStrictEqual(
+			[
+				folders.map(uri => getProjectFolderPath(uri, false)),
+				folders.map(uri => getProjectFolderPath(uri)),
+			],
+			[
+				folders.map(uri => uri.fsPath),
+				folders.map(uri => uri.fsPath),
+			]
+		);
+	});
+});
