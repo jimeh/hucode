@@ -6,7 +6,8 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { Emitter } from '../../../base/common/event.js';
-import { DisposableStore } from '../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable } from
+	'../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { runWithFakedTimers } from
 	'../../../base/test/common/timeTravelScheduler.js';
@@ -52,13 +53,20 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 		const stateChanges = store.add(new Emitter<IHucodeHostedShellState>());
 		const workingCopyService = store.add(new WorkingCopyService());
 		const published: boolean[] = [];
+		const registrations = new Map<TestWorkingCopy, IDisposable>();
 		const addCopy = (copy: TestWorkingCopy) => {
 			store.add(copy);
-			store.add(workingCopyService.registerWorkingCopy(copy));
+			registrations.set(
+				copy,
+				store.add(workingCopyService.registerWorkingCopy(copy))
+			);
 			return copy;
 		};
 		return {
 			published,
+			/** Drops a copy, which goes on to say that it is dirty. */
+			unregister: (copy: TestWorkingCopy) =>
+				registrations.get(copy)!.dispose(),
 			stateChanges,
 			file: (path: string, dirty = false) =>
 				addCopy(new TestWorkingCopy(URI.file(path), dirty)),
@@ -137,7 +145,8 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 				steps: Readonly<Record<number, (
 					file: TestWorkingCopy,
 					otherFile: TestWorkingCopy,
-					contribution: HostedWorkbenchUnsavedEditsContribution
+					contribution: HostedWorkbenchUnsavedEditsContribution,
+					unregister: (file: TestWorkingCopy) => void
 				) => void>>
 			) => {
 				const start = Date.now();
@@ -154,7 +163,7 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 				const contribution = harness.start();
 				for (const [time, step] of Object.entries(steps)) {
 					await timeout(start + Number(time) - Date.now());
-					step(file, otherFile, contribution);
+					step(file, otherFile, contribution, harness.unregister);
 				}
 				await timeout(10_000);
 				return harness.published.map(
@@ -189,7 +198,31 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 				cleanFileChanges: await run({}, {
 					1000: edit, 3000: (_file, otherFile) => otherFile.setContent(''),
 				}),
+				savedOther: await run({}, {
+					1000: edit,
+					2000: (_file, otherFile) => edit(otherFile),
+					2500: (_file, otherFile) => save(otherFile),
+					3000: (_file, otherFile) => edit(otherFile),
+					3500: (_file, otherFile) => save(otherFile),
+					5000: (_file, otherFile) => edit(otherFile),
+					5500: (_file, otherFile) => save(otherFile),
+				}),
+				typingInOther: await run({}, {
+					1000: edit,
+					2000: (_file, otherFile) => edit(otherFile),
+					3500: (_file, otherFile) => edit(otherFile),
+				}),
+				unregistered: await run({}, {
+					1000: edit,
+					2000: (file, _otherFile, _contribution, unregister) =>
+						unregister(file),
+					4000: (_file, otherFile) => edit(otherFile),
+					6000: (_file, otherFile) => save(otherFile),
+				}),
 				initiallyDirty: await run({ dirty: true }, {}),
+				initiallyDirtyEditedOther: await run({ dirty: true }, {
+					2000: (_file, otherFile) => edit(otherFile),
+				}),
 				initiallyDirtySaved: await run({ dirty: true }, { 1000: save }),
 				initiallyDirtyWithBackups: await run(
 					{ dirty: true, backups: true }, {}),
@@ -208,7 +241,11 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 				savedOneByOne: [[0, false]],
 				savedOnlyOne: [[0, false], [4000, true]],
 				cleanFileChanges: [[0, false], [4000, true]],
+				savedOther: [[0, false], [4000, true]],
+				typingInOther: [[0, false], [4000, true]],
+				unregistered: [[0, false]],
 				initiallyDirty: [[0, false], [3000, true]],
+				initiallyDirtyEditedOther: [[0, false], [3000, true]],
 				initiallyDirtySaved: [[0, false]],
 				initiallyDirtyWithBackups: [[3000, true]],
 				restored: [[4000, true]],
@@ -308,6 +345,42 @@ suite('HostedWorkbenchUnsavedEditsContribution', () => {
 			await step(connected);
 
 			assert.deepStrictEqual(counts, [1, 2, 3, 3, 3, 4]);
+		});
+
+	test('repeats a refused report on the next dirty change of any kind',
+		async () => {
+			const outcomes = [Accepted, Rejected, Rejected, Rejected];
+			const harness = createHarness({
+				publish: async () => outcomes.shift() ?? Accepted,
+			});
+			const file = harness.file('/file');
+			const otherFile = harness.file('/other');
+			const auto = harness.file('/auto/file');
+			harness.start();
+			await settled();
+			const counts: Record<string, number> = {};
+			for (const [name, copy, dirty] of [
+				['refused', file, true],
+				['another file edited', auto, true],
+				['another file saved', auto, false],
+				['accepted', otherFile, true],
+				['nothing to repeat', otherFile, false],
+			] as const) {
+				copy.setDirty(dirty);
+				await settled();
+				counts[name] = harness.published.length;
+			}
+
+			assert.deepStrictEqual({ counts, published: harness.published }, {
+				counts: {
+					refused: 2,
+					'another file edited': 3,
+					'another file saved': 4,
+					accepted: 5,
+					'nothing to repeat': 5,
+				},
+				published: [false, true, true, true, true],
+			});
 		});
 
 	test('stays silent outside a hosted workbench and after disposal',

@@ -17,9 +17,11 @@ import {
 } from '../../../platform/projectManager/common/projectManager.js';
 import {
 	HucodeHostedWorkbenchLifecycleState,
+	IHucodeDesktopWorkbenchOwnershipState,
 	IHucodeHostedWorkbenchInstance,
 	IHucodeHostedWorkspaceState,
 } from '../omniWindow.js';
+import { PathIndex } from './pathIndex.js';
 import {
 	DEFAULT_PROJECT_SWITCHER_OMNI_SECTION_ORDER,
 	ProjectSwitcherOmniSection,
@@ -260,6 +262,13 @@ export interface IProjectSwitcherTreeModelOptions {
 	readonly showWorktreePaths?: boolean;
 	/** Paths, as the rows spell them, of workbenches known to have backups. */
 	readonly workbenchesWithBackups?: ReadonlySet<string>;
+}
+
+/** The options, with the hosted state indexed once for all rows. */
+interface IProjectSwitcherTreeModelInput
+	extends IProjectSwitcherTreeModelOptions {
+	readonly instancesByPath: PathIndex<IHucodeHostedWorkbenchInstance>;
+	readonly ownershipsByPath: PathIndex<IHucodeDesktopWorkbenchOwnershipState>;
 }
 
 /**
@@ -548,12 +557,24 @@ export function selectionTargetsEqual(
 /**
  * Builds Project Switcher tree rows from project manager and Omni state.
  *
- * @param options Project, collapse, label, and hosted-workspace state.
+ * @param modelOptions Project, collapse, label, and hosted-workspace state.
  * @returns Root tree elements and a lookup table keyed by tree handle.
  */
 export function buildProjectSwitcherTreeModel(
-	options: IProjectSwitcherTreeModelOptions
+	modelOptions: IProjectSwitcherTreeModelOptions
 ): ProjectSwitcherTreeModel {
+	const { instances, desktopOwnerships } = modelOptions.hostedWorkspaceState;
+	const options: IProjectSwitcherTreeModelInput = {
+		...modelOptions,
+		instancesByPath: new PathIndex(
+			instances,
+			instance => instance.worktreePath
+		),
+		ownershipsByPath: new PathIndex(
+			desktopOwnerships ?? [],
+			ownership => ownership.worktreePath
+		),
+	};
 	const itemsById = new Map<string, ProjectSwitcherItem>();
 	const roots: ProjectSwitcherTreeElement[] = [];
 	const pinnedProjectElements: ProjectSwitcherTreeElement[] = [];
@@ -703,7 +724,7 @@ export function buildProjectSwitcherTreeModel(
 
 function toRetainedWorkbenchElement(
 	record: NonNullable<IHucodeHostedWorkspaceState['retainedWorkbenches']>[number],
-	options: IProjectSwitcherTreeModelOptions,
+	options: IProjectSwitcherTreeModelInput,
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
 	const presentation = getRetainedWorkbenchPresentation(
@@ -711,10 +732,8 @@ function toRetainedWorkbenchElement(
 		options.getPathLabel
 	);
 	const worktreePath = presentation.path;
-	const instance = options.hostedWorkspaceState.instances.find(candidate =>
-		pathsEqual(candidate.worktreePath, worktreePath)
-	);
-	const desktopOwnership = getDesktopOwnership(worktreePath, options);
+	const instance = options.instancesByPath.get(worktreePath);
+	const desktopOwnership = options.ownershipsByPath.get(worktreePath);
 	const state = instance?.state ?? (record.folderStatus === 'missing'
 		? 'missing'
 		: record.desiredState === 'loaded' ? 'dormant' : 'unloaded');
@@ -785,7 +804,7 @@ function toProjectElement(
 	worktrees: readonly WorktreeRecord[],
 	missingHostedInstances: readonly IHucodeHostedWorkbenchInstance[],
 	section: ProjectSwitcherSection,
-	options: IProjectSwitcherTreeModelOptions,
+	options: IProjectSwitcherTreeModelInput,
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
 	const rootUri = URI.revive(project.rootUri);
@@ -860,14 +879,13 @@ function toWorktreeElement(
 	project: ProjectRecord,
 	worktree: WorktreeRecord,
 	section: ProjectSwitcherSection,
-	options: IProjectSwitcherTreeModelOptions,
+	options: IProjectSwitcherTreeModelInput,
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
-	const hostedWorkbenchInstance = getHostedWorkbenchInstance(
-		worktree.path,
-		options
-	);
-	const desktopOwnership = getDesktopOwnership(worktree.path, options);
+	const hostedWorkbenchInstance = options.isOmniWindow
+		? options.instancesByPath.get(worktree.path)
+		: undefined;
+	const desktopOwnership = options.ownershipsByPath.get(worktree.path);
 	const isActive = typeof options.activeWorktreePath === 'string' &&
 		pathsEqual(options.activeWorktreePath, worktree.path);
 	const worktreeLabel = getWorktreeDisplayLabel(worktree);
@@ -930,7 +948,7 @@ function toMissingWorktreeElement(
 	project: ProjectRecord,
 	hostedWorkbenchInstance: IHucodeHostedWorkbenchInstance,
 	section: ProjectSwitcherSection,
-	options: IProjectSwitcherTreeModelOptions,
+	options: IProjectSwitcherTreeModelInput,
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
 	const isActive = typeof options.activeWorktreePath === 'string' &&
@@ -965,9 +983,8 @@ function toMissingWorktreeElement(
 		unsavedEdits: getUnsavedEdits(
 			hostedWorkbenchInstance.worktreePath,
 			hostedWorkbenchInstance,
-			getDesktopOwnership(
-				hostedWorkbenchInstance.worktreePath,
-				options
+			options.ownershipsByPath.get(
+				hostedWorkbenchInstance.worktreePath
 			)?.location,
 			options
 		),
@@ -980,7 +997,7 @@ function getUnsavedEdits(
 	path: string,
 	instance: IHucodeHostedWorkbenchInstance | undefined,
 	ownership: 'this-omni' | 'another-omni' | 'regular' | undefined,
-	options: IProjectSwitcherTreeModelOptions
+	options: IProjectSwitcherTreeModelInput
 ): ProjectSwitcherUnsavedEdits | undefined {
 	if (!options.isOmniWindow || ownership === 'another-omni' ||
 		ownership === 'regular') {
@@ -999,28 +1016,6 @@ function combineUnsavedEdits(
 		? 'live'
 		: children.find(child => child.element.unsavedEdits)
 			?.element.unsavedEdits;
-}
-
-function getHostedWorkbenchInstance(
-	worktreePath: string,
-	options: IProjectSwitcherTreeModelOptions
-): IHucodeHostedWorkbenchInstance | undefined {
-	if (!options.isOmniWindow) {
-		return undefined;
-	}
-
-	return options.hostedWorkspaceState.instances.find(instance =>
-		pathsEqual(instance.worktreePath, worktreePath)
-	);
-}
-
-function getDesktopOwnership(
-	worktreePath: string,
-	options: IProjectSwitcherTreeModelOptions
-) {
-	return options.hostedWorkspaceState.desktopOwnerships?.find(ownership =>
-		pathsEqual(ownership.worktreePath, worktreePath)
-	);
 }
 
 function getOwnershipTooltip(
@@ -1046,7 +1041,7 @@ function getOwnershipTooltip(
 
 function getMissingHostedWorkbenchInstances(
 	project: ProjectRecord,
-	options: IProjectSwitcherTreeModelOptions
+	options: IProjectSwitcherTreeModelInput
 ): readonly IHucodeHostedWorkbenchInstance[] {
 	if (!options.isOmniWindow) {
 		return [];

@@ -2178,8 +2178,17 @@ suite('WebHucodeShellService', () => {
 			await record('same document');
 			await reconnected.shell.publishUnsavedEdits!(false);
 			await record('clean');
-			connect('document-b', 1);
+			const nextDocument = connect('document-b', 1);
 			await record('new document');
+			await nextDocument.shell.publishUnsavedEdits!(true);
+			await record('new document dirty');
+			await crashConnectedInstance(
+				service,
+				nextDocument.workbench,
+				browser.windowId,
+				activeInstanceId
+			);
+			await record('crashed');
 
 			assert.deepStrictEqual(steps, {
 				dirty: [true, 1],
@@ -2187,6 +2196,8 @@ suite('WebHucodeShellService', () => {
 				'same document': [true],
 				clean: [false],
 				'new document': [undefined],
+				'new document dirty': [true],
+				crashed: [undefined],
 			});
 		});
 

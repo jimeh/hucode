@@ -5,6 +5,7 @@
 
 import { raceTimeout } from '../../base/common/async.js';
 import { Event } from '../../base/common/event.js';
+import { equals } from '../../base/common/objects.js';
 import { IOmniWorkspaceRestoreEntry } from
 	'../../platform/window/common/window.js';
 import {
@@ -419,6 +420,25 @@ export function createHostedWorkspaceRestoreEntries<
 			};
 		})
 		.sort(compareByLastActiveDescending);
+}
+
+/**
+ * Compares two states of a shell without the given properties of its
+ * workbenches.
+ */
+export function equalHostedWorkspaceStates(
+	a: IHucodeHostedWorkspaceState,
+	b: IHucodeHostedWorkspaceState,
+	ignored: readonly (keyof IHucodeHostedWorkbenchInstance)[] = []
+): boolean {
+	const toComparable = (state: IHucodeHostedWorkspaceState) => ({
+		...state,
+		instances: state.instances.map(instance => ({
+			...instance,
+			...Object.fromEntries(ignored.map(key => [key, undefined])),
+		})),
+	});
+	return equals(toComparable(a), toComparable(b));
 }
 
 /**

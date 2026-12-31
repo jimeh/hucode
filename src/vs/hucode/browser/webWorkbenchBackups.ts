@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { coalesce } from '../../base/common/arrays.js';
-import { Limiter } from '../../base/common/async.js';
+import { Limiter, Promises } from '../../base/common/async.js';
 import { Schemas } from '../../base/common/network.js';
 import { joinPath } from '../../base/common/resources.js';
 import { URI } from '../../base/common/uri.js';
@@ -54,7 +54,9 @@ export async function getWebFoldersWithBackups(
 	);
 	const limiter = new Limiter<string | undefined>(MAX_PARALLEL_LOOKUPS);
 	try {
-		return coalesce(await Promise.all(folderPaths.map(folderPath => {
+		// After a failure, wait for the other reads too. Otherwise they would
+		// overlap with those of the next lookup.
+		return coalesce(await Promises.settled(folderPaths.map(async folderPath => {
 			const { id } = getSingleFolderWorkspaceIdentifier(
 				toFolderUri(folderPath, remoteAuthority)
 			);

@@ -14,6 +14,8 @@ import {
 } from '../../../../platform/projectManager/common/projectManager.js';
 import { IHucodeHostedWorkspaceState } from
 	'../../../common/omniWindow.js';
+import { PathIndex } from
+	'../../../common/projectSwitcher/pathIndex.js';
 import {
 	applyOmniSectionCollapseChange,
 	buildProjectSwitcherTreeModel,
@@ -238,6 +240,91 @@ suite('ProjectSwitcherTreeModel', () => {
 			},
 			regular: {},
 		});
+	});
+
+	test('finds the entry with exactly the path before one in another case', () => {
+		const paths = ['/repo/foo', '/repo/Foo', '/repo/BAR', '/repo/Bar', '/K'];
+		const find = (ignoreCase: boolean) => {
+			const index = new PathIndex(
+				[...paths, '/repo/Foo'].map((path, order) => ({ path, order })),
+				entry => entry.path,
+				ignoreCase
+			);
+			return Object.fromEntries([
+				'/repo/foo', '/repo/Foo', '/repo/FOO', '/repo/bar', '/repo', '/\u212a',
+			].map(path => [path, index.get(path)?.order]));
+		};
+
+		assert.deepStrictEqual({
+			ignoringCase: find(true),
+			respectingCase: find(false),
+		}, {
+			ignoringCase: {
+				'/repo/foo': 0,
+				'/repo/Foo': 1,
+				'/repo/FOO': 0,
+				'/repo/bar': 2,
+				'/repo': undefined,
+				'/\u212a': 4, // Kelvin sign, which `equalsIgnoreCase` accepts too
+			},
+			respectingCase: {
+				'/repo/foo': 0,
+				'/repo/Foo': 1,
+				'/repo/FOO': undefined,
+				'/repo/bar': undefined,
+				'/repo': undefined,
+				'/\u212a': undefined,
+			},
+		});
+	});
+
+	test('rows that differ only in case each show their own workbench', () => {
+		const model = buildProjectSwitcherTreeModel({
+			projects: [createProject({
+				id: 'repo',
+				worktrees: [
+					createWorktree('/repo/Foo'),
+					createWorktree('/repo/foo'),
+				],
+			})],
+			collapsedProjectIds: new Set(),
+			getPathLabel: path => path,
+			isOmniWindow: true,
+			hostedWorkspaceState: {
+				...createHostedState({
+					instances: ['/repo/foo', '/repo/Foo', '/bar', '/Bar'].map(
+						(worktreePath, index) => ({
+							instanceId: `instance:${worktreePath}`,
+							projectId: 'other',
+							worktreePath,
+							state: 'loaded' as const,
+							visible: false,
+							focused: false,
+							hasUnsavedEdits: index % 2 === 0,
+						})
+					),
+				}),
+				retainedWorkbenches: [
+					retained('Bar', '/Bar', 0),
+					retained('bar', '/bar', 1),
+				],
+			},
+		});
+
+		assert.deepStrictEqual(flatten(model.roots).flatMap(({ element }) =>
+			isWorktreeItem(element) || isRetainedWorkbenchItem(element)
+				? [[
+					element.worktreePath,
+					element.hostedWorkbenchInstanceId,
+					element.unsavedEdits,
+				]]
+				: []
+		), [
+			['/Bar', 'instance:/Bar', undefined],
+			['/bar', 'instance:/bar', 'live'],
+			['/repo/Foo', 'instance:/repo/Foo', undefined],
+			['/repo/foo', 'instance:/repo/foo', 'live'],
+		]);
 	});
 
 	test('ignores transient section collapse changes during tree sync', () => {

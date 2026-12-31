@@ -348,6 +348,9 @@ suite('Remove Worktree', () => {
 				reports: { [path]: false },
 				backups: [path],
 			}),
+			liveCleanInThisCase: await check({
+				reports: { [path.toUpperCase()]: true, [path]: false },
+			}),
 			noReport: await check({
 				reports: { [path]: undefined },
 				backups: [path],
@@ -362,6 +365,7 @@ suite('Remove Worktree', () => {
 		}, {
 			liveUnsaved: [true],
 			liveClean: [false],
+			liveCleanInThisCase: [false],
 			noReport: [true, lookup],
 			notHosted: [true, lookup],
 			nothing: [false, lookup],

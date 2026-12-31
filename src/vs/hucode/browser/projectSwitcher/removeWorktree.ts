@@ -18,6 +18,7 @@ import type {
 } from '../../../platform/projectManager/common/projectManager.js';
 import type { IHucodeShellControllerService } from
 	'../../../platform/window/common/hucodeShellControllerService.js';
+import { PathIndex } from '../../common/projectSwitcher/pathIndex.js';
 import { pathsEqual } from './projectSwitcherCommon.js';
 
 type DeleteWorktreeAction = 'delete' | 'force';
@@ -50,9 +51,10 @@ export async function hasUnsavedWorktreeEdits(
 ): Promise<boolean> {
 	try {
 		const { instances } = await shellService.getState();
-		const reported = instances.find(instance =>
-			pathsEqual(instance.worktreePath, worktreePath)
-		)?.hasUnsavedEdits;
+		const reported = new PathIndex(
+			instances,
+			instance => instance.worktreePath
+		).get(worktreePath)?.hasUnsavedEdits;
 		return reported ??
 			(await shellService.getWorkbenchesWithBackups([worktreePath]))
 				.length > 0;

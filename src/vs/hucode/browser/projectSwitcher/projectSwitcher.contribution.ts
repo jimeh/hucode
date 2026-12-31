@@ -31,7 +31,6 @@ import {
 import { Codicon } from '../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { equals } from '../../../base/common/objects.js';
 import { basename } from '../../../base/common/path.js';
 import { isWeb } from '../../../base/common/platform.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
@@ -139,6 +138,9 @@ import {
 	sortProjectSwitcherNavigationHistory,
 } from
 	'../../common/projectSwitcher/switchProjectWorktreeModel.js';
+import { equalHostedWorkspaceStates } from
+	'../../common/hostedWorkspaceState.js';
+import { PathIndex } from '../../common/projectSwitcher/pathIndex.js';
 import {
 	applyOmniSectionCollapseChange,
 	buildProjectSwitcherTreeModel,
@@ -1335,26 +1337,6 @@ export class ProjectSwitcherDragAndDrop
 	}
 }
 
-function hasSameProjectSwitcherHostedWorkspaceState(
-	previous: IHucodeHostedWorkspaceState,
-	next: IHucodeHostedWorkspaceState,
-	ignoreUnsavedEdits = false
-): boolean {
-	// ProjectSwitcher does not render hosted focus. If it starts doing so,
-	// stop ignoring `focused` here or update this comparison accordingly.
-	const toComparable = (state: IHucodeHostedWorkspaceState) => ({
-		...state,
-		instances: state.instances.map(instance => ({
-			...instance,
-			focused: undefined,
-			hasUnsavedEdits: ignoreUnsavedEdits
-				? undefined
-				: instance.hasUnsavedEdits,
-		})),
-	});
-	return equals(toComparable(previous), toComparable(next));
-}
-
 export class ProjectSwitcherWidget extends Disposable {
 	private tree: WorkbenchObjectTree<ProjectSwitcherItem, void> | undefined;
 	private viewItemContext:
@@ -1403,6 +1385,8 @@ export class ProjectSwitcherWidget extends Disposable {
 	private pendingSidebarUnload: PendingSidebarUnload | undefined;
 	private pendingSidebarUnloadRevealInstanceId: string | undefined;
 	private readonly backups: ProjectSwitcherBackups | undefined;
+	/** On the web, another browser tab can host the same folders. */
+	private readonly canShareFoldersWithOtherShells = isWeb;
 
 	constructor(
 		@IInstantiationService
@@ -1504,8 +1488,7 @@ export class ProjectSwitcherWidget extends Disposable {
 			}));
 			this._register(this.hostService.onDidChangeFocus(focused => {
 				if (focused) {
-					if (isWeb) {
-						// Another browser tab can host the same folders.
+					if (this.canShareFoldersWithOtherShells) {
 						this.backups?.refresh();
 					}
 					void this.refreshProjectsIfStale();
@@ -2202,13 +2185,15 @@ export class ProjectSwitcherWidget extends Disposable {
 		const previousCurrentWorktreeItemId =
 			this.getCurrentWorktreeItem()?.id;
 		this.omniHostedWorkspaceState = state;
-		if (hasSameProjectSwitcherHostedWorkspaceState(previousState, state)) {
+		// ProjectSwitcher does not render hosted focus. If it starts doing so,
+		// stop ignoring `focused` here.
+		if (equalHostedWorkspaceStates(previousState, state, ['focused'])) {
 			return;
 		}
-		if (hasSameProjectSwitcherHostedWorkspaceState(
+		if (equalHostedWorkspaceStates(
 			previousState,
 			state,
-			true
+			['focused', 'hasUnsavedEdits']
 		)) {
 			// Edits and saves must not query Git or move the selection.
 			this.renderProjects(this.projects);
@@ -2285,9 +2270,10 @@ export class ProjectSwitcherWidget extends Disposable {
 			return undefined;
 		}
 
-		return this.omniHostedWorkspaceState.instances.find(instance =>
-			pathsEqual(instance.worktreePath, worktreePath)
-		);
+		return new PathIndex(
+			this.omniHostedWorkspaceState.instances,
+			instance => instance.worktreePath
+		).get(worktreePath);
 	}
 
 	private async unloadFromSidebar(

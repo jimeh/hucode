@@ -4278,12 +4278,17 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const instance = instanceId === undefined
 			? this.getActiveInstance()
 			: this.instancesById.get(instanceId);
-		if (instance) {
+		if (!instance) {
+			return;
+		}
+		const isInGivenState = () => instanceId === undefined ||
+			instance.state === 'active' || instance.state === 'loaded';
+		// Check before the reload is queued as well. Otherwise a request for a
+		// workbench that is still loading reloads it once more afterwards.
+		if (isInGivenState()) {
 			await this.reloadInstance(
 				instance,
-				() => this.isCurrentInstance(instance) &&
-					(instanceId === undefined ||
-						instance.state === 'active' || instance.state === 'loaded')
+				() => this.isCurrentInstance(instance) && isInGivenState()
 			);
 		}
 	}

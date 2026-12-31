@@ -8778,6 +8778,35 @@ suite('ResidentHostedWorkspacesController', () => {
 			});
 		});
 
+		test('a reload by id that arrives while the workbench loads is dropped',
+			async () => {
+				const harness = createController();
+				await openWorkbenches(harness, 'alpha', 'bravo');
+				const { controller } = harness;
+				await controller.reloadWorkspace('instance-1');
+				const held = holdPreparations(harness, 1);
+				const suspending = controller.suspendWorkspace('instance-2');
+				const preparation = await held.next();
+
+				// The suspend holds back every operation that is queued now.
+				const whileLoading = controller.reloadWorkspace('instance-1');
+				controller.notifyHostedWorkspaceReady('instance-1');
+				const loaded = statesOf(harness);
+				held.accept(preparation);
+				await Promise.all([suspending, whileLoading]);
+
+				assert.deepStrictEqual({
+					loaded,
+					states: statesOf(harness),
+					reloads: harness.viewFactory.views[0].rawWebContents
+						.reloadCalls.length,
+				}, {
+					loaded: { alpha: 'loaded', bravo: 'active' },
+					states: { alpha: 'active', bravo: 'dormant' },
+					reloads: 1,
+				});
+			});
+
 		test('a vetoed or failed reload keeps the workbench running', async () => {
 			const harness = createController();
 			const [alpha] = await openWorkbenches(harness, 'alpha');

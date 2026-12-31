@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { Schemas } from '../../../base/common/network.js';
 import { joinPath } from '../../../base/common/resources.js';
@@ -112,5 +113,44 @@ suite('getWebFoldersWithBackups', () => {
 				joinPath(backupsOf('/requested'), Schemas.file).path,
 			],
 		});
+	});
+
+	test('fails only after every read has ended', async () => {
+		const fileService = createFileService();
+		for (const path of ['/unreadable', '/slow']) {
+			await fileService.writeFile(
+				joinPath(backupsOf(path), Schemas.file, '1'),
+				VSBuffer.fromString('content')
+			);
+		}
+		const slowRead = new DeferredPromise<void>();
+		const events: string[] = [];
+		const lookup = getWebFoldersWithBackups(
+			{
+				resolve: (async (resource: URI) => {
+					if (resource.path === backupsOf('/unreadable').path) {
+						events.push('read failed');
+						throw new Error('unreadable');
+					}
+					if (resource.path === backupsOf('/slow').path) {
+						await slowRead.p;
+						events.push('slow read ended');
+					}
+					return fileService.resolve(resource);
+				}) as FileService['resolve'],
+			},
+			home,
+			['/unreadable', '/slow'],
+			authority
+		).catch((error: Error) => events.push(`lookup: ${error.message}`));
+		await timeout(0); // lets a lookup that does not wait reject
+		void slowRead.complete();
+		await lookup;
+
+		assert.deepStrictEqual(events, [
+			'read failed',
+			'slow read ended',
+			'lookup: unreadable',
+		]);
 	});
 });

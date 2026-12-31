@@ -3295,6 +3295,7 @@ suite('ProjectSwitcherContribution', () => {
 		const stateChanges = disposables.add(
 			new Emitter<IHucodeHostedWorkspaceState>()
 		);
+		const focusChanges = disposables.add(new Emitter<boolean>());
 		const commandService = {} as ICommandService;
 		let tree: ObjectTree<ProjectSwitcherItem, void> | undefined;
 		const instantiationService = {
@@ -3382,7 +3383,7 @@ suite('ProjectSwitcherContribution', () => {
 					return paths.filter(path => options.backups.includes(path));
 				},
 			} as unknown as IHucodeShellControllerService,
-			{ onDidChangeFocus: Event.None } as unknown as IHostService,
+			{ onDidChangeFocus: focusChanges.event } as unknown as IHostService,
 			{ getUriLabel: (uri: URI) => uri.path } as unknown as ILabelService,
 			{
 				onDidChangeConfiguration: Event.None,
@@ -3402,6 +3403,12 @@ suite('ProjectSwitcherContribution', () => {
 			container,
 			calls,
 			stateChanges,
+			focusChanges,
+			setCanShareFoldersWithOtherShells: (value: boolean) => Reflect.set(
+				widget,
+				'canShareFoldersWithOtherShells',
+				value
+			),
 			item: (label: string) => {
 				const items = Reflect.get(widget, 'itemsById') as
 					ReadonlyMap<string, ProjectSwitcherItem>;
@@ -3578,6 +3585,34 @@ suite('ProjectSwitcherContribution', () => {
 			before: {},
 			calls: [],
 			after: ['live'],
+		});
+	});
+
+	test('looks up backups when a shell in the browser gets focus', async () => {
+		const { calls, focusChanges, setCanShareFoldersWithOtherShells } =
+			await renderOmniTreeWidget({
+				projects: [projectRecord({
+					worktrees: [worktreeRecord('/repo/feature', 'feature')],
+				})],
+				state: hostedStateWithInstance({ worktreePath: '/repo/feature' }),
+				backups: [],
+			});
+		const seen: Record<string, string[]> = {};
+		for (const isWeb of [true, false]) {
+			setCanShareFoldersWithOtherShells(isWeb);
+			for (const focused of [false, true]) {
+				calls.length = 0;
+				focusChanges.fire(focused);
+				await timeout(0); // the fake services answer without a delay
+				seen[`${isWeb ? 'web' : 'desktop'} ${focused}`] = [...calls];
+			}
+		}
+
+		assert.deepStrictEqual(seen, {
+			'web false': [],
+			'web true': ['lookup:/repo/feature'],
+			'desktop false': [],
+			'desktop true': [],
 		});
 	});
 
