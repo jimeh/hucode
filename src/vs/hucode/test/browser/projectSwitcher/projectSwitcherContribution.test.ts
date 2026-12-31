@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import {
+	IListVirtualDelegate,
 	ListDragOverEffectPosition,
 	ListDragOverEffectType,
 } from '../../../../base/browser/ui/list/list.js';
@@ -12,6 +13,8 @@ import { addDisposableListener, getWindowId } from
 	'../../../../base/browser/dom.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from
 	'../../../../base/browser/ui/list/listView.js';
+import { IObjectTreeOptions, ObjectTree } from
+	'../../../../base/browser/ui/tree/objectTree.js';
 import { ITreeNode } from '../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -1625,6 +1628,7 @@ suite('ProjectSwitcherContribution', () => {
 				setHostedWorkbenchRestorePolicy: async () => undefined,
 				getState: () =>
 					new Promise<IHucodeHostedWorkspaceState>(() => undefined),
+				getWorkbenchesWithBackups: async () => [],
 			} as unknown as IHucodeShellControllerService,
 			{
 				onDidChangeFocus: (listener: (focused: boolean) => void) => {
@@ -2553,6 +2557,78 @@ suite('ProjectSwitcherContribution', () => {
 			assert.deepStrictEqual(unloadedItems, [worktree, workbench]);
 		});
 
+	test('offers Reload above Suspend for loaded rows and targets that workbench',
+		async () => {
+			const calls: string[] = [];
+			const errors: unknown[] = [];
+			const states = [
+				'active', 'loaded', 'loading', 'dormant', 'crashed', undefined,
+			] as const;
+			const getContextActions = Reflect.get(
+				ProjectSwitcherWidget.prototype,
+				'getContextActions'
+			) as (this: object, item: ProjectSwitcherItem) => readonly {
+				readonly label: string;
+				run(): Promise<void>;
+			}[];
+			const offered: Record<string, string[]> = {};
+			for (const state of states) {
+				const instanceId = state && `instance-${state}`;
+				const host = prototypeHost(ProjectSwitcherWidget.prototype, {
+					getHostedWorkbenchInstance: () => state && {
+						instanceId,
+						worktreePath: '/repo/feature',
+						state,
+						visible: false,
+						focused: false,
+					},
+					shellService: {
+						reloadWorkspace: async (id?: string) => {
+							calls.push(`${state}:${id}`);
+							throw new Error('shell is gone');
+						},
+					},
+					notificationService: {
+						error: (error: unknown) => errors.push(error),
+					},
+				});
+				for (const [name, item] of Object.entries({
+					worktree: worktreeItem(),
+					missing: worktreeItem({ missingGitWorktree: true }),
+					workbench: retainedWorkbenchItem({
+						hostedWorkbenchInstanceId: instanceId,
+						hostedWorkbenchState: state ?? 'unloaded',
+					}),
+				})) {
+					const actions = getContextActions.call(host, item);
+					const index = actions.findIndex(
+						action => action.label.startsWith('Reload'));
+					if (index < 0) {
+						continue;
+					}
+					offered[`${name} ${state}`] = actions
+						.slice(index, index + 2).map(action => action.label);
+					await actions[index].run();
+				}
+			}
+
+			assert.deepStrictEqual({ offered, calls, errors }, {
+				offered: {
+					'worktree active': ['Reload', 'Suspend Worktree'],
+					'workbench active': ['Reload Workbench', 'Suspend Workbench'],
+					'worktree loaded': ['Reload', 'Suspend Worktree'],
+					'workbench loaded': ['Reload Workbench', 'Suspend Workbench'],
+				},
+				calls: [
+					'active:instance-active',
+					'active:instance-active',
+					'loaded:instance-loaded',
+					'loaded:instance-loaded',
+				],
+				errors: new Array(4).fill('shell is gone'),
+			});
+		});
+
 	test('opens the context-menu worktree in a new window, not the focused row',
 		async () => {
 			const alpha = worktreeItem({ worktreePath: '/repo/alpha' });
@@ -3153,6 +3229,246 @@ suite('ProjectSwitcherContribution', () => {
 			last: { worktreePath: '/new' },
 			index: 99,
 			newCount: 1,
+		});
+	});
+
+	/** Renders an Omni widget with a real tree over the given shell state. */
+	async function renderOmniTreeWidget(options: {
+		readonly projects: readonly ProjectRecord[];
+		readonly state: IHucodeHostedWorkspaceState;
+		readonly backups: readonly string[];
+	}) {
+		const calls: string[] = [];
+		const stateChanges = disposables.add(
+			new Emitter<IHucodeHostedWorkspaceState>()
+		);
+		const commandService = {} as ICommandService;
+		let tree: ObjectTree<ProjectSwitcherItem, void> | undefined;
+		const instantiationService = {
+			createInstance: (ctor: unknown, ...args: unknown[]) => {
+				if (ctor === ProjectSwitcherRenderer) {
+					return new ProjectSwitcherRenderer(
+						args[0] as () => 'compact',
+						args[1] as () => boolean,
+						args[2] as () => Promise<void>,
+						commandService
+					);
+				}
+				if (ctor === WorkbenchObjectTree) {
+					const created = new ObjectTree<ProjectSwitcherItem, void>(
+						args[0] as string,
+						args[1] as HTMLElement,
+						args[2] as IListVirtualDelegate<ProjectSwitcherItem>,
+						args[3] as ProjectSwitcherRenderer[],
+						{
+							...args[4] as IObjectTreeOptions<
+								ProjectSwitcherItem, void>,
+							dnd: undefined,
+						}
+					);
+					for (const method of ['setSelection', 'reveal'] as const) {
+						const original = created[method].bind(created) as
+							(...values: unknown[]) => void;
+						Reflect.set(created, method, (...values: unknown[]) => {
+							calls.push(method);
+							original(...values);
+						});
+					}
+					tree = created;
+					return Object.assign(created, {
+						contextKeyService: {
+							createKey: () => ({ set: () => undefined }),
+						},
+						onDidOpen: Event.None,
+					});
+				}
+				return {};
+			},
+		};
+		const widget = disposables.add(new ProjectSwitcherWidget(
+			instantiationService as never,
+			{} as never,
+			{
+				createKey: () => ({ set: () => undefined }),
+			} as unknown as IContextKeyService,
+			{
+				onDidChangeProjects: Event.None,
+				onDidChangeGitWorktreeTargets: Event.None,
+				getProjects: async () => options.projects,
+				setGitWorktreeTargets: async () => {
+					calls.push('git');
+					return [];
+				},
+				clearGitWorktreeTargets: async () => undefined,
+				setLastActiveWorktree: async () => {
+					calls.push('setLastActiveWorktree');
+				},
+			} as unknown as IProjectManagerService,
+			{
+				onDidChangeWorkspaceFolders: Event.None,
+				onDidChangeWorkbenchState: Event.None,
+				getWorkbenchState: () => WorkbenchState.EMPTY,
+			} as unknown as IWorkspaceContextService,
+			{
+				error: (error: unknown) => assert.fail(String(error)),
+			} as unknown as INotificationService,
+			commandService,
+			{
+				get: () => undefined,
+				store: () => undefined,
+			} as unknown as IStorageService,
+			{ isOmniWindow: true } as IWorkbenchEnvironmentService,
+			{
+				onDidChangeState: stateChanges.event,
+				setProjectSwitcherNavigationState: async () => undefined,
+				setProjectSwitcherSectionOrder: async () => undefined,
+				setHostedWorkbenchRestorePolicy: async () => undefined,
+				getState: async () => options.state,
+				getWorkbenchesWithBackups: async (paths: readonly string[]) => {
+					calls.push(`lookup:${paths.join()}`);
+					return paths.filter(path => options.backups.includes(path));
+				},
+			} as unknown as IHucodeShellControllerService,
+			{ onDidChangeFocus: Event.None } as unknown as IHostService,
+			{ getUriLabel: (uri: URI) => uri.path } as unknown as ILabelService,
+			{
+				onDidChangeConfiguration: Event.None,
+				getValue: () => undefined,
+			} as unknown as IConfigurationService,
+			{ warn: (value: unknown) => assert.fail(String(value)) } as never,
+		));
+		const container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		widget.render(container);
+		widget.layout(300, 600);
+		await timeout(0); // the fake services answer without a delay
+		assert.ok(tree);
+		return {
+			tree,
+			calls,
+			stateChanges,
+			item: (label: string) => {
+				const items = Reflect.get(widget, 'itemsById') as
+					ReadonlyMap<string, ProjectSwitcherItem>;
+				const item = [...items.values()].find(
+					candidate => candidate.label === label);
+				assert.ok(item);
+				return item;
+			},
+			/** Marked rows, with their tooltip and accessible name. */
+			marks: () => Object.fromEntries([...container.querySelectorAll(
+				'.monaco-list-row'
+			)].flatMap(row => {
+				const dot = row.querySelector<HTMLElement>(
+					'.hucode-project-switcher-unsaved-dot')!;
+				const item = row.querySelector<HTMLElement>(
+					'.hucode-project-switcher-item')!;
+				assert.strictEqual(dot, item.lastElementChild);
+				const label = row.querySelector(
+					'.hucode-project-switcher-label')!.textContent!;
+				return dot.hidden && !/unsaved/i.test(
+					item.title + row.getAttribute('aria-label'))
+					? []
+					: [[label, [
+						dot.hidden,
+						item.title,
+						row.getAttribute('aria-label'),
+					]]];
+			})),
+		};
+	}
+
+	test('marks rows with unsaved edits, and groups only while collapsed',
+		async () => {
+			const project = projectRecord({
+				worktrees: [
+					worktreeRecord('/repo/live', 'live'),
+					worktreeRecord('/repo/backup', 'backup'),
+					worktreeRecord('/repo/clean', 'clean'),
+				],
+			});
+			const state = hostedStateWithInstance({
+				worktreePath: '/repo/live',
+				hasUnsavedEdits: true,
+			});
+			const { tree, marks, item } = await renderOmniTreeWidget({
+				projects: [project],
+				state,
+				backups: ['/repo/backup'],
+			});
+			const expanded = marks();
+			tree.setFocus([item('repo')]);
+			tree.collapse(item('repo'));
+			const projectCollapsed = marks();
+			const focused = tree.getFocus().map(element => element?.label);
+			tree.expand(item('repo'));
+			const expandedAgain = marks();
+			tree.collapse(item('Projects'));
+
+			assert.deepStrictEqual({
+				expanded,
+				projectCollapsed,
+				focused,
+				expandedAgain,
+				sectionCollapsed: marks(),
+			}, {
+				expanded: {
+					live: [
+						false,
+						'/repo/live\nUnsaved edits',
+						'live, /repo/live, unsaved edits',
+					],
+					backup: [
+						false,
+						'/repo/backup\nUnsaved edits, backed up',
+						'backup, /repo/backup, unsaved edits, backed up',
+					],
+				},
+				projectCollapsed: {
+					repo: [
+						false,
+						'/repo\nUnsaved edits',
+						'repo, /, unsaved edits',
+					],
+				},
+				focused: ['repo'],
+				expandedAgain: expanded,
+				sectionCollapsed: {
+					Projects: [
+						false,
+						'Unsaved edits',
+						'Projects section, unsaved edits',
+					],
+				},
+			});
+		});
+
+	test('an unsaved-edits report only renders', async () => {
+		const project = projectRecord({
+			worktrees: [
+				worktreeRecord('/repo/live', 'live'),
+				worktreeRecord('/repo/other', 'other'),
+			],
+		});
+		const state = (hasUnsavedEdits: boolean) => hostedStateWithInstance({
+			worktreePath: '/repo/live',
+			hasUnsavedEdits,
+		});
+		const { calls, marks, stateChanges } = await renderOmniTreeWidget({
+			projects: [project],
+			state: state(false),
+			backups: [],
+		});
+		const before = marks();
+		calls.length = 0;
+		stateChanges.fire(state(true));
+		await timeout(0); // for the calls that must not come
+
+		assert.deepStrictEqual({ before, calls, after: Object.keys(marks()) }, {
+			before: {},
+			calls: [],
+			after: ['live'],
 		});
 	});
 

@@ -87,6 +87,7 @@ import {
 	IHucodeHostedRestoreCandidate,
 	ResidentHostedWorkspacesController,
 } from './hostedWorkspacesController.js';
+import { getHucodeFoldersWithBackups } from './workbenchBackups.js';
 import { ensureHucodeHostedFolderInCatalog, findHucodeProjectWorktreeByPath } from './omniWorkspaceOpen.js';
 import {
 	HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING,
@@ -596,6 +597,8 @@ export class HucodeShellMainService extends Disposable
 			},
 			publishAppearance: async (current, appearance) =>
 				controller.publishHostedShellAppearance(current, appearance),
+			publishUnsavedEdits: async (current, unsaved) =>
+				controller.publishHostedShellUnsavedEdits(current, unsaved),
 			closeSelf: async current =>
 				await controller.closeHostedShellSelf(current, true) ||
 				this.getKeptHostedShellOutcome(controller, current),
@@ -763,6 +766,8 @@ export class HucodeShellMainService extends Disposable
 			openOnboardingWorkbench: request => this.openOnboardingWorkbench(windowId, request),
 			checkpointOnboarding: record => this.onboarding.checkpoint(record),
 			getState: () => this.getWindowState(windowId),
+			getWorkbenchesWithBackups: folderPaths =>
+				getHucodeFoldersWithBackups(this.backupMainService, folderPaths),
 			// These searches intentionally span windows so existing workbenches are
 			// reused instead of duplicated in the requesting shell.
 			focusHostedWorkspaceByPath: async (path, projectId) => {
@@ -832,7 +837,8 @@ export class HucodeShellMainService extends Disposable
 				this.runKeybindingInWorkspace(windowId, request),
 			triggerPasteInWorkspace: () =>
 				this.triggerPasteInWorkspace(windowId),
-			reloadWorkspace: () => this.reloadWorkspace(windowId),
+			reloadWorkspace: instanceId =>
+				this.reloadWorkspace(windowId, instanceId),
 			toggleWorkspaceDevTools: () =>
 				this.toggleWorkspaceDevTools(windowId),
 			layoutWorkspace: bounds => this.layoutWorkspace(windowId, bounds),
@@ -1699,8 +1705,11 @@ export class HucodeShellMainService extends Disposable
 		return this.getOrCreateController(windowId).runActionInShell(request);
 	}
 
-	async reloadWorkspace(windowId: number): Promise<void> {
-		await this.getOrCreateController(windowId).reloadWorkspace();
+	async reloadWorkspace(
+		windowId: number,
+		instanceId?: string
+	): Promise<void> {
+		await this.getOrCreateController(windowId).reloadWorkspace(instanceId);
 	}
 
 	async toggleWorkspaceDevTools(windowId: number): Promise<boolean> {

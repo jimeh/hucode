@@ -6135,6 +6135,68 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 	});
 
+	test('an unsaved-edits report lasts as long as the document it came from',
+		async () => {
+			const alpha = createWorktree('unsaved-alpha');
+			const { controller, viewFactory, stateChanges } = createController({
+				ids: ['instance-1', 'instance-2'],
+			});
+			const report = () =>
+				controller.getState().instances[0].hasUnsavedEdits;
+			const steps: Record<string, unknown> = {};
+			/** Records the resulting report and how often state was emitted. */
+			const step = async (name: string, run: () => unknown) => {
+				const before = stateChanges.length;
+				const result = await run();
+				steps[name] = [
+					report(),
+					stateChanges.length - before,
+					...(typeof result === 'boolean' ? [result] : []),
+				];
+			};
+			await controller.openAdmittedWorkspace(alpha, 'project-alpha');
+			controller.notifyHostedWorkspaceReady('instance-1');
+			const stale = controller.acquireHostedShellBinding(1)!;
+			let binding = controller.acquireHostedShellBinding(1)!;
+			const { rawWebContents } = viewFactory.views[0];
+
+			await step('stale', () =>
+				controller.publishHostedShellUnsavedEdits(stale, true));
+			await step('dirty', () =>
+				controller.publishHostedShellUnsavedEdits(binding, true));
+			await step('dirty again', () =>
+				controller.publishHostedShellUnsavedEdits(binding, true));
+			await step('new port', () => {
+				binding = controller.acquireHostedShellBinding(1)!;
+			});
+			await step('same document', () =>
+				rawWebContents.startNavigation(true, true));
+			await step('subframe', () =>
+				rawWebContents.startNavigation(false, false));
+			await step('new document', () =>
+				rawWebContents.startNavigation(false, true));
+			await step('new document without a report', () =>
+				rawWebContents.startNavigation(false, true));
+			binding = controller.acquireHostedShellBinding(1)!;
+			await step('clean', () =>
+				controller.publishHostedShellUnsavedEdits(binding, false));
+			await step('crashed', () =>
+				rawWebContents.emit('render-process-gone') && undefined);
+
+			assert.deepStrictEqual(steps, {
+				stale: [undefined, 0, false],
+				dirty: [true, 1, true],
+				'dirty again': [true, 0, true],
+				'new port': [true, 0],
+				'same document': [true, 0],
+				subframe: [true, 0],
+				'new document': [undefined, 1],
+				'new document without a report': [undefined, 0],
+				clean: [false, 1, true],
+				crashed: [undefined, 1],
+			});
+		});
+
 	test('bound focus raises the owner window and keeps focus off the shell',
 		async () => {
 			const alpha = createWorktree('alpha');
@@ -8680,6 +8742,40 @@ suite('ResidentHostedWorkspacesController', () => {
 					states: { [`alpha-${entryPoint}`]: 'loading' },
 				});
 			}
+		});
+
+		test('a reload by id reaches only that loaded workbench', async () => {
+			const harness = createController();
+			const [alpha] = await openWorkbenches(harness, 'alpha', 'bravo');
+			const reloads = () => harness.viewFactory.views.map(
+				view => view.rawWebContents.reloadCalls.length
+			);
+			const seen: Record<string, unknown> = {};
+			for (const [name, instanceId] of [
+				['background', 'instance-1'],
+				['still loading', 'instance-1'],
+				['unknown', 'instance-9'],
+				['active', 'instance-2'],
+			]) {
+				await harness.controller.reloadWorkspace(instanceId);
+				seen[name] = [reloads(), statesOf(harness)];
+			}
+			harness.controller.notifyHostedWorkspaceReady('instance-1');
+			harness.controller.notifyHostedWorkspaceReady('instance-2');
+			await harness.controller.suspendWorkspace('instance-1');
+			const suspended = harness.controller.getState().instances.find(
+				instance => instance.worktreePath === alpha
+			)!;
+			await harness.controller.reloadWorkspace(suspended.instanceId);
+			seen.suspended = [reloads(), statesOf(harness)];
+
+			assert.deepStrictEqual(seen, {
+				background: [[1, 0], { alpha: 'loading', bravo: 'active' }],
+				'still loading': [[1, 0], { alpha: 'loading', bravo: 'active' }],
+				unknown: [[1, 0], { alpha: 'loading', bravo: 'active' }],
+				active: [[1, 1], { alpha: 'loading', bravo: 'loading' }],
+				suspended: [[1, 1], { alpha: 'dormant', bravo: 'active' }],
+			});
 		});
 
 		test('a vetoed or failed reload keeps the workbench running', async () => {

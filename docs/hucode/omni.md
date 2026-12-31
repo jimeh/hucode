@@ -85,6 +85,9 @@ The related actions have deliberately different meanings:
 
 - **Suspend** releases a live renderer while retaining the intent to keep that
   workbench available. It becomes dormant and remains eligible for restoration.
+- **Reload** restarts a loaded workbench from its context menu in the Projects
+  sidebar. Another workbench that you are using stays in front unless the
+  reload has to ask.
 - **Unload** releases the renderer and marks the workbench as explicitly
   unloaded. Its project or catalog entry remains available.
 - **Dismiss** unloads an arbitrary workbench and removes its Workbenches entry.
@@ -98,6 +101,15 @@ Hidden loaded workbenches still use memory and processes. Suspend or unload
 them when fast switching is less important than resource use.
 
 ### Unsaved Edits
+
+The Projects sidebar shows a dot at the end of the row of each workbench with
+unsaved edits. A workbench that is not loaded gets a dimmed dot when its edits
+exist only as a backup, and its tooltip says "Unsaved edits, backed up". A
+collapsed project or section shows a dot for the rows it hides. As in VS Code's
+own indicators, edits that Auto Save writes after a short delay do not count. A
+folder that is open in another desktop window shows no dot here. In the browser,
+backups made in another tab count too, and Hucode notices them when a workbench
+changes state or the Omni shell gets focus.
 
 On desktop, a hosted workbench treats unsaved edits as a regular VS Code window
 does. Each operation backs the edits up or asks, depending on `files.hotExit`:

@@ -44,6 +44,7 @@ interface IHucodeHostedWorkbenchInstance {
 	readonly visible: boolean;
 	readonly focused: boolean;
 	readonly lastActiveAt?: number;
+	readonly hasUnsavedEdits?: boolean;
 }
 
 type ProjectSwitcherOmniSection = 'workbenches' | 'projects';
@@ -144,6 +145,10 @@ export interface IHucodeShellControllerService {
 	/** Persists a validated navigation checkpoint and waits for database acknowledgement. */
 	checkpointOnboarding(record: string): Promise<void>;
 	getState(): Promise<IHucodeHostedWorkspaceState>;
+	/** Returns the given folders that have backed-up unsaved edits. */
+	getWorkbenchesWithBackups(
+		folderPaths: readonly string[]
+	): Promise<readonly string[]>;
 	/**
 	 * Focuses the hosted workbench of a folder, if any. Callers open the folder
 	 * when this returns false, so it also returns true when the folder's row was
@@ -229,7 +234,11 @@ export interface IHucodeShellControllerService {
 		request: INativeRunKeybindingInWindowRequest
 	): Promise<boolean>;
 	triggerPasteInWorkspace(): Promise<boolean>;
-	reloadWorkspace(): Promise<void>;
+	/**
+	 * Reloads one active or loaded workbench. Without an id, it reloads the
+	 * active workbench. An id that is gone or not loaded does nothing.
+	 */
+	reloadWorkspace(instanceId?: string): Promise<void>;
 	toggleWorkspaceDevTools(): Promise<boolean>;
 	layoutWorkspace(bounds: IRectangle): Promise<void>;
 	captureWorkspaceScreenshot(
@@ -249,6 +258,7 @@ export interface IHucodeShellControllerService {
 export const HUCODE_SHELL_CONTROLLER_REMOTE_MEMBERS = Object.freeze([
 	'onDidChangeState',
 	'getState',
+	'getWorkbenchesWithBackups',
 	'focusHostedWorkspaceByPath',
 	'focusNormalWindowByPath',
 	'openWorkspace',
@@ -344,6 +354,8 @@ export function createHucodeShellControllerClient(
 			remote.supportsWorkspaceScreenshotOverlay,
 		onDidChangeState: remote.onDidChangeState,
 		getState: () => remote.getState(),
+		getWorkbenchesWithBackups: folderPaths =>
+			remote.getWorkbenchesWithBackups(folderPaths),
 		focusHostedWorkspaceByPath: (path, projectId) =>
 			remote.focusHostedWorkspaceByPath(path, projectId),
 		focusNormalWindowByPath: path => remote.focusNormalWindowByPath(path),
@@ -391,7 +403,7 @@ export function createHucodeShellControllerClient(
 		runKeybindingInWorkspace: request =>
 			remote.runKeybindingInWorkspace(request),
 		triggerPasteInWorkspace: () => remote.triggerPasteInWorkspace(),
-		reloadWorkspace: () => remote.reloadWorkspace(),
+		reloadWorkspace: instanceId => remote.reloadWorkspace(instanceId),
 		toggleWorkspaceDevTools: () => remote.toggleWorkspaceDevTools(),
 		layoutWorkspace: bounds => remote.layoutWorkspace(bounds),
 		captureWorkspaceScreenshot: (rect, quality) =>

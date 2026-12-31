@@ -140,6 +140,106 @@ suite('ProjectSwitcherTreeModel', () => {
 		});
 	});
 
+	test('marks unsaved edits on rows and combines them for their groups', () => {
+		const instance = (
+			worktreePath: string,
+			state: 'active' | 'loaded' | 'loading' | 'dormant',
+			hasUnsavedEdits?: boolean
+		) => ({
+			instanceId: `instance:${worktreePath}`,
+			projectId: 'mixed',
+			worktreePath,
+			state,
+			visible: false,
+			focused: false,
+			hasUnsavedEdits,
+		});
+		const options = {
+			projects: [
+				createProject({
+					id: 'mixed',
+					worktrees: [
+						createWorktree('/mixed/dirty'),
+						createWorktree('/mixed/clean-with-backup'),
+						createWorktree('/mixed/loading-with-backup'),
+					],
+				}),
+				createProject({
+					id: 'backed-up',
+					worktrees: [
+						createWorktree('/backed-up/closed'),
+						createWorktree('/backed-up/other-omni'),
+						createWorktree('/backed-up/regular'),
+						createWorktree('/backed-up/none'),
+					],
+				}),
+				createProject({
+					id: 'clean',
+					worktrees: [createWorktree('/clean/main')],
+				}),
+			],
+			collapsedProjectIds: new Set<string>(),
+			getPathLabel: (path: string) => path,
+			isOmniWindow: true,
+			hostedWorkspaceState: {
+				...createHostedState({
+					instances: [
+						instance('/mixed/dirty', 'active', true),
+						instance('/mixed/clean-with-backup', 'loaded', false),
+						instance('/mixed/loading-with-backup', 'loading'),
+						instance('/mixed/missing', 'dormant'),
+					],
+				}),
+				retainedWorkbenches: [retained('scratch', '/scratch', 0)],
+				desktopOwnerships: ([
+					['/backed-up/other-omni', 'another-omni'],
+					['/backed-up/regular', 'regular'],
+				] as const).map(([worktreePath, location], index) => ({
+					worktreePath,
+					location,
+					windowId: index + 2,
+					phase: 'live' as const,
+				})),
+			},
+			workbenchesWithBackups: new Set([
+				'/mixed/clean-with-backup',
+				'/mixed/loading-with-backup',
+				'/mixed/missing',
+				'/backed-up/closed',
+				'/backed-up/other-omni',
+				'/backed-up/regular',
+				'/scratch',
+			]),
+		};
+		const marks = (isOmniWindow: boolean) => Object.fromEntries(
+			flatten(buildProjectSwitcherTreeModel({
+				...options,
+				isOmniWindow,
+			}).roots).map(({ element }) => [
+				isWorktreeItem(element) ? element.worktreePath : element.label,
+				element.unsavedEdits,
+			]).filter(([, unsavedEdits]) => unsavedEdits)
+		);
+
+		assert.deepStrictEqual({
+			omni: marks(true),
+			regular: marks(false),
+		}, {
+			omni: {
+				Workbenches: 'backup',
+				scratch: 'backup',
+				Projects: 'live',
+				mixed: 'live',
+				'/mixed/dirty': 'live',
+				'/mixed/loading-with-backup': 'backup',
+				'/mixed/missing': 'backup',
+				'backed-up': 'backup',
+				'/backed-up/closed': 'backup',
+			},
+			regular: {},
+		});
+	});
+
 	test('ignores transient section collapse changes during tree sync', () => {
 		const collapsedSections = new Set(['section:workbenches']);
 

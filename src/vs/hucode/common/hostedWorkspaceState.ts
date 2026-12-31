@@ -29,6 +29,8 @@ export interface IHostedWorkspaceStateEntry {
 	readonly focused: boolean;
 	lastActiveAt?: number;
 	appearance?: IHucodeHostedAppearanceSnapshot;
+	/** Last report of the current document. */
+	hasUnsavedEdits?: boolean;
 }
 
 /**
@@ -434,6 +436,9 @@ export function defaultExternalInstance(
 		focused: entry.focused,
 		lastActiveAt: entry.lastActiveAt,
 		...(entry.appearance ? { appearance: entry.appearance } : {}),
+		...(entry.hasUnsavedEdits === undefined
+			? {}
+			: { hasUnsavedEdits: entry.hasUnsavedEdits }),
 	};
 }
 

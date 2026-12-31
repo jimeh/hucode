@@ -342,6 +342,10 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	}
 
 	getState() { return this.withShell(shell => shell.getState()); }
+	getWorkbenchesWithBackups(folderPaths: readonly string[]) {
+		return this.withShell(shell =>
+			shell.getWorkbenchesWithBackups(folderPaths));
+	}
 	focusHostedWorkspaceByPath(path: string, projectId?: string) {
 		return this.withShellWaitingOnUser(shell =>
 			shell.focusHostedWorkspaceByPath(path, projectId));
@@ -459,8 +463,9 @@ export class DesktopShellControllerServiceAdapter extends Disposable
 	triggerPasteInWorkspace() {
 		return this.withShell(shell => shell.triggerPasteInWorkspace());
 	}
-	reloadWorkspace() {
-		return this.withShellWaitingOnUser(shell => shell.reloadWorkspace());
+	reloadWorkspace(instanceId?: string) {
+		return this.withShellWaitingOnUser(shell =>
+			shell.reloadWorkspace(instanceId));
 	}
 	toggleWorkspaceDevTools() {
 		return this.withShell(shell => shell.toggleWorkspaceDevTools());

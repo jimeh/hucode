@@ -182,6 +182,8 @@ interface IHostedIframeInstance {
 	focused: boolean;
 	lastActiveAt?: number;
 	appearance?: IHucodeHostedAppearanceSnapshot;
+	/** Last report of the current document. */
+	hasUnsavedEdits?: boolean;
 	lifecycleGeneration: number;
 	connection?: IHostedIframeConnection;
 	protocolVersion?: number;
@@ -1962,10 +1964,16 @@ export class WebHucodeShellController extends Disposable
 		return false;
 	}
 
-	async reloadWorkspace(_windowId: number): Promise<void> {
+	async reloadWorkspace(
+		_windowId: number,
+		instanceId?: string
+	): Promise<void> {
 		await this.initialization;
-		const instance = this.getAvailableActiveInstance();
-		if (!instance) {
+		const instance = instanceId === undefined
+			? this.getAvailableActiveInstance()
+			: this.instancesById.get(instanceId);
+		if (!instance || instanceId !== undefined &&
+			instance.state !== 'active' && instance.state !== 'loaded') {
 			return;
 		}
 
@@ -2541,6 +2549,7 @@ export class WebHucodeShellController extends Disposable
 			return;
 		}
 		(instance.retiredBootstrapIds ??= new Set()).add(instance.bootstrapId);
+		instance.hasUnsavedEdits = undefined;
 	}
 
 	/**
@@ -2640,6 +2649,16 @@ export class WebHucodeShellController extends Disposable
 				}
 				instance.appearance = appearance;
 				this.emitState();
+				return true;
+			},
+			publishUnsavedEdits: async (current, unsaved) => {
+				if (!this.isCurrentHostedBinding(instance, current)) {
+					return false;
+				}
+				if (instance.hasUnsavedEdits !== unsaved) {
+					instance.hasUnsavedEdits = unsaved;
+					this.emitState();
+				}
 				return true;
 			},
 			closeSelf: async current => {
@@ -3561,6 +3580,7 @@ export class WebHucodeShellController extends Disposable
 	 */
 	private markInstanceCrashed(instance: IHostedIframeInstance): void {
 		instance.state = 'crashed';
+		instance.hasUnsavedEdits = undefined;
 		const retained = this.retainedWorkbenches.getByUri(
 			URI.file(instance.worktreePath)
 		);

@@ -1,0 +1,116 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Hucode contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { VSBuffer } from '../../../base/common/buffer.js';
+import { Schemas } from '../../../base/common/network.js';
+import { joinPath } from '../../../base/common/resources.js';
+import { URI } from '../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from
+	'../../../base/test/common/utils.js';
+import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from
+	'../../../platform/backup/common/backup.js';
+import { FileService } from '../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from
+	'../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../platform/log/common/log.js';
+import { getSingleFolderWorkspaceIdentifier } from
+	'../../../platform/workspaces/common/workspaceIdentifier.js';
+import { getWebFoldersWithBackups } from '../../browser/webWorkbenchBackups.js';
+
+suite('getWebFoldersWithBackups', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const home = URI.from({ scheme: Schemas.vscodeUserData, path: '/User' });
+	const authority = 'localhost:8080';
+
+	/** The folder in which a workbench of this path keeps its backups. */
+	const backupsOf = (path: string) => joinPath(
+		home,
+		'Backups',
+		getSingleFolderWorkspaceIdentifier(URI.from({
+			scheme: Schemas.vscodeRemote,
+			authority,
+			path,
+		})).id
+	);
+
+	function createFileService(): FileService {
+		const fileService = disposables.add(
+			new FileService(new NullLogService())
+		);
+		disposables.add(fileService.registerProvider(
+			Schemas.vscodeUserData,
+			disposables.add(new InMemoryFileSystemProvider())
+		));
+		return fileService;
+	}
+
+	test('finds only folders that hold a finished backup', async () => {
+		const fileService = createFileService();
+		const paths = ['/none', '/discarded', '/unfinished', '/file', '/untitled'];
+		const lookup = () =>
+			getWebFoldersWithBackups(fileService, home, paths, authority);
+		const withoutBackupsFolder = await lookup();
+
+		await fileService.createFolder(
+			joinPath(backupsOf('/discarded'), Schemas.file)
+		);
+		for (const [path, scheme, name] of [
+			['/unfinished', Schemas.file,
+				`123${WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX}`],
+			['/file', Schemas.file, '123'],
+			['/untitled', Schemas.untitled, '456'],
+		]) {
+			await fileService.writeFile(
+				joinPath(backupsOf(path), scheme, name),
+				VSBuffer.fromString('content')
+			);
+		}
+
+		assert.deepStrictEqual({
+			withoutBackupsFolder,
+			withBackups: await lookup(),
+		}, {
+			withoutBackupsFolder: [],
+			withBackups: ['/file', '/untitled'],
+		});
+	});
+
+	test('reads only the backup folders of the requested paths', async () => {
+		const fileService = createFileService();
+		for (let i = 0; i < 100; i++) {
+			await fileService.writeFile(
+				joinPath(backupsOf(`/other-${i}`), Schemas.file, '1'),
+				VSBuffer.fromString('content')
+			);
+		}
+		await fileService.writeFile(
+			joinPath(backupsOf('/requested'), Schemas.file, '1'),
+			VSBuffer.fromString('content')
+		);
+		const reads: string[] = [];
+
+		const found = await getWebFoldersWithBackups(
+			{
+				resolve: ((resource: URI) => {
+					reads.push(resource.path);
+					return fileService.resolve(resource);
+				}) as FileService['resolve'],
+			},
+			home,
+			['/requested', ...Array.from({ length: 100 }, (_, i) => `/clean-${i}`)],
+			authority
+		);
+
+		assert.deepStrictEqual({ found, reads }, {
+			found: ['/requested'],
+			reads: [
+				joinPath(home, 'Backups').path,
+				backupsOf('/requested').path,
+				joinPath(backupsOf('/requested'), Schemas.file).path,
+			],
+		});
+	});
+});

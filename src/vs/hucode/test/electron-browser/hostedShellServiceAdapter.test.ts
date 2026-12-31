@@ -65,6 +65,10 @@ suite('DesktopHostedShellServiceAdapter', () => {
 					calls.push('appearance');
 					return HucodeHostedShellOperationOutcome.Accepted;
 				},
+				publishUnsavedEdits: async unsaved => {
+					calls.push(`unsaved:${unsaved}`);
+					return HucodeHostedShellOperationOutcome.Accepted;
+				},
 				closeSelf: async () => {
 					calls.push('close');
 					return HucodeHostedShellOperationOutcome.Accepted;
@@ -131,6 +135,10 @@ suite('DesktopHostedShellServiceAdapter', () => {
 				HucodeHostedShellOperationOutcome.Accepted
 			);
 			assert.strictEqual(
+				await adapter.publishUnsavedEdits(true),
+				HucodeHostedShellOperationOutcome.Accepted
+			);
+			assert.strictEqual(
 				await adapter.requestShellAction(HucodeHostedShellAction.AddProject),
 				HucodeHostedShellOperationOutcome.Accepted
 			);
@@ -148,6 +156,7 @@ suite('DesktopHostedShellServiceAdapter', () => {
 			);
 			assert.deepStrictEqual(calls, [
 				'appearance',
+				'unsaved:true',
 				'action:addProject',
 				'paste',
 				'focus:true',

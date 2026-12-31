@@ -9,6 +9,9 @@ import { Emitter } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
+import { IFileService } from '../../../platform/files/common/files.js';
+import { IWorkbenchEnvironmentService } from
+	'../../../workbench/services/environment/common/environmentService.js';
 import {
 	IHucodeHostedWorkspaceState,
 	IHucodeShellService,
@@ -42,13 +45,17 @@ suite('WebShellControllerServiceAdapter', () => {
 					calls.push(`open:${windowId}:${path}:${projectId}`);
 					return initial;
 				},
+				async reloadWorkspace(windowId: number, instanceId?: string) {
+					calls.push(`reload:${windowId}:${instanceId}`);
+				},
 			} as unknown as IHucodeShellService;
-			const adapter = new WebShellControllerServiceAdapter(shell);
+			const adapter = createAdapter(shell);
 			const observed: IHucodeHostedWorkspaceState[] = [];
 			disposables.add(adapter.onDidChangeState(value => observed.push(value)));
 
 			assert.deepStrictEqual(await adapter.getState(), initial);
 			await adapter.openWorkspace('/repo', 'project');
+			await adapter.reloadWorkspace('background');
 			changes.fire({
 				windowId: mainWindow.vscodeWindowId + 1,
 				state: state('other'),
@@ -61,6 +68,7 @@ suite('WebShellControllerServiceAdapter', () => {
 			assert.deepStrictEqual(calls, [
 				`get:${mainWindow.vscodeWindowId}`,
 				`open:${mainWindow.vscodeWindowId}:/repo:project`,
+				`reload:${mainWindow.vscodeWindowId}:background`,
 			]);
 			assert.deepStrictEqual(
 				observed.map(value => value.activeInstanceId),
@@ -83,7 +91,7 @@ suite('WebShellControllerServiceAdapter', () => {
 					return undefined;
 				},
 			} as unknown as IHucodeShellService;
-			const adapter = new WebShellControllerServiceAdapter(shell);
+			const adapter = createAdapter(shell);
 
 			assert.strictEqual(
 				await adapter.prepareWorkspaceForStandaloneOpen({
@@ -95,6 +103,16 @@ suite('WebShellControllerServiceAdapter', () => {
 		}
 	);
 });
+
+function createAdapter(
+	shell: IHucodeShellService
+): WebShellControllerServiceAdapter {
+	return new WebShellControllerServiceAdapter(
+		shell,
+		{} as IFileService,
+		{} as IWorkbenchEnvironmentService
+	);
+}
 
 function state(activeInstanceId: string): IHucodeHostedWorkspaceState {
 	return {

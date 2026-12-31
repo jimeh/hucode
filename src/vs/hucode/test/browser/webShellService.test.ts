@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { getServerProductSegment } from '../../../base/common/network.js';
@@ -2143,6 +2143,51 @@ suite('WebHucodeShellService', () => {
 				)?.appearance,
 				alphaAppearance
 			);
+		});
+
+	test('an unsaved-edits report lasts as long as the document it came from',
+		async () => {
+			const { service, surface, browser } = createService();
+			const { activeInstanceId } = await service.openWorkspace(
+				browser.windowId,
+				'/tmp/unsaved-report'
+			);
+			assert.ok(activeInstanceId);
+			let emitted = 0;
+			disposables.add(service.onDidChangeWindowState(() => emitted++));
+			const steps: Record<string, unknown> = {};
+			const record = async (name: string, ...details: unknown[]) => {
+				const { instances } =
+					await service.getWindowState(browser.windowId);
+				steps[name] = [instances[0].hasUnsavedEdits, ...details];
+			};
+			const connect = (id: string, attempt: number) =>
+				connectCurrentChild(browser, surface, activeInstanceId, {
+					id,
+					attempt,
+				});
+
+			const document = connect('document-a', 1);
+			await timeout(0);
+			emitted = 0;
+			await document.shell.publishUnsavedEdits!(true);
+			await record('dirty', emitted);
+			await document.shell.publishUnsavedEdits!(true);
+			await record('dirty again', emitted);
+			const reconnected = connect('document-a', 2);
+			await record('same document');
+			await reconnected.shell.publishUnsavedEdits!(false);
+			await record('clean');
+			connect('document-b', 1);
+			await record('new document');
+
+			assert.deepStrictEqual(steps, {
+				dirty: [true, 1],
+				'dirty again': [true, 1],
+				'same document': [true],
+				clean: [false],
+				'new document': [undefined],
+			});
 		});
 
 	test('does not register the removed legacy hosted shell channel', async () => {
@@ -4649,6 +4694,49 @@ suite('WebHucodeShellService', () => {
 				'loading'
 			);
 		});
+
+	test('a reload by id reaches only that loaded workbench', async () => {
+		const { service, surface, browser } = createService();
+		const open = async (path: string) => {
+			const state = await service.openWorkspace(browser.windowId, path);
+			const instanceId = state.activeInstanceId!;
+			connectCurrentChild(browser, surface, instanceId);
+			return instanceId;
+		};
+		const background = await open('/tmp/background');
+		const active = await open('/tmp/active');
+		const original = [background, active].map(id => getIframe(surface, id));
+		const replaced = () => [background, active].map(
+			(id, index) => getIframe(surface, id) !== original[index]
+		);
+		const document = connectCurrentChild(browser, surface, background);
+		await document.shell.publishUnsavedEdits!(true);
+
+		await service.reloadWorkspace(browser.windowId, 'unknown');
+		await timeout(0);
+		const afterUnknown = replaced();
+		await service.reloadWorkspace(browser.windowId, background);
+		await waitFor(() => replaced()[0], 'expected the background reload');
+		const replacement = getIframe(surface, background);
+		// It is loading now, so another reload by id does nothing.
+		await service.reloadWorkspace(browser.windowId, background);
+		await timeout(0);
+		const state = await service.getWindowState(browser.windowId);
+
+		assert.deepStrictEqual({
+			afterUnknown,
+			afterBackground: replaced(),
+			reloadedOnce: getIframe(surface, background) === replacement,
+			activeInstanceId: state.activeInstanceId,
+			reports: state.instances.map(instance => instance.hasUnsavedEdits),
+		}, {
+			afterUnknown: [false, false],
+			afterBackground: [true, false],
+			reloadedOnce: true,
+			activeInstanceId: active,
+			reports: [undefined, undefined],
+		});
+	});
 
 	test('rejects Ready from the current iframe until reload replaces it',
 		async () => {

@@ -62,6 +62,7 @@ suite('HucodeHostedShellService', () => {
 			'getNavigationSnapshot',
 			'notifyReady',
 			'publishAppearance',
+			'publishUnsavedEdits',
 			'closeSelf',
 			'reopenSelfInNormalWindow',
 			'reloadSelf',
@@ -115,6 +116,25 @@ suite('HucodeHostedShellService', () => {
 			assert.strictEqual(await client.getNavigationSnapshot!(), undefined);
 			assert.deepStrictEqual(calls, []);
 		});
+
+	test('clients forward the unsaved-edits report', async () => {
+		const calls: unknown[] = [];
+		const client = createHucodeHostedShellClient({
+			call: async <T>(command: string, arg: unknown) => {
+				calls.push([command, arg]);
+				return HucodeHostedShellOperationOutcome.Accepted as T;
+			},
+			listen: () => Event.None,
+		}, HUCODE_HOSTED_SHELL_CAPABILITIES);
+
+		assert.deepStrictEqual({
+			outcome: await client.publishUnsavedEdits!(false),
+			calls,
+		}, {
+			outcome: HucodeHostedShellOperationOutcome.Accepted,
+			calls: [['publishUnsavedEdits', [false]]],
+		});
+	});
 
 	test('projects only bound self state and rejects inactive actions', async () => {
 		const binding: IHucodeHostedShellBinding = {
@@ -170,6 +190,8 @@ suite('HucodeHostedShellService', () => {
 			getState: async () => state,
 			notifyReady: async () => undefined,
 			publishAppearance: current => accept('appearance', current),
+			publishUnsavedEdits: (current, unsaved) =>
+				accept(`unsaved:${unsaved}`, current),
 			closeSelf: current => accept('close', current),
 			reopenSelfInNormalWindow: current => accept('reopen', current),
 			reloadSelf: current => accept('reload', current),
@@ -255,6 +277,13 @@ suite('HucodeHostedShellService', () => {
 			modernUIUppercaseViewHeaders: false,
 			unexpected: true,
 		} as never), HucodeHostedShellOperationOutcome.Unsupported);
+		assert.deepStrictEqual([
+			await facade.publishUnsavedEdits!(true),
+			await facade.publishUnsavedEdits!('true' as never),
+		], [
+			HucodeHostedShellOperationOutcome.Accepted,
+			HucodeHostedShellOperationOutcome.Unsupported,
+		]);
 		assert.strictEqual(JSON.stringify(
 			await facade.getNavigationSnapshot!()
 		).includes('instanceId'), false);
@@ -292,6 +321,7 @@ suite('HucodeHostedShellService', () => {
 		assert.strictEqual(await facade.captureSelfScreenshot(), undefined);
 		assert.deepStrictEqual(operations, [
 			{ operation: 'appearance', binding },
+			{ operation: 'unsaved:true', binding },
 			{ operation: 'close', binding },
 			{ operation: 'reopen', binding },
 			{ operation: 'reload', binding },
@@ -589,6 +619,7 @@ suite('HucodeHostedShellService', () => {
 			}),
 			notifyReady: async () => { delegateCalls++; },
 			publishAppearance: accept,
+			publishUnsavedEdits: accept,
 			closeSelf: accept,
 			reopenSelfInNormalWindow: accept,
 			reloadSelf: accept,
@@ -623,6 +654,7 @@ suite('HucodeHostedShellService', () => {
 					modernUI: false,
 					modernUIUppercaseViewHeaders: false,
 				}),
+				() => staleFacade.publishUnsavedEdits!(true),
 				() => staleFacade.closeSelf(),
 				() => staleFacade.reopenSelfInNormalWindow(),
 				() => staleFacade.reloadSelf(),
@@ -711,6 +743,7 @@ suite('HucodeHostedShellService', () => {
 					modernUI: false,
 					modernUIUppercaseViewHeaders: false,
 				}),
+				shell.publishUnsavedEdits?.(true),
 				shell.closeSelf(),
 				shell.reopenSelfInNormalWindow(),
 				shell.reloadSelf(),
@@ -721,7 +754,7 @@ suite('HucodeHostedShellService', () => {
 					folderUri: URI.file('/workspace').toJSON(),
 				}),
 				shell.triggerPasteInSelf(),
-			]), new Array(9).fill(HucodeHostedShellOperationOutcome.Unavailable));
+			]), new Array(10).fill(HucodeHostedShellOperationOutcome.Unavailable));
 			assert.strictEqual(await shell.getNavigationSnapshot?.(), undefined);
 			assert.strictEqual(await shell.captureSelfScreenshot(), undefined);
 		});

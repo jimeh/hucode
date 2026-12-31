@@ -82,6 +82,12 @@ export const PINNED_SECTION: ProjectSwitcherSection = 'pinned';
 export const UNPINNED_SECTION: ProjectSwitcherSection = 'unpinned';
 
 /**
+ * Unsaved edits of a row: reported by a loaded workbench, or known only from
+ * its backups.
+ */
+export type ProjectSwitcherUnsavedEdits = 'live' | 'backup';
+
+/**
  * Common row contract for Project Switcher tree items.
  */
 export interface ProjectSwitcherBaseItem {
@@ -93,6 +99,8 @@ export interface ProjectSwitcherBaseItem {
 	readonly tooltip?: string;
 	readonly contextValue: string;
 	readonly themeIcon?: ThemeIcon;
+	/** For a project or section, combined from the rows below it. */
+	readonly unsavedEdits?: ProjectSwitcherUnsavedEdits;
 }
 
 /**
@@ -250,6 +258,8 @@ export interface IProjectSwitcherTreeModelOptions {
 	readonly omniSectionOrder?: readonly ProjectSwitcherOmniSection[];
 	readonly gitWorktreeObservations?: readonly GitWorktreeTargetObservation[];
 	readonly showWorktreePaths?: boolean;
+	/** Paths, as the rows spell them, of workbenches known to have backups. */
+	readonly workbenchesWithBackups?: ReadonlySet<string>;
 }
 
 /**
@@ -651,6 +661,7 @@ export function buildProjectSwitcherTreeModel(
 			}
 			: {}),
 		contextValue: OMNI_SECTION_CONTEXT_VALUE,
+		unsavedEdits: combineUnsavedEdits(workbenchChildren),
 	};
 	const projectsSection: ProjectSwitcherSectionItem = {
 		id: PROJECTS_SECTION_HANDLE,
@@ -659,6 +670,7 @@ export function buildProjectSwitcherTreeModel(
 		sectionKind: 'projects',
 		label: localize('projectsSection', 'Projects'),
 		contextValue: OMNI_SECTION_CONTEXT_VALUE,
+		unsavedEdits: combineUnsavedEdits(roots),
 	};
 	itemsById.set(workbenchesSection.handle, workbenchesSection);
 	itemsById.set(projectsSection.handle, projectsSection);
@@ -757,6 +769,12 @@ function toRetainedWorkbenchElement(
 					: state === 'dormant' ? Codicon.debugPause
 						: state === 'unloaded' ? Codicon.circleOutline
 							: Codicon.window,
+		unsavedEdits: getUnsavedEdits(
+			worktreePath,
+			instance,
+			desktopOwnership?.location,
+			options
+		),
 	};
 	itemsById.set(item.handle, item);
 	return { element: item };
@@ -795,6 +813,20 @@ function toProjectElement(
 				rootParentLabel
 			)
 			: undefined;
+	const children = [
+		...(unavailable ? [] : worktrees.map(worktree =>
+			toWorktreeElement(project, worktree, section, options, itemsById)
+		)),
+		...missingHostedInstances.map(instance =>
+			toMissingWorktreeElement(
+				project,
+				instance,
+				section,
+				options,
+				itemsById
+			)
+		),
+	];
 	const item: ProjectSwitcherProjectItem = {
 		id: handle,
 		handle,
@@ -811,6 +843,7 @@ function toProjectElement(
 			? PINNED_PROJECT_CONTEXT_VALUE
 			: PROJECT_CONTEXT_VALUE,
 		themeIcon: unavailable || stale ? Codicon.warning : Codicon.folder,
+		unsavedEdits: combineUnsavedEdits(children),
 	};
 	itemsById.set(item.handle, item);
 
@@ -819,20 +852,7 @@ function toProjectElement(
 		collapsible: !unavailable || missingHostedInstances.length > 0,
 		collapsed: options.collapsedProjectIds.has(item.id) ||
 			options.collapsedProjectIds.has(project.id),
-		children: [
-			...(unavailable ? [] : worktrees.map(worktree =>
-				toWorktreeElement(project, worktree, section, options, itemsById)
-			)),
-			...missingHostedInstances.map(instance =>
-				toMissingWorktreeElement(
-					project,
-					instance,
-					section,
-					options,
-					itemsById
-				)
-			),
-		],
+		children,
 	};
 }
 
@@ -895,6 +915,12 @@ function toWorktreeElement(
 						options.isOmniWindow && !hostedWorkbenchInstance
 						? Codicon.circleOutline
 						: worktree.isMain ? Codicon.repo : Codicon.worktree,
+		unsavedEdits: getUnsavedEdits(
+			worktree.path,
+			hostedWorkbenchInstance,
+			desktopOwnership?.location,
+			options
+		),
 	};
 	itemsById.set(item.handle, item);
 	return { element: item };
@@ -936,9 +962,43 @@ function toMissingWorktreeElement(
 		tooltip: options.getPathLabel(hostedWorkbenchInstance.worktreePath),
 		contextValue: MISSING_WORKTREE_CONTEXT_VALUE,
 		themeIcon: Codicon.warning,
+		unsavedEdits: getUnsavedEdits(
+			hostedWorkbenchInstance.worktreePath,
+			hostedWorkbenchInstance,
+			getDesktopOwnership(
+				hostedWorkbenchInstance.worktreePath,
+				options
+			)?.location,
+			options
+		),
 	};
 	itemsById.set(item.handle, item);
 	return { element: item };
+}
+
+function getUnsavedEdits(
+	path: string,
+	instance: IHucodeHostedWorkbenchInstance | undefined,
+	ownership: 'this-omni' | 'another-omni' | 'regular' | undefined,
+	options: IProjectSwitcherTreeModelOptions
+): ProjectSwitcherUnsavedEdits | undefined {
+	if (!options.isOmniWindow || ownership === 'another-omni' ||
+		ownership === 'regular') {
+		return undefined;
+	}
+	if (instance?.hasUnsavedEdits !== undefined) {
+		return instance.hasUnsavedEdits ? 'live' : undefined;
+	}
+	return options.workbenchesWithBackups?.has(path) ? 'backup' : undefined;
+}
+
+function combineUnsavedEdits(
+	children: readonly ProjectSwitcherTreeElement[]
+): ProjectSwitcherUnsavedEdits | undefined {
+	return children.some(child => child.element.unsavedEdits === 'live')
+		? 'live'
+		: children.find(child => child.element.unsavedEdits)
+			?.element.unsavedEdits;
 }
 
 function getHostedWorkbenchInstance(
