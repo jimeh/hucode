@@ -148,7 +148,8 @@ export async function openProjectSwitcherTargetInWindow(
 	);
 }
 
-async function focusNormalWindowByPathBestEffort(
+/** Focuses the normal window that owns the path, if any. A failed lookup does not prevent the open. */
+export async function focusNormalWindowByPathBestEffort(
 	shellService: IHucodeShellControllerService,
 	worktreePath: string
 ): Promise<boolean> {

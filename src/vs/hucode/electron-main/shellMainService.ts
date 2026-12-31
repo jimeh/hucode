@@ -1279,7 +1279,9 @@ export class HucodeShellMainService extends Disposable
 		const target = await ensureHucodeHostedFolderInCatalog(this.projectManagerMainService, folder);
 		this.globalCatalog = target.catalog;
 		this.synchronizeControllerCatalogs(target.catalog);
-		await this.routeWorkspaceOpen(windowId, target.worktreePath, target.projectId);
+		assertHucodeDesktopWorkspaceOpened(
+			await this.routeWorkspaceOpen(windowId, target.worktreePath, target.projectId)
+		);
 		return this.withDesktopOwnershipState(windowId, controller.getState());
 	}
 

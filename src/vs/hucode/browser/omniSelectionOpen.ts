@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { onUnexpectedError } from '../../base/common/errors.js';
 import { URI } from '../../base/common/uri.js';
 import { INotificationService } from
 	'../../platform/notification/common/notification.js';
@@ -15,6 +14,7 @@ import { IHucodeShellControllerService } from
 import { IProjectSwitcherSelectionTarget } from
 	'../common/projectSwitcher/switchProjectWorktreeModel.js';
 import {
+	focusNormalWindowByPathBestEffort,
 	focusWorkspaceBestEffort,
 	setLastActiveWorktreeBestEffort,
 } from './projectSwitcher/openProjectSwitcherTarget.js';
@@ -120,16 +120,4 @@ export async function openSelectionInStandaloneWindow(
 		selection.projectId,
 		selection.worktreePath
 	);
-}
-
-async function focusNormalWindowByPathBestEffort(
-	shellService: IHucodeShellControllerService,
-	worktreePath: string
-): Promise<boolean> {
-	try {
-		return await shellService.focusNormalWindowByPath(worktreePath);
-	} catch (error) {
-		onUnexpectedError(error);
-		return false;
-	}
 }

@@ -26,7 +26,7 @@ const DIALOG_MESSAGE_ID = 'hucode-web-user-data-dialog-message';
  */
 export async function bootstrapHucodeWebUserData(
 	config: IHucodeWebWorkbenchConfiguration,
-): Promise<boolean> {
+): Promise<void> {
 	const api = config.hucodeWebUserDataApi;
 	const configuredUserHome = config.hucodeWebUserDataHome;
 	if (!api || !configuredUserHome) {
@@ -37,7 +37,7 @@ export async function bootstrapHucodeWebUserData(
 		throw new Error('Server user-data configuration is incomplete.');
 	}
 
-	const result = await setUpHucodeWebUserData(api, userHome, {
+	setHucodeWebUserDataBootstrapResult(await setUpHucodeWebUserData(api, userHome, {
 		fetch: (url, init) => mainWindow.fetch(url, init),
 		collectMigration: () => collectBrowserMigration(config),
 		waitToCheckAgain: () => new Promise(resolve => setTimeout(resolve, 750)),
@@ -45,12 +45,8 @@ export async function bootstrapHucodeWebUserData(
 		showStatus: showHucodeWebUserDataStatus,
 		showAlreadySetUp: showHucodeWebUserDataAlreadySetUp,
 		showError: showHucodeWebUserDataError,
-	});
-	if (!result) {
-		return false;
-	}
-	setHucodeWebUserDataBootstrapResult(result);
-	return true;
+		showCancelled: showHucodeWebUserDataCancelled,
+	}));
 }
 
 /** What {@link setUpHucodeWebUserData} needs from the browser and the user. */
@@ -69,9 +65,18 @@ export interface HucodeWebUserDataSetupHost {
 	showAlreadySetUp(outcome: 'refused' | 'failed'): Promise<boolean>;
 	/** Resolves to whether the user wants to retry. */
 	showError(error: unknown): Promise<boolean>;
+	/** Says that the user cancelled. Resolves when the user wants to try again. */
+	showCancelled(serverState: HucodeWebUserDataCancelledServerState): Promise<void>;
 }
 
-/** The user data to start with, or `cancel` to leave the server as it is and not start. */
+/**
+ * What is known about the server when the user cancels. `unchanged` covers only
+ * the cancel itself, because an earlier choice that failed, or another browser,
+ * can have changed data there. After an error, setup may have finished there.
+ */
+export type HucodeWebUserDataCancelledServerState = 'unchanged' | 'alreadySetUp' | 'unknown';
+
+/** The user data to start with, or `cancel` to leave the server as it is and not start for now. */
 export type HucodeWebUserDataChoice = 'server' | 'migrate' | 'fresh' | 'cancel';
 
 /** `saving` while the user's choice is carried out, `waiting` for the server or another browser's setup. */
@@ -81,14 +86,14 @@ export type HucodeWebUserDataStatus = 'saving' | 'waiting';
  * Settles which user data the server uses, asking the user only when this
  * browser has data of its own. The server decides which browser wins: a refused
  * request reads the server's state again and starts from that, after telling the
- * user when they had made a choice. Resolves to `undefined` when the user
- * cancels.
+ * user when they had made a choice. After a cancel, nothing happens until the
+ * user tries again.
  */
 export async function setUpHucodeWebUserData(
 	api: string,
 	userHome: URI,
 	host: HucodeWebUserDataSetupHost,
-): Promise<HucodeWebUserDataBootstrapResult | undefined> {
+): Promise<HucodeWebUserDataBootstrapResult> {
 	const post = <T>(operation: string, body: object, allowConflict = false, signal?: AbortSignal) =>
 		requestJson<T>(host, `${api}/${operation}`, { method: 'POST', body: JSON.stringify(body), signal }, allowConflict);
 
@@ -100,10 +105,16 @@ export async function setUpHucodeWebUserData(
 			statusDisplay.value = status && host.showStatus(status);
 		}
 	};
+	const waitToTryAgain = async (serverState: HucodeWebUserDataCancelledServerState) => {
+		showStatus(undefined);
+		await host.showCancelled(serverState);
+		showStatus('waiting');
+	};
 	/**
 	 * What became of the user's latest choice while it has not succeeded. A
 	 * failed one may still have taken effect: the reply can get lost, and the
-	 * server can finish an interrupted replacement later.
+	 * server can finish an interrupted replacement later. One that the user put
+	 * off counts as refused if another browser sets the server up first.
 	 */
 	let choiceOutcome: 'refused' | 'failed' | undefined;
 	try {
@@ -116,7 +127,9 @@ export async function setUpHucodeWebUserData(
 					}
 					showStatus(undefined);
 					if (!await host.showAlreadySetUp(choiceOutcome)) {
-						return undefined;
+						// Keeps the outcome, so that trying again does not start without asking.
+						await waitToTryAgain('alreadySetUp');
+						continue;
 					}
 					// Another browser may have changed the profiles in the meantime.
 					choiceOutcome = undefined;
@@ -132,12 +145,14 @@ export async function setUpHucodeWebUserData(
 				const migration = await host.collectMigration();
 				const askUser = hasMeaningfulData(migration);
 				let choice: HucodeWebUserDataChoice = 'server';
+				choiceOutcome = undefined;
 				if (askUser) {
 					showStatus(undefined);
-					choiceOutcome = undefined;
 					choice = await host.showPrompt(status.hasExistingData === true, migration.workspaceInventoryComplete);
 					if (choice === 'cancel') {
-						return undefined;
+						choiceOutcome = 'refused';
+						await waitToTryAgain('unchanged');
+						continue;
 					}
 					choiceOutcome = 'failed';
 					showStatus('saving');
@@ -170,10 +185,11 @@ export async function setUpHucodeWebUserData(
 				choiceOutcome = askUser ? 'refused' : undefined;
 			} catch (error) {
 				showStatus(undefined);
-				if (!await host.showError(error)) {
-					return undefined;
+				if (await host.showError(error)) {
+					showStatus('waiting');
+				} else {
+					await waitToTryAgain('unknown');
 				}
-				showStatus('waiting');
 			}
 		}
 	} finally {
@@ -516,12 +532,37 @@ export function showHucodeWebUserDataError(error: unknown): Promise<boolean> {
 	);
 }
 
+/** Says that Hucode did not start because the user cancelled. Resolves when the user wants to try again. */
+export function showHucodeWebUserDataCancelled(serverState: HucodeWebUserDataCancelledServerState): Promise<void> {
+	return showBootstrapDialog(
+		serverState === 'alreadySetUp'
+			? localize('hucode web user data not started title', "Hucode was not started")
+			: localize('hucode web user data cancelled title', "Setup was cancelled"),
+		[getCancelledMessage(serverState)],
+		[[localize('hucode web user data try again action', "Try Again"), undefined]],
+	);
+}
+
+function getCancelledMessage(serverState: HucodeWebUserDataCancelledServerState): string {
+	switch (serverState) {
+		case 'unchanged': return localize('hucode web user data cancelled message', "Hucode has not started. Cancelling did not change any user data, in this browser or on the server. To continue with setup, try again. You can also close this page and come back later.");
+		case 'alreadySetUp': return localize('hucode web user data not started message', "This server is already set up. The user data in this browser was not changed. To use Hucode with the user data on the server, try again. You can also close this page and come back later.");
+		case 'unknown': return localize('hucode web user data cancelled after error message', "Hucode has not started. The user data in this browser was not changed, but setup may already have finished on the server. To check and continue, try again. You can also close this page and come back later.");
+	}
+}
+
 function showBootstrapDialog<T>(title: string, paragraphs: readonly string[], choices: readonly (readonly [string, T])[]): Promise<T> {
 	return new Promise(resolve => {
 		const { overlay, panel, message } = createBootstrapOverlay('dialog', paragraphs);
 		overlay.setAttribute('aria-modal', 'true');
 		overlay.setAttribute('aria-labelledby', DIALOG_TITLE_ID);
 		overlay.setAttribute('aria-describedby', DIALOG_MESSAGE_ID);
+		// A key held down in the previous dialog must not also answer this one.
+		overlay.onkeydown = event => {
+			if (event.repeat && event.key === 'Enter') {
+				event.preventDefault();
+			}
+		};
 		const heading = mainWindow.document.createElement('h1');
 		heading.style.fontSize = '20px';
 		heading.id = DIALOG_TITLE_ID;
