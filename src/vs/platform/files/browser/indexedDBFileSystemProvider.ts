@@ -177,8 +177,10 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 
 		if (watchCrossWindowChanges) {
 			this.changesBroadcastChannel = this._register(new BroadcastDataChannel<UriDto<IFileChange>[]>(`vscode.indexedDB.${scheme}.changes`));
-			this._register(this.changesBroadcastChannel.onDidReceiveData(changes => {
-				this._onDidChangeFile.fire(changes.map(c => ({ type: c.type, resource: URI.revive(c.resource) })));
+			this._register(this.changesBroadcastChannel.onDidReceiveData(data => {
+				const changes = data.map(c => ({ type: c.type, resource: URI.revive(c.resource) }));
+				this.applyRemoteChanges(changes); // before a listener reads the tree
+				this._onDidChangeFile.fire(changes);
 			}));
 		}
 	}
@@ -344,7 +346,10 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			toDelete = [resource.path];
 		}
 		await this.deleteKeys(toDelete);
-		(await this.getFiletree()).delete(resource.path);
+		const fileTree = await this.getFiletree();
+		if (fileTree.read(resource.path)) { // Hucode: another page can delete it meanwhile
+			fileTree.delete(resource.path);
+		}
 		toDelete.forEach(key => this.mtimes.delete(key));
 		this.triggerChanges(toDelete.map(path => ({ resource: resource.with({ path }), type: FileChangeType.DELETED })));
 	}
@@ -372,6 +377,23 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 
 			this.changesBroadcastChannel?.postData(changes);
 		}
+	}
+
+	/**
+	 * Hucode: brings a cached tree up to date with the changes that another page
+	 * or iframe reports. Dropping the tree instead would make a `delete` that is
+	 * in progress fail on a parent that the new tree does not have.
+	 */
+	private applyRemoteChanges(changes: readonly IFileChange[]): void {
+		this.cachedFiletree?.then(fileTree => {
+			for (const { type, resource } of changes) {
+				if (type !== FileChangeType.DELETED) {
+					fileTree.add(resource.path, { type: 'file' });
+				} else if (fileTree.read(resource.path)) {
+					fileTree.delete(resource.path);
+				}
+			}
+		}).catch(() => undefined /* the reader of the tree reports why it did not load */);
 	}
 
 	private getFiletree(): Promise<IndexedDBFileSystemNode> {

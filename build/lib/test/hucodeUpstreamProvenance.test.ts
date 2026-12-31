@@ -266,6 +266,7 @@ suite('Hucode upstream provenance', () => {
 		);
 		const hostedUnsavedEditsPaths = [
 			'src/vs/platform/dialogs/electron-main/dialogMainUtils.ts',
+			'src/vs/platform/files/browser/indexedDBFileSystemProvider.ts',
 			'src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts',
 			'src/vs/platform/test/electron-main/workbenchTestServices.ts',
 			'src/vs/workbench/contrib/chat/electron-browser/chat.contribution.ts',
