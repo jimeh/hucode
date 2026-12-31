@@ -1170,10 +1170,9 @@ A branch named `hardening` or `integration/*` would receive **no CI and no
 changelog validation** on PRs targeting it — the checks would simply not run,
 silently. `series-1.130.0-hardening` matches the existing glob, inherits every
 check with no workflow edit, and sits alongside the established
-`series-<version>-replay` suffix convention. (`semantic-pr.yml` uses
-`pull_request_target` with no branch filter, so PR-title validation works
-regardless. `hucode-release-build.yml` triggers on tags only and is
-unaffected.)
+`series-<version>-replay` suffix convention. (PR-title validation is part of
+the changelog check, so it follows the same filter.
+`hucode-release-build.yml` triggers on tags only and is unaffected.)
 
 **Keep it short-lived.** The repository replays its patch series onto each new
 VS Code baseline rather than tracking upstream continuously, so a long-lived
