@@ -884,7 +884,11 @@ export class WebHucodeShellController extends Disposable
 				this.windowId,
 				worktreePath,
 				effectiveProjectId,
-				false
+				false,
+				undefined,
+				undefined,
+				undefined,
+				isRowOpen
 			);
 			if (!isRowOpen()) {
 				// Callers open the folder when this returns false.
@@ -952,13 +956,18 @@ export class WebHucodeShellController extends Disposable
 		windowId: number,
 		worktreePath: string,
 		projectId: string | undefined,
-		focus: boolean
+		focus: boolean,
+		canApply?: () => boolean
 	): Promise<IHucodeHostedWorkspaceState> {
 		if (!await this.doOpenWorkspace(
 			windowId,
 			worktreePath,
 			projectId,
-			focus
+			focus,
+			undefined,
+			undefined,
+			undefined,
+			canApply
 		)) {
 			throw createHucodeWorkspaceUnavailableError(worktreePath);
 		}
@@ -1363,7 +1372,8 @@ export class WebHucodeShellController extends Disposable
 					windowId,
 					ensured.worktree.path,
 					ensured.projectId,
-					false
+					false,
+					isRowOpen
 				);
 			}
 			const catalog = await settleOpenStep(
@@ -1379,7 +1389,8 @@ export class WebHucodeShellController extends Disposable
 			windowId,
 			folder.fsPath,
 			undefined,
-			false
+			false,
+			isRowOpen
 		);
 	}
 

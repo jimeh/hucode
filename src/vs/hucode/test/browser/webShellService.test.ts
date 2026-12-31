@@ -8338,6 +8338,49 @@ suite('WebHucodeShellService', () => {
 				);
 			});
 
+		for (const close of ['unload', 'dismiss'] as const) {
+			test(`a focus request during startup does not reopen a row closed after it (${close})`,
+				async () => {
+					const { checks, folderAccess } = createHeldFolderChecks();
+					const { service, browser } = createService(
+						new FakeBrowserAdapter(),
+						new FakePersistence({
+							retainedWorkbenches: [{
+								id: 'target',
+								folderUri: URI.file(target).toJSON(),
+								desiredState: 'loaded',
+								order: 0,
+							}],
+							residentWorkspaces: [],
+						}),
+						'none',
+						folderAccess
+					);
+					await checks[0].started.p;
+					const focusing = service.focusHostedWorkspaceByPath(target);
+					const closing = close === 'unload'
+						? service.unloadRetainedWorkbench(browser.windowId, 'target')
+						: service.dismissRetainedWorkbench(browser.windowId, 'target');
+					void checks[1].exists.complete(true);
+
+					void checks[0].exists.complete(true);
+					await closing;
+
+					assert.deepStrictEqual({
+						focused: await focusing,
+						checkedAgain: checks[1].started.isSettled,
+						...rows(await service.getWindowState(browser.windowId)),
+					}, {
+						focused: true,
+						checkedAgain: false,
+						instances: [],
+						retained: close === 'unload'
+							? [[target, 'unloaded', undefined]]
+							: [],
+					});
+				});
+		}
+
 		test('a dropped focus request does not activate a newer workbench',
 			async () => {
 				const other = '/tmp/closed-while-opening-other';
