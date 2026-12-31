@@ -107,6 +107,7 @@ export const HUCODE_HOSTED_SHELL_REMOTE_MEMBERS = Object.freeze([
 	'getNavigationSnapshot',
 	'notifyReady',
 	'publishAppearance',
+	'publishUnsavedEdits',
 	'closeSelf',
 	'reopenSelfInNormalWindow',
 	'reloadSelf',
@@ -424,6 +425,10 @@ export interface IHucodeHostedShellDelegate {
 		binding: IHucodeHostedShellBinding,
 		appearance: IHucodeHostedAppearanceSnapshot
 	): Promise<boolean>;
+	publishUnsavedEdits?(
+		binding: IHucodeHostedShellBinding,
+		unsaved: boolean
+	): Promise<boolean>;
 	closeSelf(
 		binding: IHucodeHostedShellBinding
 	): Promise<HucodeHostedShellOperationResult>;
@@ -474,6 +479,10 @@ export interface IHucodeHostedShellService {
 	notifyReady(): Promise<IHucodeHostedReadyResult>;
 	publishAppearance?(
 		appearance: IHucodeHostedAppearanceSnapshot
+	): Promise<HucodeHostedShellOperationOutcome>;
+	/** Reports whether this workbench has edits that are not saved. */
+	publishUnsavedEdits?(
+		unsaved: boolean
 	): Promise<HucodeHostedShellOperationOutcome>;
 	closeSelf(): Promise<HucodeHostedShellOperationOutcome>;
 	reopenSelfInNormalWindow(): Promise<HucodeHostedShellOperationOutcome>;
@@ -528,6 +537,10 @@ export class UnavailableHucodeHostedShellService
 	}
 
 	publishAppearance(): Promise<HucodeHostedShellOperationOutcome> {
+		return this.unavailable();
+	}
+
+	publishUnsavedEdits(): Promise<HucodeHostedShellOperationOutcome> {
 		return this.unavailable();
 	}
 
@@ -707,6 +720,16 @@ export function createBoundHucodeHostedShellFacade(
 				))
 				: Promise.resolve(HucodeHostedShellOperationOutcome.Unsupported);
 		},
+		publishUnsavedEdits: unsaved => {
+			if (typeof unsaved !== 'boolean' || !delegate.publishUnsavedEdits) {
+				return Promise.resolve(
+					HucodeHostedShellOperationOutcome.Unsupported
+				);
+			}
+			return runCurrent(
+				() => delegate.publishUnsavedEdits!(binding, unsaved)
+			);
+		},
 		closeSelf: () => runCurrent(() => delegate.closeSelf(binding)),
 		reopenSelfInNormalWindow: () => runCurrent(
 			() => delegate.reopenSelfInNormalWindow(binding)
@@ -781,6 +804,7 @@ export function createHucodeHostedShellClient(
 			: async () => undefined,
 		notifyReady: () => remote.notifyReady(),
 		publishAppearance: appearance => remote.publishAppearance!(appearance),
+		publishUnsavedEdits: unsaved => remote.publishUnsavedEdits!(unsaved),
 		closeSelf: () => remote.closeSelf(),
 		reopenSelfInNormalWindow: () => remote.reopenSelfInNormalWindow(),
 		reloadSelf: () => remote.reloadSelf(),

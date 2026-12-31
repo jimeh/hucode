@@ -7,7 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { runWithFakedTimers } from
 	'../../../../base/test/common/timeTravelScheduler.js';
@@ -583,6 +583,67 @@ suite('Omni Parts', () => {
 			stateEmitter.dispose();
 			projectsEmitter.dispose();
 		}
+	});
+
+	test('OmniHostPart ignores a change of only the unsaved edits', () => {
+		const stateEmitter = new Emitter<IHucodeHostedWorkspaceState>();
+		const storageService = new TestStorageService();
+		const contextKeyService = new MockContextKeyService();
+		const part = new OmniHostPart(
+			new TestThemeService(),
+			storageService,
+			new TestLayoutService(),
+			contextKeyService,
+			{} as never,
+			{ onDidChangeState: stateEmitter.event } as never,
+			{ getSurface: () => undefined, setSurface: () => undefined } as never,
+			{ onDidChangeProjects: Event.None } as never,
+			{} as never
+		);
+		const calls: string[] = [];
+		Reflect.set(part, 'renderState', () => calls.push('render'));
+		Reflect.set(part, 'scheduleHostedWorkspaceLayout', () =>
+			calls.push('layout'));
+		const state = (
+			instance: Partial<IHucodeHostedWorkbenchInstance> = {}
+		): IHucodeHostedWorkspaceState => ({
+			activeInstanceId: 'alpha',
+			projectsSidebarVisible: true,
+			projectSwitcherCanGoBack: false,
+			projectSwitcherCanGoForward: false,
+			instances: [{ ...hostedInstance('alpha', 'active'), ...instance }],
+		});
+
+		const seen: Record<string, unknown> = {};
+		for (const [name, next] of Object.entries({
+			first: state(),
+			edited: state({ hasUnsavedEdits: true }),
+			saved: state({ hasUnsavedEdits: false }),
+			'no report': state(),
+			equal: state(),
+			focusAndEdited: state({ focused: false, hasUnsavedEdits: true }),
+			hidden: state({ focused: false, visible: false, hasUnsavedEdits: true }),
+		})) {
+			stateEmitter.fire(next);
+			seen[name] = [
+				calls.splice(0).join(),
+				Reflect.get(part, 'state') === next,
+			];
+		}
+		part.dispose();
+		storageService.dispose();
+		contextKeyService.dispose();
+		stateEmitter.dispose();
+
+		assert.deepStrictEqual(seen, {
+			first: ['render,layout', true],
+			edited: ['', true],
+			saved: ['', true],
+			'no report': ['', true],
+			equal: ['render,layout', true],
+			focusAndEdited: ['render,layout', true],
+			hidden: ['render,layout', true],
+		});
 	});
 
 	test('OmniHostPart focuses the active available workbench', () => {

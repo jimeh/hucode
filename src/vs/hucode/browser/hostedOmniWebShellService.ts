@@ -153,6 +153,11 @@ export class HostedOmniWebShellService extends Disposable
 			Promise.resolve(HucodeHostedShellOperationOutcome.Unsupported));
 	}
 
+	publishUnsavedEdits(unsaved: boolean) {
+		return this.runOperation(shell => shell.publishUnsavedEdits?.(unsaved) ??
+			Promise.resolve(HucodeHostedShellOperationOutcome.Unsupported));
+	}
+
 	closeSelf() {
 		return this.runOperation(shell => shell.closeSelf());
 	}

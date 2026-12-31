@@ -159,6 +159,21 @@ suite('ProjectManagerState', () => {
 			projectManagerPathsEqual('/Repo', '/repo', false),
 			true
 		);
+		// Letters whose lowercase form depends on their place or changes length.
+		const compare = (pathA: string, pathB: string) => [
+			projectManagerPathsEqual(pathA, pathB, false),
+			getProjectManagerPathComparisonKey(pathA, false) ===
+			getProjectManagerPathComparisonKey(pathB, false),
+		];
+		assert.deepStrictEqual({
+			finalSigma: compare('/ΟΣ', '/Ος'),
+			innerSigma: compare('/ΟΣ', '/Οσ'),
+			dottedI: compare('/İ', '/i\u0307'),
+		}, {
+			finalSigma: [true, true],
+			innerSigma: [false, false],
+			dottedI: [true, true],
+		});
 		assert.deepStrictEqual(
 			filterStoredWorktreePath(['/Repo', '/other'], '/repo', false),
 			['/other']

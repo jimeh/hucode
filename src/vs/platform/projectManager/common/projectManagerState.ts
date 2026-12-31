@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isEqual } from '../../../base/common/extpath.js';
 import {
 	PROJECT_MANAGER_STORAGE_VERSION,
 	StoredArbitraryWorkbenchRecord,
@@ -137,7 +136,8 @@ export function projectManagerPathsEqual(
 	pathB: string,
 	isCaseSensitive: boolean
 ): boolean {
-	return isEqual(pathA, pathB, !isCaseSensitive);
+	return getProjectManagerPathComparisonKey(pathA, isCaseSensitive) ===
+		getProjectManagerPathComparisonKey(pathB, isCaseSensitive);
 }
 
 /**

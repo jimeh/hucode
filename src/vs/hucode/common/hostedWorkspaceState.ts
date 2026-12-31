@@ -5,6 +5,7 @@
 
 import { raceTimeout } from '../../base/common/async.js';
 import { Event } from '../../base/common/event.js';
+import { equals } from '../../base/common/objects.js';
 import { IOmniWorkspaceRestoreEntry } from
 	'../../platform/window/common/window.js';
 import {
@@ -29,6 +30,8 @@ export interface IHostedWorkspaceStateEntry {
 	readonly focused: boolean;
 	lastActiveAt?: number;
 	appearance?: IHucodeHostedAppearanceSnapshot;
+	/** Last report of the current document. */
+	hasUnsavedEdits?: boolean;
 }
 
 /**
@@ -420,6 +423,25 @@ export function createHostedWorkspaceRestoreEntries<
 }
 
 /**
+ * Compares two states of a shell without the given properties of its
+ * workbenches.
+ */
+export function equalHostedWorkspaceStates(
+	a: IHucodeHostedWorkspaceState,
+	b: IHucodeHostedWorkspaceState,
+	ignored: readonly (keyof IHucodeHostedWorkbenchInstance)[] = []
+): boolean {
+	const toComparable = (state: IHucodeHostedWorkspaceState) => ({
+		...state,
+		instances: state.instances.map(instance => ({
+			...instance,
+			...Object.fromEntries(ignored.map(key => [key, undefined])),
+		})),
+	});
+	return equals(toComparable(a), toComparable(b));
+}
+
+/**
  * Converts an internal hosted-workspace entry to the public instance shape.
  */
 export function defaultExternalInstance(
@@ -434,6 +456,9 @@ export function defaultExternalInstance(
 		focused: entry.focused,
 		lastActiveAt: entry.lastActiveAt,
 		...(entry.appearance ? { appearance: entry.appearance } : {}),
+		...(entry.hasUnsavedEdits === undefined
+			? {}
+			: { hasUnsavedEdits: entry.hasUnsavedEdits }),
 	};
 }
 

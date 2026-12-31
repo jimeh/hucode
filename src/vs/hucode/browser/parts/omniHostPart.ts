@@ -37,8 +37,10 @@ import {
 } from '../../common/omniWindow.js';
 import { IHucodeShellControllerService } from
 	'../../../platform/window/common/hucodeShellControllerService.js';
-import { isHostedWorkspaceAvailable } from
-	'../../common/hostedWorkspaceState.js';
+import {
+	equalHostedWorkspaceStates,
+	isHostedWorkspaceAvailable,
+} from '../../common/hostedWorkspaceState.js';
 import { HasLoadedWorkbenchContext } from '../omniProjectsSidebarActions.js';
 import { IHucodeWebOmniHostSurfaceService } from
 	'../webOmniHostSurfaceService.js';
@@ -132,7 +134,16 @@ export class OmniHostPart extends Part {
 		this._register(this.shellService.onDidChangeState(state => {
 			this.didReceiveStateChange = true;
 			this.didHydrateShellState = true;
+			const previousState = this.state;
 			this.state = state;
+			if (!equalHostedWorkspaceStates(previousState, state) &&
+				equalHostedWorkspaceStates(
+					previousState,
+					state,
+					['hasUnsavedEdits']
+				)) {
+				return; // only the Projects tree shows unsaved edits
+			}
 			this.renderState();
 			this.scheduleHostedWorkspaceLayout();
 		}));

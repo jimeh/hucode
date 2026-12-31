@@ -311,6 +311,42 @@ suite('DesktopShellControllerServiceAdapter', () => {
 		}
 	);
 
+	test('forwards the workbench id of a reload and the paths of a lookup',
+		async () => {
+			const calls: unknown[] = [];
+			const client = createHucodeShellControllerClient({
+				call: async <T>(command: string, args: unknown) => {
+					calls.push([command, args]);
+					return ['/dirty'] as T;
+				},
+				listen: () => Event.None,
+			} as unknown as IChannel);
+			const adapter = disposables.add(
+				new DesktopShellControllerServiceAdapter(
+					() => connectionAttempt(Promise.resolve(client)),
+					{},
+					shellEnvironment(true)
+				)
+			);
+			await adapter.getState();
+			calls.length = 0;
+
+			await adapter.reloadWorkspace('background');
+			const found = await adapter.getWorkbenchesWithBackups([
+				'/clean',
+				'/dirty',
+			]);
+
+			assert.deepStrictEqual({ calls, found }, {
+				calls: [
+					['reloadWorkspace', ['background']],
+					['getWorkbenchesWithBackups', [['/clean', '/dirty']]],
+				],
+				found: ['/dirty'],
+			});
+		}
+	);
+
 	test('server channel exposes only the declared controller surface',
 		async () => {
 			const calls: string[] = [];

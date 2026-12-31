@@ -140,6 +140,230 @@ suite('ProjectSwitcherTreeModel', () => {
 		});
 	});
 
+	test('marks unsaved edits on rows and combines them for their groups', () => {
+		const instance = (
+			worktreePath: string,
+			state: 'active' | 'loaded' | 'loading' | 'dormant',
+			hasUnsavedEdits?: boolean
+		) => ({
+			instanceId: `instance:${worktreePath}`,
+			projectId: 'mixed',
+			worktreePath,
+			state,
+			visible: false,
+			focused: false,
+			hasUnsavedEdits,
+		});
+		const options = {
+			projects: [
+				createProject({
+					id: 'mixed',
+					worktrees: [
+						createWorktree('/mixed/dirty'),
+						createWorktree('/mixed/clean-with-backup'),
+						createWorktree('/mixed/loading-with-backup'),
+					],
+				}),
+				createProject({
+					id: 'backed-up',
+					worktrees: [
+						createWorktree('/backed-up/closed'),
+						createWorktree('/backed-up/other-omni'),
+						createWorktree('/backed-up/regular'),
+						createWorktree('/backed-up/none'),
+					],
+				}),
+				createProject({
+					id: 'clean',
+					worktrees: [createWorktree('/clean/main')],
+				}),
+			],
+			collapsedProjectIds: new Set<string>(),
+			getPathLabel: (path: string) => path,
+			isOmniWindow: true,
+			hostedWorkspaceState: {
+				...createHostedState({
+					instances: [
+						instance('/mixed/dirty', 'active', true),
+						instance('/mixed/clean-with-backup', 'loaded', false),
+						instance('/mixed/loading-with-backup', 'loading'),
+						instance('/mixed/missing', 'dormant'),
+					],
+				}),
+				retainedWorkbenches: [retained('scratch', '/scratch', 0)],
+				desktopOwnerships: ([
+					['/backed-up/other-omni', 'another-omni'],
+					['/backed-up/regular', 'regular'],
+				] as const).map(([worktreePath, location], index) => ({
+					worktreePath,
+					location,
+					windowId: index + 2,
+					phase: 'live' as const,
+				})),
+			},
+			workbenchesWithBackups: new Set([
+				'/mixed/clean-with-backup',
+				'/mixed/loading-with-backup',
+				'/mixed/missing',
+				'/backed-up/closed',
+				'/backed-up/other-omni',
+				'/backed-up/regular',
+				'/scratch',
+			]),
+		};
+		const marks = (isOmniWindow: boolean) => Object.fromEntries(
+			flatten(buildProjectSwitcherTreeModel({
+				...options,
+				isOmniWindow,
+			}).roots).map(({ element }) => [
+				isWorktreeItem(element) ? element.worktreePath : element.label,
+				element.unsavedEdits,
+			]).filter(([, unsavedEdits]) => unsavedEdits)
+		);
+
+		assert.deepStrictEqual({
+			omni: marks(true),
+			regular: marks(false),
+		}, {
+			omni: {
+				Workbenches: 'backup',
+				scratch: 'backup',
+				Projects: 'live',
+				mixed: 'live',
+				'/mixed/dirty': 'live',
+				'/mixed/loading-with-backup': 'backup',
+				'/mixed/missing': 'backup',
+				'backed-up': 'backup',
+				'/backed-up/closed': 'backup',
+			},
+			regular: {},
+		});
+	});
+
+	test('rows take a workbench in another case only if the server does', () => {
+		const rows = (isPathCaseSensitive: boolean, hosted: string[]) =>
+			flatten(buildProjectSwitcherTreeModel({
+				projects: [createProject({
+					id: 'repo',
+					worktrees: [
+						createWorktree('/repo/Foo'),
+						createWorktree('/repo/foo'),
+					],
+				})],
+				collapsedProjectIds: new Set(),
+				getPathLabel: path => path,
+				isOmniWindow: true,
+				isPathCaseSensitive,
+				workbenchesWithBackups: new Set(['/repo/foo', '/bar']),
+				hostedWorkspaceState: {
+					...createHostedState({
+						instances: hosted.map(worktreePath => ({
+							instanceId: worktreePath,
+							projectId: 'other',
+							worktreePath,
+							state: 'loaded' as const,
+							visible: false,
+							focused: false,
+							hasUnsavedEdits: false,
+						})),
+					}),
+					retainedWorkbenches: [
+						retained('Bar', '/Bar', 0),
+						retained('bar', '/bar', 1),
+					],
+				},
+			}).roots).flatMap(({ element }) =>
+				isWorktreeItem(element) || isRetainedWorkbenchItem(element)
+					? [[
+						element.worktreePath,
+						element.hostedWorkbenchInstanceId,
+						element.unsavedEdits,
+					]]
+					: []
+			);
+
+		assert.deepStrictEqual({
+			bothHosted: rows(true, ['/repo/foo', '/repo/Foo', '/bar', '/Bar']),
+			oneHosted: rows(true, ['/repo/Foo', '/Bar']),
+			ignoringCase: rows(false, ['/repo/Foo', '/Bar']),
+		}, {
+			bothHosted: [
+				['/Bar', '/Bar', undefined],
+				['/bar', '/bar', undefined],
+				['/repo/Foo', '/repo/Foo', undefined],
+				['/repo/foo', '/repo/foo', undefined],
+			],
+			oneHosted: [
+				['/Bar', '/Bar', undefined],
+				['/bar', undefined, 'backup'],
+				['/repo/Foo', '/repo/Foo', undefined],
+				['/repo/foo', undefined, 'backup'],
+			],
+			ignoringCase: [
+				['/Bar', '/Bar', undefined],
+				['/bar', '/Bar', undefined],
+				['/repo/Foo', '/repo/Foo', undefined],
+				['/repo/foo', '/repo/Foo', undefined],
+			],
+		});
+	});
+
+	test('a hosted folder keeps its row beside one in another case', () => {
+		const rows = (isPathCaseSensitive: boolean) => flatten(
+			buildProjectSwitcherTreeModel({
+				projects: [createProject({
+					id: 'repo',
+					worktrees: [createWorktree('/repo/foo'), createWorktree('/bar')],
+				})],
+				collapsedProjectIds: new Set(),
+				getPathLabel: path => path,
+				isOmniWindow: true,
+				isPathCaseSensitive,
+				activeWorktreePath: '/repo/Foo',
+				hostedWorkspaceState: {
+					...createHostedState({
+						// Git no longer lists the first, the second is standalone.
+						instances: ['/repo/Foo', '/Bar'].map((path, index) => ({
+							instanceId: path,
+							projectId: index === 0 ? 'repo' : undefined,
+							worktreePath: path,
+							state: 'loaded' as const,
+							visible: false,
+							focused: false,
+							hasUnsavedEdits: true,
+						})),
+					}),
+					retainedWorkbenches: [retained('Bar', '/Bar', 0)],
+				},
+			}).roots
+		).flatMap(({ element }) =>
+			isWorktreeItem(element) || isRetainedWorkbenchItem(element)
+				? [[
+					element.worktreePath,
+					element.hostedWorkbenchInstanceId,
+					element.unsavedEdits,
+					element.isActive,
+				]]
+				: []
+		);
+
+		assert.deepStrictEqual({
+			respectingCase: rows(true),
+			ignoringCase: rows(false),
+		}, {
+			respectingCase: [
+				['/Bar', '/Bar', 'live', false],
+				['/repo/foo', undefined, undefined, false],
+				['/bar', undefined, undefined, false],
+				['/repo/Foo', '/repo/Foo', 'live', true],
+			],
+			ignoringCase: [
+				['/repo/foo', '/repo/Foo', 'live', true],
+				['/bar', '/Bar', 'live', false],
+			],
+		});
+	});
+
 	test('ignores transient section collapse changes during tree sync', () => {
 		const collapsedSections = new Set(['section:workbenches']);
 

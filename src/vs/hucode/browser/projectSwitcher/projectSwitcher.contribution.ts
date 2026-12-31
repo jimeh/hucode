@@ -31,8 +31,8 @@ import {
 import { Codicon } from '../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { equals } from '../../../base/common/objects.js';
 import { basename } from '../../../base/common/path.js';
+import { isWeb } from '../../../base/common/platform.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
@@ -106,6 +106,7 @@ import {
 	ADD_PROJECT_COMMAND_ID,
 	COLLAPSE_ALL_PROJECTS_COMMAND_ID,
 	getWorktreeDisplayLabel,
+	isFolderPathCaseSensitive,
 	pathsEqual,
 	ProjectSwitcherCanGoBackContext,
 	ProjectSwitcherCanGoForwardContext,
@@ -113,6 +114,10 @@ import {
 	RENAME_WORKTREE_COMMAND_ID,
 	REFRESH_PROJECTS_COMMAND_ID,
 } from './projectSwitcherCommon.js';
+import {
+	getBackupRows,
+	ProjectSwitcherBackups,
+} from './projectSwitcherBackups.js';
 import { toggleProjectTreeItemCollapsed } from
 	'./projectSwitcherCollapse.js';
 import {
@@ -134,6 +139,9 @@ import {
 	sortProjectSwitcherNavigationHistory,
 } from
 	'../../common/projectSwitcher/switchProjectWorktreeModel.js';
+import { equalHostedWorkspaceStates } from
+	'../../common/hostedWorkspaceState.js';
+import { PathIndex } from '../../common/projectSwitcher/pathIndex.js';
 import {
 	applyOmniSectionCollapseChange,
 	buildProjectSwitcherTreeModel,
@@ -152,6 +160,7 @@ import {
 	ProjectSwitcherProjectItem,
 	ProjectSwitcherSectionItem,
 	ProjectSwitcherTreeElement,
+	ProjectSwitcherUnsavedEdits,
 	ProjectSwitcherWorkbenchItem,
 	ProjectSwitcherWorktreeItem,
 	selectionTargetsEqual,
@@ -191,6 +200,7 @@ import {
 import { removeProjectWithHostedWorkbenchCleanup } from './removeProject.js';
 import {
 	deleteWorktreeWithPreview,
+	hasUnsavedWorktreeEdits,
 	isCurrentWorktreePath,
 } from './removeWorktree.js';
 
@@ -379,10 +389,28 @@ async function runRetainedWorkbenchQuickInput<T>(
 }
 
 /**
+ * Returns the unsaved edits that a row shows. A project or section shows those
+ * of the rows below it only while it is collapsed and hides them.
+ */
+function getShownUnsavedEdits(
+	item: ProjectSwitcherItem,
+	isCollapsed: boolean
+): ProjectSwitcherUnsavedEdits | undefined {
+	return isCollapsed || !(isProjectItem(item) || isOmniSectionItem(item))
+		? item.unsavedEdits
+		: undefined;
+}
+
+/**
  * Supplies accessible labels for Project Switcher rows.
  */
 export class ProjectSwitcherAccessibilityProvider
 	implements IListAccessibilityProvider<ProjectSwitcherItem> {
+
+	constructor(
+		private readonly isCollapsed: (item: ProjectSwitcherItem) => boolean =
+			() => false,
+	) { }
 
 	getWidgetAriaLabel(): string {
 		return localize(
@@ -392,6 +420,26 @@ export class ProjectSwitcherAccessibilityProvider
 	}
 
 	getAriaLabel(item: ProjectSwitcherItem): string | null {
+		const label = this.getRowLabel(item);
+		switch (getShownUnsavedEdits(item, this.isCollapsed(item))) {
+			case 'live':
+				return localize(
+					'unsavedEditsAriaLabel',
+					'{0}, unsaved edits',
+					label
+				);
+			case 'backup':
+				return localize(
+					'backedUpEditsAriaLabel',
+					'{0}, unsaved edits, backed up',
+					label
+				);
+			default:
+				return label;
+		}
+	}
+
+	private getRowLabel(item: ProjectSwitcherItem): string {
 		if (isOmniSectionItem(item)) {
 			return localize('omniSectionAriaLabel', '{0} section', item.label);
 		}
@@ -478,6 +526,7 @@ interface ProjectSwitcherTemplate {
 	readonly actions: HTMLElement;
 	readonly leadingAction: ProjectSwitcherActionTemplate;
 	readonly trailingAction: ProjectSwitcherActionTemplate;
+	readonly unsavedDot: HTMLSpanElement;
 	readonly disposables: readonly (() => void)[];
 }
 
@@ -602,6 +651,11 @@ export class ProjectSwitcherRenderer
 		};
 		const leadingAction = createAction();
 		const trailingAction = createAction();
+		const unsavedDot = dom.append(
+			item,
+			dom.$('span.hucode-project-switcher-unsaved-dot')
+		) as HTMLSpanElement;
+		unsavedDot.setAttribute('aria-hidden', 'true');
 
 		const template: ProjectSwitcherTemplate = {
 			container: item,
@@ -619,6 +673,7 @@ export class ProjectSwitcherRenderer
 			actions,
 			leadingAction,
 			trailingAction,
+			unsavedDot,
 			disposables,
 		};
 
@@ -695,7 +750,25 @@ export class ProjectSwitcherRenderer
 			'hucode-project-switcher-has-path',
 			!!fields.path
 		);
-		templateData.container.title = item.tooltip ?? '';
+		const unsavedEdits = getShownUnsavedEdits(item, node.collapsed);
+		templateData.unsavedDot.hidden = !unsavedEdits;
+		// Other rows are dimmed as a whole while their workbench is not loaded.
+		templateData.unsavedDot.classList.toggle(
+			'hucode-project-switcher-unsaved-dot-dimmed',
+			unsavedEdits === 'backup' &&
+			(isProjectItem(item) || isOmniSectionItem(item))
+		);
+		templateData.container.title = [
+			item.tooltip,
+			unsavedEdits === 'live'
+				? localize('unsavedEditsTooltip', 'Unsaved edits')
+				: unsavedEdits === 'backup'
+					? localize(
+						'backedUpEditsTooltip',
+						'Unsaved edits, backed up'
+					)
+					: undefined,
+		].filter(Boolean).join('\n');
 		templateData.actions.className = 'hucode-project-switcher-actions';
 		templateData.actions.style.display = 'none';
 		this.resetAction(templateData.leadingAction);
@@ -1265,30 +1338,6 @@ export class ProjectSwitcherDragAndDrop
 	}
 }
 
-function hasSameProjectSwitcherHostedWorkspaceState(
-	previous: IHucodeHostedWorkspaceState,
-	next: IHucodeHostedWorkspaceState
-): boolean {
-	// ProjectSwitcher does not render hosted focus. If it starts doing so,
-	// stop ignoring `focused` here or update this comparison accordingly.
-	return equals(
-		{
-			...previous,
-			instances: previous.instances.map(instance => ({
-				...instance,
-				focused: undefined,
-			})),
-		},
-		{
-			...next,
-			instances: next.instances.map(instance => ({
-				...instance,
-				focused: undefined,
-			})),
-		}
-	);
-}
-
 export class ProjectSwitcherWidget extends Disposable {
 	private tree: WorkbenchObjectTree<ProjectSwitcherItem, void> | undefined;
 	private viewItemContext:
@@ -1336,6 +1385,9 @@ export class ProjectSwitcherWidget extends Disposable {
 	private pointerInteractionWindow: Window | undefined;
 	private pendingSidebarUnload: PendingSidebarUnload | undefined;
 	private pendingSidebarUnloadRevealInstanceId: string | undefined;
+	private readonly backups: ProjectSwitcherBackups | undefined;
+	/** On the web, another browser tab can host the same folders. */
+	private readonly canShareFoldersWithOtherShells = isWeb;
 
 	constructor(
 		@IInstantiationService
@@ -1407,6 +1459,11 @@ export class ProjectSwitcherWidget extends Disposable {
 			void this.handleWorkspaceContextChange();
 		}));
 		if (this.environmentService.isOmniWindow) {
+			this.backups = this._register(new ProjectSwitcherBackups(
+				paths => this.shellService.getWorkbenchesWithBackups(paths),
+				() => this.renderProjects(this.projects),
+				this.logService
+			));
 			this._register(this.projectManagerService
 				.onDidChangeGitWorktreeTargets(change => {
 					if (change.consumerId !== this.gitMonitorConsumerId) {
@@ -1432,6 +1489,9 @@ export class ProjectSwitcherWidget extends Disposable {
 			}));
 			this._register(this.hostService.onDidChangeFocus(focused => {
 				if (focused) {
+					if (this.canShareFoldersWithOtherShells) {
+						this.backups?.refresh();
+					}
 					void this.refreshProjectsIfStale();
 				}
 			}));
@@ -1613,7 +1673,10 @@ export class ProjectSwitcherWidget extends Disposable {
 					this.unloadFromSidebar(item)
 			)],
 			{
-				accessibilityProvider: new ProjectSwitcherAccessibilityProvider(),
+				accessibilityProvider: new ProjectSwitcherAccessibilityProvider(
+					item => !!this.tree?.hasElement(item) &&
+						this.tree.isCollapsed(item)
+				),
 				defaultIndent: PROJECT_SWITCHER_DEFAULT_INDENT,
 				paddingTop: getProjectSwitcherTreePaddingTop(
 					this.environmentService.isOmniWindow,
@@ -1674,13 +1737,13 @@ export class ProjectSwitcherWidget extends Disposable {
 				)) {
 					this.saveState();
 				}
-				return;
+			} else if (isProjectItem(item)) {
+				this.handleProjectCollapseChange(item, event.node.collapsed);
 			}
-			if (!isProjectItem(item)) {
-				return;
+			if (item?.unsavedEdits && !this.isSynchronizingTree) {
+				// The row marks hidden edits only while it is collapsed.
+				this.tree?.rerender(item);
 			}
-
-			this.handleProjectCollapseChange(item, event.node.collapsed);
 		}));
 		this._register(this.tree.onContextMenu(event => this.onContextMenu(event)));
 		this._register(this.tree.onDidOpen(event => {
@@ -1881,7 +1944,14 @@ export class ProjectSwitcherWidget extends Disposable {
 
 	private renderProjectsNow(projects: readonly ProjectRecord[]): void {
 		this.captureTreeExpansionState();
-		const { roots, itemsById } = this.buildRoots(projects);
+		let model = this.buildRoots(projects);
+		if (this.backups?.update(getBackupRows(
+			model.itemsById.values(),
+			this.omniHostedWorkspaceState.instances
+		))) {
+			model = this.buildRoots(projects);
+		}
+		const { roots, itemsById } = model;
 		this.hasProjects = roots.length > 0;
 		this.itemsById = itemsById;
 		this.isSynchronizingTree = true;
@@ -1988,6 +2058,9 @@ export class ProjectSwitcherWidget extends Disposable {
 			isOmniWindow: this.environmentService.isOmniWindow,
 			activeWorktreePath: this.getActiveWorktreePath(),
 			hostedWorkspaceState: this.omniHostedWorkspaceState,
+			workbenchesWithBackups: this.backups?.workbenchesWithBackups,
+			isPathCaseSensitive:
+				isFolderPathCaseSensitive(this.environmentService),
 			collapsedOmniSections: this.collapsedOmniSections,
 			omniSectionOrder: this.omniSectionOrder,
 			gitWorktreeObservations: this.gitWorktreeObservations,
@@ -2092,7 +2165,18 @@ export class ProjectSwitcherWidget extends Disposable {
 		const previousCurrentWorktreeItemId =
 			this.getCurrentWorktreeItem()?.id;
 		this.omniHostedWorkspaceState = state;
-		if (hasSameProjectSwitcherHostedWorkspaceState(previousState, state)) {
+		// ProjectSwitcher does not render hosted focus. If it starts doing so,
+		// stop ignoring `focused` here.
+		if (equalHostedWorkspaceStates(previousState, state, ['focused'])) {
+			return;
+		}
+		if (equalHostedWorkspaceStates(
+			previousState,
+			state,
+			['focused', 'hasUnsavedEdits']
+		)) {
+			// Edits and saves must not query Git or move the selection.
+			this.renderProjects(this.projects);
 			return;
 		}
 		const preserveSidebarScroll =
@@ -2166,9 +2250,11 @@ export class ProjectSwitcherWidget extends Disposable {
 			return undefined;
 		}
 
-		return this.omniHostedWorkspaceState.instances.find(instance =>
-			pathsEqual(instance.worktreePath, worktreePath)
-		);
+		return new PathIndex(
+			this.omniHostedWorkspaceState.instances,
+			instance => instance.worktreePath,
+			isFolderPathCaseSensitive(this.environmentService)
+		).get(worktreePath);
 	}
 
 	private async unloadFromSidebar(
@@ -2330,6 +2416,20 @@ export class ProjectSwitcherWidget extends Disposable {
 		});
 	}
 
+	private createReloadAction(instanceId: string, label: string): IAction {
+		return toAction({
+			id: 'hucode.projectSwitcher.reloadHostedWorkbench',
+			label,
+			run: async () => {
+				try {
+					await this.shellService.reloadWorkspace(instanceId);
+				} catch (error) {
+					this.notificationService.error(getErrorMessage(error));
+				}
+			},
+		});
+	}
+
 	private getContextActions(item: ProjectSwitcherItem): IAction[] {
 		if (isRetainedWorkbenchItem(item)) {
 			const handle = toHandleArg(item);
@@ -2394,6 +2494,12 @@ export class ProjectSwitcherWidget extends Disposable {
 						}
 					),
 				}),
+				...(canSuspend && item.hostedWorkbenchInstanceId
+					? [this.createReloadAction(
+						item.hostedWorkbenchInstanceId,
+						localize('reloadRetainedWorkbench', 'Reload Workbench')
+					)]
+					: []),
 				...(canSuspend ? [toAction({
 					id: SUSPEND_WORKBENCH_COMMAND_ID,
 					label: localize(
@@ -2577,6 +2683,10 @@ export class ProjectSwitcherWidget extends Disposable {
 			];
 			if (hostedWorkbenchInstanceId) {
 				if (canSuspendHostedWorkbench(hostedWorkbench.state)) {
+					actions.push(this.createReloadAction(
+						hostedWorkbenchInstanceId,
+						localize('reloadWorktree', 'Reload')
+					));
 					actions.push(toAction({
 						id: SUSPEND_WORKTREE_COMMAND_ID,
 						label: localize(
@@ -3717,6 +3827,11 @@ registerAction2(class extends Action2 {
 		const dialogService = accessor.get(IDialogService);
 		const notificationService = accessor.get(INotificationService);
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const logService = accessor.get(ILogService);
+		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const shellService = environmentService.isOmniWindow
+			? accessor.get(IHucodeShellControllerService)
+			: undefined;
 
 		try {
 			const parsed = parseWorktreeHandle(handle.$treeItemHandle);
@@ -3752,7 +3867,13 @@ registerAction2(class extends Action2 {
 					? getWorktreeDisplayLabel(worktree)
 					: basename(parsed.worktreePath),
 				projectManagerService,
-				dialogService
+				dialogService,
+				shellService && (() => hasUnsavedWorktreeEdits(
+					parsed.worktreePath,
+					shellService,
+					logService,
+					isFolderPathCaseSensitive(environmentService)
+				))
 			);
 		} catch (error) {
 			notificationService.error(String(error));

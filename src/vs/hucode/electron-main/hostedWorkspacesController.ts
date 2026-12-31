@@ -268,6 +268,8 @@ interface IHostedWorkbenchInstance {
 	focused: boolean;
 	lastActiveAt?: number;
 	appearance?: IHucodeHostedAppearanceSnapshot;
+	/** Last report of the current document. */
+	hasUnsavedEdits?: boolean;
 	lifecycleGeneration: number;
 	connectionGeneration: number;
 	/**
@@ -680,6 +682,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			focused: instance.focused,
 			lastActiveAt: instance.lastActiveAt,
 			...(instance.appearance ? { appearance: instance.appearance } : {}),
+			...(instance.hasUnsavedEdits === undefined
+				? {}
+				: { hasUnsavedEdits: instance.hasUnsavedEdits }),
 		};
 	}
 
@@ -826,6 +831,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				| 'visible'
 				| 'focused'
 				| 'lastActiveAt'
+				| 'hasUnsavedEdits'
 			>
 		>
 	): void {
@@ -885,6 +891,21 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance.appearance = appearance;
 		instance.view?.setBackgroundColor(appearance.workbenchBackground);
 		this.emitState();
+		return true;
+	}
+
+	/** Records the unsaved-edits report of the currently bound document. */
+	publishHostedShellUnsavedEdits(
+		binding: IHucodeHostedShellBinding,
+		unsaved: boolean
+	): boolean {
+		const instance = this.getBoundHostedShellInstance(binding);
+		if (!instance) {
+			return false;
+		}
+		if (instance.hasUnsavedEdits !== unsaved) {
+			this.updateInstanceState(instance, { hasUnsavedEdits: unsaved });
+		}
 		return true;
 	}
 
@@ -3073,6 +3094,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			if (isMainFrame && !isSameDocument) {
 				instance.documentGeneration++;
 				this.invalidateHostedShellBinding(instance);
+				if (instance.hasUnsavedEdits !== undefined) {
+					this.updateInstanceState(instance, {
+						hasUnsavedEdits: undefined,
+					});
+				}
 			}
 			this.trustView(instance);
 		});
@@ -3100,6 +3126,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 				state: 'crashed',
 				focused: false,
 				visible: false,
+				hasUnsavedEdits: undefined,
 			});
 		});
 		webContents.once('destroyed', () => {
@@ -3116,6 +3143,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					state: 'crashed',
 					focused: false,
 					visible: false,
+					hasUnsavedEdits: undefined,
 				});
 			}
 		});
@@ -4245,12 +4273,22 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		);
 	}
 
-	async reloadWorkspace(): Promise<void> {
-		const instance = this.getActiveInstance();
-		if (instance) {
+	/** Reloads the active workbench, or only the given one while it is loaded. */
+	async reloadWorkspace(instanceId?: string): Promise<void> {
+		const instance = instanceId === undefined
+			? this.getActiveInstance()
+			: this.instancesById.get(instanceId);
+		if (!instance) {
+			return;
+		}
+		const isInGivenState = () => instanceId === undefined ||
+			instance.state === 'active' || instance.state === 'loaded';
+		// Check before the reload is queued as well. Otherwise a request for a
+		// workbench that is still loading reloads it once more afterwards.
+		if (isInGivenState()) {
 			await this.reloadInstance(
 				instance,
-				() => this.isCurrentInstance(instance)
+				() => this.isCurrentInstance(instance) && isInGivenState()
 			);
 		}
 	}

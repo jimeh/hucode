@@ -656,6 +656,17 @@
 					"reason": "Hucode patches the subject so that an explicit default button survives the platform button order"
 				}
 			]
+		},
+		{
+			"path": "src/vs/platform/files/browser/indexedDBFileSystemProvider.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode applies the changes that another page or iframe reports to the cached file tree, so the Omni shell sees the backups of its hosted workbenches. Deletes and renames keep what another page wrote meanwhile, and a rename moves its files in one transaction",
+			"upstream": {
+				"path": "src/vs/platform/files/browser/indexedDBFileSystemProvider.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "f7c6a4ade5d01965d82eff8a034e5fe30f8e3377"
+			},
+			"testSuites": []
 		}
 	]
 }

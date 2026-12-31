@@ -474,3 +474,19 @@
 .hucode-project-switcher-action-button[hidden] {
 	display: none !important;
 }
+
+/* Borders draw the dot because forced colors remove backgrounds. The negative
+ * margin takes back part of the gap beside the collapsed action buttons. */
+.hucode-omni-workbench .hucode-project-switcher-unsaved-dot {
+	flex: 0 0 auto;
+	width: 0;
+	height: 0;
+	margin: 0 6px 0 -4px;
+	border: 3.5px solid currentColor;
+	border-radius: 50%;
+	pointer-events: none;
+}
+
+.hucode-omni-workbench .hucode-project-switcher-unsaved-dot-dimmed {
+	opacity: 0.72;
+}

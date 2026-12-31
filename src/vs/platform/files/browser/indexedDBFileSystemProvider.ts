@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Throttler } from '../../../base/common/async.js';
+import { Sequencer, Throttler } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
@@ -61,34 +61,18 @@ class IndexedDBFileSystemNode {
 		return next.doRead(pathParts.slice(1));
 	}
 
+	/** Hucode: removes a file or an empty folder, and leaves everything else as it is. */
 	delete(path: string): void {
-		const toDelete = path.split('/').filter(p => p.length);
-		if (toDelete.length === 0) {
-			if (this.entry.type !== FileType.Directory) {
-				throw ERR_UNKNOWN_INTERNAL(`Internal error deleting from IndexedDBFSNode. Expected root entry to be directory`);
-			}
-			this.entry.children.clear();
-		} else {
-			return this.doDelete(toDelete, path);
-		}
+		this.doDelete(path.split('/').filter(p => p.length));
 	}
 
-	private doDelete(pathParts: string[], originalPath: string): void {
-		if (pathParts.length === 0) {
-			throw ERR_UNKNOWN_INTERNAL(`Internal error deleting from IndexedDBFSNode -- got no deletion path parts (encountered while deleting ${originalPath})`);
-		}
-		else if (this.entry.type !== FileType.Directory) {
-			throw ERR_UNKNOWN_INTERNAL('Internal error deleting from IndexedDBFSNode -- expected directory at ' + this.entry.path);
-		}
-		else if (pathParts.length === 1) {
-			this.entry.children.delete(pathParts[0]);
-		}
-		else {
-			const next = this.entry.children.get(pathParts[0]);
-			if (!next) {
-				throw ERR_UNKNOWN_INTERNAL('Internal error deleting from IndexedDBFSNode -- expected entry at ' + this.entry.path + '/' + next);
-			}
-			next.doDelete(pathParts.slice(1), originalPath);
+	private doDelete([name, ...rest]: string[]): void {
+		if (this.entry.type !== FileType.Directory) { return; }
+		const next = this.entry.children.get(name);
+		if (rest.length) {
+			next?.doDelete(rest);
+		} else if (next && (next.entry.type === FileType.File || !next.entry.children.size)) {
+			this.entry.children.delete(name);
 		}
 	}
 
@@ -169,7 +153,10 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 	private readonly mtimes = new Map<string, number>();
 
 	private cachedFiletree: Promise<IndexedDBFileSystemNode> | undefined;
+	/** Hucode: whether a change is missing in the cached tree, so that the next use has to read it again. */
+	private isFiletreeOutdated = false;
 	private writeManyThrottler: Throttler;
+	private readonly remoteChanges = new Sequencer();
 
 	constructor(readonly scheme: string, private indexedDB: IndexedDB, private readonly store: string, watchCrossWindowChanges: boolean) {
 		super();
@@ -177,8 +164,17 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 
 		if (watchCrossWindowChanges) {
 			this.changesBroadcastChannel = this._register(new BroadcastDataChannel<UriDto<IFileChange>[]>(`vscode.indexedDB.${scheme}.changes`));
-			this._register(this.changesBroadcastChannel.onDidReceiveData(changes => {
-				this._onDidChangeFile.fire(changes.map(c => ({ type: c.type, resource: URI.revive(c.resource) })));
+			this._register(this.changesBroadcastChannel.onDidReceiveData(data => {
+				const changes = data.map(c => ({ type: c.type, resource: URI.revive(c.resource) }));
+				if (this.cachedFiletree) {
+					// Hucode: update the tree before a listener reads it, one message after the other
+					this.remoteChanges.queue(async () => {
+						await this.applyRemoteChanges(changes);
+						this._onDidChangeFile.fire(changes);
+					});
+				} else {
+					this._onDidChangeFile.fire(changes);
+				}
 			}));
 		}
 	}
@@ -276,6 +272,7 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 	}
 
 	async rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
+		to = this.extUri.removeTrailingPathSeparator(to); // Hucode: the checks below compare it with stored paths
 		const fileTree = await this.getFiletree();
 		const fromEntry = fileTree.read(from.path);
 		if (!fromEntry) {
@@ -297,29 +294,55 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 		const toTargetResource = (path: string): URI => this.extUri.joinPath(to, this.extUri.relativePath(from, from.with({ path })) || '');
 
 		const sourceEntries = await this.tree(from);
-		const sourceFiles: DirEntry[] = [];
-		for (const sourceEntry of sourceEntries) {
-			if (sourceEntry[1] === FileType.File) {
-				sourceFiles.push(sourceEntry);
-			} else if (sourceEntry[1] === FileType.Directory) {
-				// add directories to the tree
-				fileTree.add(toTargetResource(sourceEntry[0]).path, { type: 'dir' });
-			}
-		}
+		const sourceFiles = sourceEntries.filter(([, type]) => type === FileType.File);
 
-		if (sourceFiles.length) {
-			const targetFiles: [URI, Uint8Array][] = [];
-			const sourceFilesContents = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => sourceFiles.map(([path]) => objectStore.get(path)));
-			for (let index = 0; index < sourceFiles.length; index++) {
-				const content = sourceFilesContents[index] instanceof Uint8Array ? sourceFilesContents[index] : isString(sourceFilesContents[index]) ? VSBuffer.fromString(sourceFilesContents[index]).buffer : undefined;
-				if (content) {
-					targetFiles.push([toTargetResource(sourceFiles[index][0]), content]);
+		// Hucode: move the files in one transaction. With separate steps, a file that another page writes in between would be lost.
+		let targetExists = false;
+		let contents: unknown[];
+		try {
+			contents = await this.indexedDB.runInTransaction(this.store, 'readwrite', objectStore => {
+				if (!opts.overwrite) {
+					// Another page can have created the target since the check above. '0' is the character after '/'.
+					for (const key of [to.path, IDBKeyRange.bound(`${to.path}/`, `${to.path}0`, false, true)]) {
+						const request = objectStore.getKey(key);
+						request.onsuccess = () => {
+							if (request.result !== undefined) {
+								targetExists = true;
+								objectStore.transaction.abort();
+							}
+						};
+					}
 				}
-			}
-			await this.bulkWrite(targetFiles);
+				return sourceFiles.map(([path]) => {
+					const request = objectStore.get(path);
+					request.onsuccess = () => {
+						if (request.result !== undefined) { // another page can have deleted it
+							objectStore.put(request.result, toTargetResource(path).path);
+							objectStore.delete(path);
+						}
+					};
+					return request;
+				});
+			});
+		} catch (error) {
+			throw targetExists ? createFileSystemProviderError('file exists already', FileSystemProviderErrorCode.FileExists) : error;
 		}
+		const targetFiles = sourceFiles.filter((_, index) => contents[index] !== undefined).map(([path]) => toTargetResource(path));
+		targetFiles.forEach(target => this.mtimes.set(target.toString(), Date.now()));
 
-		await this.delete(from, { recursive: true, useTrash: false, atomic: false });
+		const movedTree = await this.getFiletree();
+		try {
+			sourceEntries.filter(([, type]) => type === FileType.Directory).forEach(([path]) => movedTree.add(toTargetResource(path).path, { type: 'dir' }));
+			targetFiles.forEach(({ path }) => movedTree.add(path, { type: 'file' }));
+			// Parents come first in `sourceEntries`. One stays if another page added a file to it meanwhile.
+			sourceEntries.toReversed().forEach(([path]) => movedTree.delete(path));
+		} catch {
+			this.isFiletreeOutdated = true; // the files have moved, so only the tree is wrong
+		}
+		this.triggerChanges([
+			...targetFiles.map(resource => ({ resource, type: FileChangeType.UPDATED })),
+			...sourceEntries.map(([path]) => ({ resource: from.with({ path }), type: FileChangeType.DELETED })),
+		]);
 	}
 
 	async delete(resource: URI, opts: IFileDeleteOptions): Promise<void> {
@@ -344,7 +367,9 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			toDelete = [resource.path];
 		}
 		await this.deleteKeys(toDelete);
-		(await this.getFiletree()).delete(resource.path);
+		const fileTree = await this.getFiletree();
+		// Hucode: parents come first in `toDelete`. One stays if another page added a file to it meanwhile.
+		toDelete.toReversed().forEach(path => fileTree.delete(path));
 		toDelete.forEach(key => this.mtimes.delete(key));
 		this.triggerChanges(toDelete.map(path => ({ resource: resource.with({ path }), type: FileChangeType.DELETED })));
 	}
@@ -374,21 +399,58 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 		}
 	}
 
+	/**
+	 * Hucode: brings the cached tree up to date after another page or iframe
+	 * reported changes. A report can arrive after later changes to the same
+	 * files, so it only tells which paths to look up in the store.
+	 *
+	 * Do not await anything between the result of the transaction and the last
+	 * change to the tree. A local write or delete updates the tree in microtasks
+	 * after its own transaction, so the later transaction always has the last word.
+	 */
+	private async applyRemoteChanges(changes: readonly IFileChange[]): Promise<void> {
+		try {
+			const fileTree = await this.getFiletree();
+			const keys = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => changes.map(({ resource }) => objectStore.getKey(resource.path)));
+			for (let index = changes.length - 1; index >= 0; index--) { // parents come first in a delete
+				const { path } = changes[index].resource;
+				fileTree.delete(path);
+				if (keys[index] !== undefined) {
+					fileTree.add(path, { type: 'file' });
+				}
+			}
+		} catch {
+			// The store cannot be read, or the tree still has a file where the change needs a folder, or the
+			// reverse, because another report is late. Listeners have to learn about the change in any case.
+			this.isFiletreeOutdated = true;
+		}
+	}
+
 	private getFiletree(): Promise<IndexedDBFileSystemNode> {
 		if (!this.cachedFiletree) {
-			this.cachedFiletree = (async () => {
-				const rootNode = new IndexedDBFileSystemNode({
-					children: new Map(),
-					path: '',
-					type: FileType.Directory
-				});
-				const result = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => objectStore.getAllKeys());
-				const keys = result.map(key => key.toString());
-				keys.forEach(key => rootNode.add(key, { type: 'file' }));
-				return rootNode;
-			})();
+			this.cachedFiletree = this.readFiletree();
+		} else if (this.isFiletreeOutdated) {
+			// Hucode: an outdated tree is still better than none, so keep it until the store can be read.
+			const outdated = this.cachedFiletree;
+			this.isFiletreeOutdated = false;
+			this.cachedFiletree = this.readFiletree().catch(() => {
+				this.isFiletreeOutdated = true;
+				return outdated;
+			});
 		}
 		return this.cachedFiletree;
+	}
+
+	private async readFiletree(): Promise<IndexedDBFileSystemNode> {
+		const rootNode = new IndexedDBFileSystemNode({
+			children: new Map(),
+			path: '',
+			type: FileType.Directory
+		});
+		const result = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => objectStore.getAllKeys());
+		const keys = result.map(key => key.toString());
+		keys.forEach(key => rootNode.add(key, { type: 'file' }));
+		return rootNode;
 	}
 
 	private async bulkWrite(files: [URI, Uint8Array][]): Promise<void> {

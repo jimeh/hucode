@@ -78,6 +78,11 @@ export interface IHucodeHostedWorkbenchInstance {
 	readonly focused: boolean;
 	readonly lastActiveAt?: number;
 	readonly appearance?: IHucodeHostedAppearanceSnapshot;
+	/**
+	 * Whether the workbench has edits that are not saved, as reported by its
+	 * current document. Absent without such a report.
+	 */
+	readonly hasUnsavedEdits?: boolean;
 }
 
 /**
@@ -315,7 +320,7 @@ export interface IHucodeShellService {
 	 * Triggers native paste in the active hosted workspace `WebContentsView`.
 	 */
 	triggerPasteInWorkspace(windowId: number): Promise<boolean>;
-	reloadWorkspace(windowId: number): Promise<void>;
+	reloadWorkspace(windowId: number, instanceId?: string): Promise<void>;
 	toggleWorkspaceDevTools(windowId: number): Promise<boolean>;
 	layoutWorkspace(windowId: number, bounds: IRectangle): Promise<void>;
 	/**

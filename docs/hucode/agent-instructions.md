@@ -868,6 +868,16 @@ human-facing guides rather than replacing them.
 - Shell-state consumers that subscribe before fetching their initial snapshot
   must not apply that snapshot after an `onDidChangeState` event arrives. The
   late snapshot can be older and overwrite live host or Projects state.
+- `hasUnsavedEdits` on a hosted instance is the last report of the current
+  document, and `undefined` means that there is none. Clear it when that
+  document ends, by navigation, iframe replacement, or crash, but keep it when
+  only the port is replaced. A hosted workbench does not report an initial
+  `false` while backups exist, because the backup tracker restores them after
+  `LifecyclePhase.Restored`. The Projects sidebar looks up backups for every
+  row without a report.
+- A state change in which only `hasUnsavedEdits` differs must do nothing but
+  render the Projects tree. It happens on edits and saves, so it must not query
+  Git, move the selection, reveal a row, or record history.
 - Keep the complete desktop `IHucodeShellMainService` main-process-internal.
   Desktop entrypoints register only the owner-bound shell-controller and
   per-instance hosted-shell adapters; do not restore a global `hucodeShell`

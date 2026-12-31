@@ -579,6 +579,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 					state: 'active',
 					active: true,
 					ariaDescription: '/tmp/smoke/Alpha',
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
@@ -648,15 +649,41 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			}
 		);
 		assert.deepStrictEqual(
-			[
-				expectations['reload window with Alpha'],
-				expectations['cancel window reload with Alpha'],
-			],
-			[
-				expectations['restore Alpha after last unload'],
-				expectations['cancel hosted reload Alpha'],
-			]
+			expectations['cancel window reload with Alpha'],
+			expectations['cancel hosted reload Alpha']
 		);
+		// Which rows hold an edit, from the steps of the scenario.
+		assert.deepStrictEqual(Object.fromEntries(
+			Object.entries(expectations).map(([phase, expectation]) => [
+				phase,
+				expectation.rows.map(row => row.unsavedEdits ?? 'none').join(),
+			])
+		), {
+			'initial restore': 'none,none',
+			'switch to Bravo': 'none,none',
+			'switch to Alpha': 'none,none',
+			'hosted reload Alpha': 'reported,none',
+			'hosted full picker to Bravo': 'none,none',
+			'hosted previous loaded to Alpha': 'none,none',
+			'hosted next loaded to Bravo': 'none,none',
+			'hosted last active to Alpha': 'none,none',
+			'hosted quick switch to Bravo': 'none,none',
+			'hosted unload Bravo': 'none,none',
+			'last unload': 'none,none',
+			'restore Alpha after last unload': 'none,none',
+			'reload window with Alpha': 'reported,none',
+			'restore Bravo after hosted unload': 'reported,none',
+			'suspend Bravo': 'reported,none',
+			'restore Bravo': 'reported,none',
+			'crash Bravo': 'reported,backup',
+			'recover Bravo': 'reported,reported',
+			'relaunch restore': 'backup,reported',
+			'restore Alpha after relaunch': 'reported,reported',
+			'cancel hosted reload Alpha': 'reported,reported',
+			'cancel window reload with Alpha': 'reported,reported',
+			'cancel quit from Alpha': 'reported,reported',
+			'cancel quit from hidden Bravo': 'reported,reported',
+		});
 		assert.deepStrictEqual(expectations['crash Bravo'], {
 			rows: [
 				{
@@ -664,12 +691,14 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 					state: 'loaded',
 					active: false,
 					ariaDescription: '/tmp/smoke/Alpha',
+					unsavedEdits: 'reported',
 				},
 				{
 					label: 'Bravo',
 					state: 'crashed',
 					active: true,
 					ariaDescription: '/tmp/smoke/Bravo',
+					unsavedEdits: 'backup',
 				},
 			],
 			targetPaths: ['/tmp/smoke/Alpha'],
@@ -686,12 +715,14 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 					state: 'dormant',
 					active: false,
 					ariaDescription: '/tmp/smoke/Alpha',
+					unsavedEdits: 'backup',
 				},
 				{
 					label: 'Bravo',
 					state: 'active',
 					active: true,
 					ariaDescription: '/tmp/smoke/Bravo',
+					unsavedEdits: 'reported',
 				},
 			],
 			targetPaths: ['/tmp/smoke/Bravo'],
@@ -800,6 +831,55 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 				name
 			);
 		}
+	});
+
+	test('requires exactly the expected unsaved edits in a row name', () => {
+		const accepts = (
+			unsavedEdits: 'reported' | 'backup' | undefined,
+			ending: string
+		) => {
+			const row = {
+				label: 'Alpha',
+				state: 'active' as const,
+				active: true,
+			};
+			try {
+				assertLinuxOmniLifecycleObservation('initial restore', {
+					rows: [{
+						...row,
+						ariaLabel: `Alpha, /tmp/smoke/Alpha, Active${ending}`,
+					}],
+					targetPaths: [],
+					shellResponsive: true,
+					crashedRendererCount: 0,
+				}, {
+					rows: [{
+						...row,
+						ariaDescription: '/tmp/smoke/Alpha',
+						unsavedEdits,
+					}],
+					targetPaths: [],
+					crashedRendererCount: 0,
+				});
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		const endings = [
+			'',
+			', unsaved edits',
+			', unsaved edits, backed up',
+			', something else',
+			', ',
+		];
+
+		assert.deepStrictEqual(
+			([undefined, 'reported', 'backup'] as const).map(unsavedEdits =>
+				endings.filter(ending => accepts(unsavedEdits, ending))
+			),
+			[[endings[0]], [endings[1]], [endings[2]]]
+		);
 	});
 
 	test('bounds a never-resolving renderer probe by the phase deadline',
