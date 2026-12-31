@@ -26,12 +26,15 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 import {
 	FileOperationError,
 	FileOperationResult,
+	IFileService,
 } from '../../../platform/files/common/files.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import { ProjectCatalogSnapshot, ProjectRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
 import { InMemoryStorageService } from
 	'../../../platform/storage/common/storage.js';
+import { IWorkbenchEnvironmentService } from
+	'../../../workbench/services/environment/common/environmentService.js';
 import { BrowserLifecycleService } from
 	'../../../workbench/services/lifecycle/browser/lifecycleService.js';
 import { HucodeHostedOmniWebUnloadCoordinator } from
@@ -5247,6 +5250,16 @@ suite('WebHucodeShellService', () => {
 
 		type Harness = Awaited<ReturnType<typeof openHarness>>;
 
+		function createServiceAdapter(
+			{ service }: Harness
+		): WebShellControllerServiceAdapter {
+			return new WebShellControllerServiceAdapter(
+				service,
+				{} as IFileService,
+				{} as IWorkbenchEnvironmentService
+			);
+		}
+
 		async function waitForQuestion(
 			{ questions }: Harness,
 			count = 1
@@ -6094,12 +6107,11 @@ suite('WebHucodeShellService', () => {
 			closed: { states: [], records: ['unloaded'], openedWindows: 1 },
 		}, {
 			name: 'open standalone',
-			run: ({ service }, workbenchId) =>
-				new WebShellControllerServiceAdapter(service)
-					.prepareWorkspaceForStandaloneOpen({
-						folderUri: URI.file(worktreePath).toJSON(),
-						retainedWorkbenchId: workbenchId,
-					}),
+			run: (harness, workbenchId) => createServiceAdapter(harness)
+				.prepareWorkspaceForStandaloneOpen({
+					folderUri: URI.file(worktreePath).toJSON(),
+					retainedWorkbenchId: workbenchId,
+				}),
 			results: ['failed', 'open-by-caller'],
 			closed: { states: [], records: ['unloaded'], openedWindows: 0 },
 		}];
@@ -6163,11 +6175,10 @@ suite('WebHucodeShellService', () => {
 				const harness = await openConnected();
 				harness.workbench.prepareUnloadResult = false;
 
-				const preparing = new WebShellControllerServiceAdapter(
-					harness.service
-				).prepareWorkspaceForStandaloneOpen({
-					folderUri: URI.file(worktreePath).toJSON(),
-				});
+				const preparing = createServiceAdapter(harness)
+					.prepareWorkspaceForStandaloneOpen({
+						folderUri: URI.file(worktreePath).toJSON(),
+					});
 				await (await waitForQuestion(harness)).answer.complete(false);
 
 				assert.deepStrictEqual({
