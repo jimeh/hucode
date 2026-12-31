@@ -15,6 +15,8 @@ import {
 	ProjectRecord,
 	WorktreeRecord,
 } from '../../../platform/projectManager/common/projectManager.js';
+import { projectManagerPathsEqual } from
+	'../../../platform/projectManager/common/projectManagerState.js';
 import {
 	HucodeHostedWorkbenchLifecycleState,
 	IHucodeDesktopWorkbenchOwnershipState,
@@ -274,6 +276,8 @@ interface IProjectSwitcherTreeModelInput
 	extends IProjectSwitcherTreeModelOptions {
 	readonly instancesByPath: PathIndex<IHucodeHostedWorkbenchInstance>;
 	readonly ownershipsByPath: PathIndex<IHucodeDesktopWorkbenchOwnershipState>;
+	/** Compares folder paths like the shell does. */
+	readonly isSameFolder: (pathA: string, pathB: string) => boolean;
 }
 
 /**
@@ -582,6 +586,8 @@ export function buildProjectSwitcherTreeModel(
 			ownership => ownership.worktreePath,
 			isPathCaseSensitive
 		),
+		isSameFolder: (pathA, pathB) =>
+			projectManagerPathsEqual(pathA, pathB, isPathCaseSensitive),
 	};
 	const itemsById = new Map<string, ProjectSwitcherItem>();
 	const roots: ProjectSwitcherTreeElement[] = [];
@@ -661,14 +667,16 @@ export function buildProjectSwitcherTreeModel(
 		return { roots, itemsById };
 	}
 
-	const projectPaths = options.projects.flatMap(project =>
-		project.worktrees.map(worktree => worktree.path)
+	const projectWorktrees = new PathIndex(
+		options.projects.flatMap(project => project.worktrees),
+		worktree => worktree.path,
+		isPathCaseSensitive
 	);
 	const workbenchChildren = (options.hostedWorkspaceState
 		.retainedWorkbenches ?? [])
-		.filter(record => !projectPaths.some(path =>
-			pathsEqual(path, URI.revive(record.folderUri).fsPath)
-		))
+		.filter(record =>
+			!projectWorktrees.get(URI.revive(record.folderUri).fsPath)
+		)
 		.toSorted((a, b) => a.order - b.order)
 		.map(record => toRetainedWorkbenchElement(record, options, itemsById));
 	const workbenchesSection: ProjectSwitcherSectionItem = {
@@ -747,7 +755,7 @@ function toRetainedWorkbenchElement(
 		: record.desiredState === 'loaded' ? 'dormant' : 'unloaded');
 	const handle = `workbench:${record.id}`;
 	const observation = options.gitWorktreeObservations?.find(candidate =>
-		pathsEqual(candidate.targetPath, worktreePath)
+		options.isSameFolder(candidate.targetPath, worktreePath)
 	);
 	const branch = state === 'missing'
 		? undefined
@@ -895,7 +903,7 @@ function toWorktreeElement(
 		: undefined;
 	const desktopOwnership = options.ownershipsByPath.get(worktree.path);
 	const isActive = typeof options.activeWorktreePath === 'string' &&
-		pathsEqual(options.activeWorktreePath, worktree.path);
+		options.isSameFolder(options.activeWorktreePath, worktree.path);
 	const worktreeLabel = getWorktreeDisplayLabel(worktree);
 	const worktreeDescription = worktree.branch ??
 		(worktree.isDetached
@@ -960,7 +968,10 @@ function toMissingWorktreeElement(
 	itemsById: Map<string, ProjectSwitcherItem>
 ): ProjectSwitcherTreeElement {
 	const isActive = typeof options.activeWorktreePath === 'string' &&
-		pathsEqual(options.activeWorktreePath, hostedWorkbenchInstance.worktreePath);
+		options.isSameFolder(
+			options.activeWorktreePath,
+			hostedWorkbenchInstance.worktreePath
+		);
 	const item: ProjectSwitcherWorktreeItem = {
 		id: getWorktreeItemId(project.id, hostedWorkbenchInstance.worktreePath),
 		handle: encodeWorktreeHandle(
@@ -1060,7 +1071,7 @@ function getMissingHostedWorkbenchInstances(
 		instance.state !== 'crashed' &&
 		instance.state !== 'unloaded' &&
 		!project.worktrees.some(worktree =>
-			pathsEqual(worktree.path, instance.worktreePath)
+			options.isSameFolder(worktree.path, instance.worktreePath)
 		)
 	);
 }

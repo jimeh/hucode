@@ -308,6 +308,62 @@ suite('ProjectSwitcherTreeModel', () => {
 		});
 	});
 
+	test('a hosted folder keeps its row beside one in another case', () => {
+		const rows = (isPathCaseSensitive: boolean) => flatten(
+			buildProjectSwitcherTreeModel({
+				projects: [createProject({
+					id: 'repo',
+					worktrees: [createWorktree('/repo/foo'), createWorktree('/bar')],
+				})],
+				collapsedProjectIds: new Set(),
+				getPathLabel: path => path,
+				isOmniWindow: true,
+				isPathCaseSensitive,
+				activeWorktreePath: '/repo/Foo',
+				hostedWorkspaceState: {
+					...createHostedState({
+						// Git no longer lists the first, the second is standalone.
+						instances: ['/repo/Foo', '/Bar'].map((path, index) => ({
+							instanceId: path,
+							projectId: index === 0 ? 'repo' : undefined,
+							worktreePath: path,
+							state: 'loaded' as const,
+							visible: false,
+							focused: false,
+							hasUnsavedEdits: true,
+						})),
+					}),
+					retainedWorkbenches: [retained('Bar', '/Bar', 0)],
+				},
+			}).roots
+		).flatMap(({ element }) =>
+			isWorktreeItem(element) || isRetainedWorkbenchItem(element)
+				? [[
+					element.worktreePath,
+					element.hostedWorkbenchInstanceId,
+					element.unsavedEdits,
+					element.isActive,
+				]]
+				: []
+		);
+
+		assert.deepStrictEqual({
+			respectingCase: rows(true),
+			ignoringCase: rows(false),
+		}, {
+			respectingCase: [
+				['/Bar', '/Bar', 'live', false],
+				['/repo/foo', undefined, undefined, false],
+				['/bar', undefined, undefined, false],
+				['/repo/Foo', '/repo/Foo', 'live', true],
+			],
+			ignoringCase: [
+				['/repo/foo', '/repo/Foo', 'live', true],
+				['/bar', '/Bar', 'live', false],
+			],
+		});
+	});
+
 	test('ignores transient section collapse changes during tree sync', () => {
 		const collapsedSections = new Set(['section:workbenches']);
 
