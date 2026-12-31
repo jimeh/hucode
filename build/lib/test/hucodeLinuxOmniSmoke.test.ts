@@ -34,12 +34,12 @@ import {
 
 /**
  * Starts a detached shell that dies on SIGTERM and one descendant running the
- * script, and resolves once the script has printed its first output.
+ * command, and resolves once the command has printed its first output.
  */
-async function startProcessGroup(t: TestContext, descendantScript: string) {
+async function startProcessGroup(t: TestContext, ...descendant: string[]) {
 	const leader = spawn(
 		'/bin/sh',
-		['-c', `(${descendantScript}) & wait`],
+		['-c', '"$@" & wait', 'sh', ...descendant],
 		{ detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
 	);
 	t.after(() => {
@@ -297,6 +297,8 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			// stdout can close early only when the descendant is killed.
 			const { leader, stdoutClosed } = await startProcessGroup(
 				t,
+				'/bin/sh',
+				'-c',
 				'trap "" TERM; echo ready; exec sleep 60'
 			);
 
@@ -310,10 +312,19 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	test('lets a descendant finish its cleanup after the leader exits',
 		{ skip: process.platform === 'win32', timeout: 20_000 },
 		async t => {
+			// Node handles SIGTERM whenever it arrives. A shell that gets it just
+			// before starting `sleep` runs its trap only once `sleep` exits.
+			// The cleanup takes a while so that it outlasts the leader.
 			const { leader, stdoutClosed, getOutput } = await startProcessGroup(
 				t,
-				'trap "echo restored; exit" TERM; echo ready; ' +
-					'while :; do sleep 60; done'
+				process.execPath,
+				'-e',
+				`process.on('SIGTERM', () => setTimeout(() => {
+					console.log('restored');
+					process.exit();
+				}, 500));
+				setTimeout(() => { }, 60_000);
+				console.log('ready');`
 			);
 
 			await terminateProcessGroup(leader);
