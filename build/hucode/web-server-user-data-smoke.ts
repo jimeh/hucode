@@ -3,17 +3,20 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { spawn, type ChildProcess } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import { promises as fs } from 'fs';
 import { createServer } from 'net';
 import os from 'os';
 import path from 'path';
+import { promisify } from 'util';
 import {
 	chromium,
 	type Browser,
+	type BrowserContext,
 	type ConsoleMessage,
 	type Dialog,
 	type Frame,
+	type Locator,
 	type Page,
 	type Response,
 } from '@playwright/test';
@@ -58,6 +61,8 @@ const unsavedEditReloads = [
 		text: 'typed-right-before-the-window-reload',
 	},
 ] as const;
+const windowsUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+	'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
 const smokeArtifactRoot = path.join(
 	'.build',
@@ -84,12 +89,15 @@ interface IMixinTargetSnapshot {
 /** Runs a browser smoke test for the server-authoritative user-data Omni shell. */
 export async function runWebServerUserDataSmoke(): Promise<void> {
 	const mixinSnapshot = await snapshotMixinTargets();
-	const temporaryRoot = await fs.mkdtemp(
+	// Git reports the real path of a worktree, and rows are matched by path.
+	const temporaryRoot = await fs.realpath(await fs.mkdtemp(
 		path.join(os.tmpdir(), 'hucode-web-server-user-data-smoke-')
-	);
+	));
 	const serverDataDir = path.join(temporaryRoot, 'server-data');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
+	const charliePath = path.join(temporaryRoot, 'Charlie');
+	const deltaPath = path.join(temporaryRoot, 'Delta');
 	const bridgeFileName = 'omni-bridge-smoke.txt';
 	let launch: IServerLaunch | undefined;
 	let browser: Browser | undefined;
@@ -105,11 +113,16 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		await Promise.all([
 			fs.mkdir(alphaPath, { recursive: true }),
 			fs.mkdir(bravoPath, { recursive: true }),
+			fs.mkdir(charliePath, { recursive: true }),
+			fs.mkdir(deltaPath, { recursive: true }),
 		]);
-		await fs.writeFile(
-			path.join(alphaPath, bridgeFileName),
-			'omni bridge smoke fixture'
-		);
+		await Promise.all([alphaPath, charliePath, deltaPath].map(folderPath =>
+			fs.writeFile(
+				path.join(folderPath, bridgeFileName),
+				'omni bridge smoke fixture'
+			)
+		));
+		await createGitRepository(deltaPath);
 		await prepareUnsavedEditFixture(serverDataDir, alphaPath);
 		const port = await getAvailablePort();
 		launch = launchServer(serverDataDir, port);
@@ -405,7 +418,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		]);
 		await openWorkbenchRowInNewWindow(
 			page,
-			'Alpha',
+			getWorkbenchRow(page, 'Alpha'),
 			alphaPath,
 			bridgeFileName,
 			pageErrors,
@@ -468,25 +481,13 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		);
 
 		const firstTabPage = page;
-		const secondTabPage = await firstTabPage.context().newPage();
-		secondTabPage.on('pageerror', error =>
-			pageErrors.push(error.stack ?? error.message));
-		secondTabPage.on('console', message =>
-			recordConsoleError(message, consoleErrors));
-		const secondTabReadiness = Promise.all([
-			observeServerUserDataBootstrap(secondTabPage, deadline),
-			secondTabPage.waitForSelector(omniWorkbenchSelector, {
-				state: 'visible',
-				timeout: remainingTime(deadline),
-			}),
-		]);
-		void secondTabReadiness.catch(() => undefined);
-		await secondTabPage.goto(launch.url, {
-			waitUntil: 'domcontentloaded',
-			timeout: remainingTime(deadline),
-		});
-		await secondTabReadiness;
-		await waitForWebSmokeTestDriver(secondTabPage, deadline);
+		const secondTabPage = await openOmniPage(
+			firstTabPage.context(),
+			launch.url,
+			pageErrors,
+			consoleErrors,
+			deadline
+		);
 
 		await openWorkspaceThroughSmokeDriver(
 			secondTabPage,
@@ -503,7 +504,39 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		]);
 		await waitForHostedFrame(firstTabPage, alphaPath, deadline);
 
+		const windowsContext = await browser.newContext({
+			userAgent: windowsUserAgent,
+		});
+		const projectRequests: string[] = [];
+		windowsContext.on('request', request => {
+			if (getVersionedHucodeEndpointPath(new URL(request.url()).pathname)
+				?.startsWith('/_hucode/projects')) {
+				projectRequests.push(
+					`${request.method()} ${decodeURIComponent(request.url())} ` +
+					(request.postData() ?? '')
+				);
+			}
+		});
+		page = await openOmniPage(
+			windowsContext,
+			launch.url,
+			pageErrors,
+			consoleErrors,
+			deadline
+		);
+		await exerciseServerPathsInWindowsBrowser(
+			page,
+			charliePath,
+			deltaPath,
+			bridgeFileName,
+			projectRequests,
+			pageErrors,
+			consoleErrors,
+			deadline
+		);
+
 		page = secondTabPage;
+		await windowsContext.close();
 		targetInventory = await formatWebTargetInventory(page);
 		assertNoServiceRegistrationErrors(consoleErrors);
 
@@ -516,7 +549,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`edit across an immediate Omni and window reload, using keybindings ` +
 			`that were on the server before setup; opened a row and an empty ` +
 			`window in regular workbenches; verified independent ` +
-			`same-path workbenches in two browser tabs and tab-local lifecycle state`
+			`same-path workbenches in two browser tabs and tab-local lifecycle ` +
+			`state; used server paths in a browser with a Windows user agent`
 		);
 	} catch (error) {
 		if (page) {
@@ -682,13 +716,196 @@ async function reloadWithUnsavedEdit(
 	return reloaded;
 }
 
+/** Opens another Omni shell page and waits until it accepts commands. */
+async function openOmniPage(
+	context: BrowserContext,
+	url: string,
+	pageErrors: string[],
+	consoleErrors: string[],
+	deadline: number
+): Promise<Page> {
+	const page = await context.newPage();
+	page.on('pageerror', error => pageErrors.push(error.stack ?? error.message));
+	page.on('console', message => recordConsoleError(message, consoleErrors));
+	const readiness = Promise.all([
+		observeServerUserDataBootstrap(page, deadline),
+		page.waitForSelector(omniWorkbenchSelector, {
+			state: 'visible',
+			timeout: remainingTime(deadline),
+		}),
+	]);
+	void readiness.catch(() => undefined);
+	await page.goto(url, {
+		waitUntil: 'domcontentloaded',
+		timeout: remainingTime(deadline),
+	});
+	await readiness;
+	await waitForWebSmokeTestDriver(page, deadline);
+	return page;
+}
+
+/**
+ * Opens an arbitrary folder and a project worktree in a browser that reports
+ * Windows, then opens each loaded row in a new window. That closes the hosted
+ * workbench only if the shell matches the row's folder to the server path.
+ */
+async function exerciseServerPathsInWindowsBrowser(
+	page: Page,
+	folderPath: string,
+	projectPath: string,
+	fileName: string,
+	projectRequests: readonly string[],
+	pageErrors: string[],
+	consoleErrors: string[],
+	deadline: number
+): Promise<void> {
+	const label = path.basename(folderPath);
+	await openWorkspaceThroughSmokeDriver(page, folderPath, deadline);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label, state: 'active', active: true },
+	]);
+	const folderFrame = await waitForHostedFrame(page, folderPath, deadline);
+	await openWorkbenchRowInNewWindow(
+		page,
+		getWorkbenchRow(page, label),
+		folderPath,
+		fileName,
+		pageErrors,
+		consoleErrors,
+		deadline
+	);
+	await waitForFrameDetached(
+		folderFrame,
+		commandTimeout(deadline),
+		`the ${label} frame opened in a new window`
+	);
+	await waitForWebWorkbenchState(page, deadline, [
+		{ label, state: 'unloaded', active: false },
+	]);
+
+	await addProjectThroughDialog(page, projectPath, deadline);
+	// The main worktree of the only project in this server.
+	const worktreeRow = (state: string): Locator => page.locator(
+		`.monaco-list-row:has(.hucode-project-switcher-worktree-${state})`
+	);
+	await openWorkspaceThroughSmokeDriver(page, projectPath, deadline);
+	await worktreeRow('loaded').waitFor({
+		state: 'visible',
+		timeout: Math.min(workbenchStatePhaseTimeoutMs, remainingTime(deadline)),
+	});
+	const projectFrame = await waitForHostedFrame(page, projectPath, deadline);
+	await openWorkbenchRowInNewWindow(
+		page,
+		worktreeRow('loaded'),
+		projectPath,
+		fileName,
+		pageErrors,
+		consoleErrors,
+		deadline
+	);
+	await waitForFrameDetached(
+		projectFrame,
+		commandTimeout(deadline),
+		'the project worktree frame opened in a new window'
+	);
+	await worktreeRow('unloaded').waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+
+	const rows = await page.locator('.hucode-omni-workbench .monaco-list-row')
+		.filter({ hasText: path.dirname(folderPath) })
+		.allTextContents();
+	const shownPaths = [folderPath, projectPath].filter(shownPath =>
+		rows.some(row => row.includes(shownPath)));
+	if (shownPaths.length !== 2) {
+		throw new Error(
+			`Expected Projects rows with ${folderPath} and ${projectPath}, ` +
+			`observed: ${JSON.stringify(rows)}`
+		);
+	}
+	if (!projectRequests.some(request => request.includes(folderPath)) ||
+		projectRequests.some(request => request.includes('\\'))) {
+		throw new Error(
+			`Expected project requests with ${folderPath} and no backslash, ` +
+			`observed:\n${projectRequests.join('\n')}`
+		);
+	}
+}
+
+/** Adds a project with the landing's Add Project button and folder dialog. */
+async function addProjectThroughDialog(
+	page: Page,
+	rootPath: string,
+	deadline: number
+): Promise<void> {
+	await page.locator('.hucode-omni-host-empty-actions')
+		.getByRole('button', { name: 'Add Project' })
+		.click({ timeout: commandTimeout(deadline) });
+
+	const quickInput = page.locator('.quick-input-widget');
+	const input = quickInput.locator('input').first();
+	const folderRow = (name: string): Locator => quickInput
+		.locator('.monaco-list-row')
+		.filter({ has: page.getByText(name, { exact: true }) });
+	// The dialog replaces the input when it has loaded its start folder.
+	await folderRow('..').waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+	await input.fill(
+		`${path.dirname(rootPath)}/`,
+		{ timeout: commandTimeout(deadline) }
+	);
+	const targetRow = folderRow(path.basename(rootPath));
+	await targetRow.click({ timeout: commandTimeout(deadline) });
+	// The input changes before the list does. Until then, Enter would pick the
+	// same row again instead of accepting the folder.
+	await targetRow.waitFor({
+		state: 'hidden',
+		timeout: commandTimeout(deadline),
+	});
+	await input.press('Enter', { timeout: commandTimeout(deadline) });
+	await quickInput.waitFor({
+		state: 'hidden',
+		timeout: commandTimeout(deadline),
+	});
+	await page.locator(
+		'.monaco-list-row:has(.hucode-project-switcher-project)'
+	).filter({ hasText: path.basename(rootPath) }).waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+}
+
+async function createGitRepository(folderPath: string): Promise<void> {
+	const runGit = (...args: string[]) =>
+		promisify(execFile)('git', args, {
+			cwd: folderPath,
+			timeout: 30_000,
+		});
+	await runGit('init', '--quiet');
+	await runGit(
+		'-c', 'user.name=Hucode Smoke',
+		'-c', 'user.email=smoke@example.invalid',
+		'-c', 'commit.gpgSign=false',
+		'commit', '--quiet', '--allow-empty', '--message', 'Initial commit'
+	);
+}
+
+function getWorkbenchRow(page: Page, label: string): Locator {
+	return page.locator(
+		'.monaco-list-row:has(.hucode-project-switcher-workbench)'
+	).filter({ hasText: label }).first();
+}
+
 /**
  * Opens a Projects row in a new tab from its context menu and asserts that the
  * tab is a regular workbench that shows the folder's files.
  */
 async function openWorkbenchRowInNewWindow(
 	page: Page,
-	label: string,
+	row: Locator,
 	folderPath: string,
 	fileName: string,
 	pageErrors: string[],
@@ -696,9 +913,7 @@ async function openWorkbenchRowInNewWindow(
 	deadline: number
 ): Promise<void> {
 	const popup = await openRegularWorkbenchWindow(page, async () => {
-		await page.locator(
-			'.monaco-list-row:has(.hucode-project-switcher-workbench)'
-		).filter({ hasText: label }).first().click({
+		await row.click({
 			button: 'right',
 			timeout: commandTimeout(deadline),
 		});

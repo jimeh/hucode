@@ -11,6 +11,8 @@ import { IFileService } from '../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from
 	'../../platform/instantiation/common/extensions.js';
 import { IHucodeShellService } from '../common/omniWindow.js';
+import { getProjectFolderPath } from
+	'../../platform/projectManager/common/projectFolderPath.js';
 import { IHucodeShellControllerService } from
 	'../../platform/window/common/hucodeShellControllerService.js';
 import { IWorkbenchEnvironmentService } from
@@ -154,7 +156,7 @@ export class WebShellControllerServiceAdapter
 				return 'failed';
 			}
 		}
-		const path = folderUri.fsPath;
+		const path = getProjectFolderPath(folderUri);
 		const owner = await this.shell.findHostedWorkspaceByPath(path);
 		if (!owner) {
 			return 'open-by-caller';

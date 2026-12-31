@@ -22,6 +22,8 @@ import {
 } from '../../../platform/window/common/hucodeHostedShellService.js';
 import { ProjectRecord, WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
+import { getProjectFolderPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import {
 	DEFAULT_PROJECT_SWITCHER_OMNI_SECTION_ORDER,
 	ProjectSwitcherOmniSection,
@@ -42,7 +44,7 @@ export function createHucodeHostedNavigationSnapshot(
 
 	for (const record of (state.retainedWorkbenches ?? [])
 		.toSorted((a, b) => a.order - b.order)) {
-		const path = URI.revive(record.folderUri).fsPath;
+		const path = getProjectFolderPath(URI.revive(record.folderUri));
 		retainedPaths.add(path);
 		const instance = instancesByPath.get(path);
 		const lifecycleState = instance?.state ??
@@ -136,7 +138,7 @@ export function reviveHucodeHostedNavigationProjects(
 		order: project.order,
 		worktreeState: 'current',
 		worktrees: project.worktrees.map(worktree => ({
-			path: URI.revive(worktree.folderUri).fsPath,
+			path: getProjectFolderPath(URI.revive(worktree.folderUri)),
 			label: worktree.label,
 			customLabel: worktree.customLabel,
 			branch: worktree.branch,

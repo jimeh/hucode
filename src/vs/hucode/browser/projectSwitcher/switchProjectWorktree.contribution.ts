@@ -34,6 +34,8 @@ import {
 	ProjectRecord,
 	WorktreeRecord,
 } from '../../../platform/projectManager/common/projectManager.js';
+import { getProjectFolderPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { IQuickInputService, IQuickNavigateConfiguration } from
 	'../../../platform/quickinput/common/quickInput.js';
 import {
@@ -91,6 +93,7 @@ import {
 } from
 	'../omniProjectsSidebarActions.js';
 import {
+	getProjectFolderPathLabel,
 	getWorktreeDisplayLabel,
 	pathsEqual,
 	QUICK_SWITCH_LOADED_WORKTREE_COMMAND_ID,
@@ -123,7 +126,7 @@ interface ILoadedWorkbenchWorktree {
 }
 
 function getProjectPickLabel(project: ProjectRecord): string {
-	const projectBasename = basename(URI.revive(project.rootUri).fsPath);
+	const projectBasename = basename(getProjectFolderPath(URI.revive(project.rootUri)));
 	const projectLabel = project.label === projectBasename
 		? project.label
 		: `${project.label} (${projectBasename})`;
@@ -160,7 +163,7 @@ function getWorktreePickDetail(
 	labelService: ILabelService
 ): string {
 	const branchLabel = getWorktreeBranchLabel(worktree);
-	const pathLabel = labelService.getUriLabel(URI.file(worktree.path));
+	const pathLabel = getProjectFolderPathLabel(labelService, worktree.path);
 
 	return `${branchLabel} - ${pathLabel}`;
 }
@@ -244,7 +247,7 @@ function getRetainedWorkbenchPicks(
 		.map(record => {
 			const presentation = getRetainedWorkbenchPresentation(
 				record,
-				path => labelService.getUriLabel(URI.file(path))
+				path => getProjectFolderPathLabel(labelService, path)
 			);
 			const path = presentation.path;
 			const instance = state.instances.find(candidate =>
@@ -322,7 +325,7 @@ export function getCombinedSwitchWorkbenchPicks(
 ): SwitchWorktreeQuickPick[] {
 	const navigationTarget = (path: string) =>
 		navigationSnapshot?.targets.find(candidate =>
-			pathsEqual(URI.revive(candidate.folderUri).fsPath, path)
+			pathsEqual(getProjectFolderPath(URI.revive(candidate.folderUri)), path)
 		);
 	const projectPicks = getSwitchWorktreePicks(
 		projects,
@@ -394,9 +397,9 @@ function getRetainedWorkbenchPickFromNavigationTarget(
 	activeWorktreePath: string | undefined,
 	labelService: ILabelService
 ): SwitchWorktreeQuickPick {
-	const path = URI.revive(target.folderUri).fsPath;
+	const path = getProjectFolderPath(URI.revive(target.folderUri));
 	const label = target.label ?? basename(path);
-	const pathLabel = target.pathLabel ?? labelService.getUriLabel(URI.file(path));
+	const pathLabel = target.pathLabel ?? getProjectFolderPathLabel(labelService, path);
 	const lifecycleState = target.lifecycleState;
 	return {
 		worktreePath: path,
@@ -432,7 +435,8 @@ export async function getActiveWorkbenchWorktreePath(
 	shellService: IHucodeShellControllerService | undefined
 ): Promise<string | undefined> {
 	if (environmentService.isHostedOmniWorkspace) {
-		return workspaceContextService.getWorkspace().folders[0]?.uri.fsPath;
+		const folderUri = workspaceContextService.getWorkspace().folders[0]?.uri;
+		return folderUri && getProjectFolderPath(folderUri);
 	}
 	if (environmentService.isOmniShellWindow) {
 		if (!shellService) {
@@ -478,12 +482,12 @@ async function getLoadedWorkbenchWorktrees(
 					target.lifecycleState === 'active' ||
 					target.lifecycleState === 'loaded')
 				.map(target => ({
-					path: URI.revive(target.folderUri).fsPath,
+					path: getProjectFolderPath(URI.revive(target.folderUri)),
 					lastActiveAt: target.lastActiveAt,
 				}));
 		}
 		const folderUri = workspaceContextService.getWorkspace().folders[0]?.uri;
-		return folderUri ? [{ path: folderUri.fsPath }] : [];
+		return folderUri ? [{ path: getProjectFolderPath(folderUri) }] : [];
 	}
 	if (environmentService.isOmniShellWindow) {
 		if (!shellService) {
@@ -728,12 +732,12 @@ async function switchAdjacentProjectWorktree(
 					.filter(target => target.section === 'workbenches')
 					.toSorted((a, b) => a.order - b.order)
 					.map(target => ({
-						worktreePath: URI.revive(target.folderUri).fsPath,
+						worktreePath: getProjectFolderPath(URI.revive(target.folderUri)),
 					}))
 				: (omniState?.retainedWorkbenches ?? [])
 					.toSorted((a, b) => a.order - b.order)
 					.map(record => ({
-						worktreePath: URI.revive(record.folderUri).fsPath,
+						worktreePath: getProjectFolderPath(URI.revive(record.folderUri)),
 					})),
 			getVisualProjectWorktreeTargets(projects),
 			pathsEqual,

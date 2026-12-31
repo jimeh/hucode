@@ -13,6 +13,8 @@ import { createDecorator, IInstantiationService } from
 	'../../../../platform/instantiation/common/instantiation.js';
 import { getHucodeServerPathCaseSensitive } from
 	'../../../../platform/environment/common/hucodeWebConfiguration.js';
+import { getProjectFolderPath } from
+	'../../../../platform/projectManager/common/projectFolderPath.js';
 import { getProjectManagerPathComparisonKey } from
 	'../../../../platform/projectManager/common/projectManagerState.js';
 import { IProjectManagerService } from
@@ -134,7 +136,7 @@ export async function tryOpenHucodeOmniBrowserWindow(
 		return false;
 	}
 
-	const path = folderUri.fsPath;
+	const path = getProjectFolderPath(folderUri);
 	let worktreePath = path;
 	let projectId: string | undefined;
 	const pathKey = getProjectManagerPathComparisonKey(
