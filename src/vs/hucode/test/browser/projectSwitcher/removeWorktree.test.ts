@@ -311,6 +311,7 @@ suite('Remove Worktree', () => {
 			readonly reports?: Readonly<Record<string, boolean | undefined>>;
 			readonly backups?: readonly string[];
 			readonly fails?: 'getState' | 'getWorkbenchesWithBackups';
+			readonly isPathCaseSensitive?: boolean;
 		}) => {
 			const calls: string[] = [];
 			const fail = (name: string) => {
@@ -337,7 +338,7 @@ suite('Remove Worktree', () => {
 				},
 			}, {
 				warn: () => { calls.push('warn'); },
-			});
+			}, options.isPathCaseSensitive ?? true);
 			return [result, ...calls];
 		};
 		const lookup = `backups of ${path}`;
@@ -348,8 +349,14 @@ suite('Remove Worktree', () => {
 				reports: { [path]: false },
 				backups: [path],
 			}),
-			liveCleanInThisCase: await check({
-				reports: { [path.toUpperCase()]: true, [path]: false },
+			otherCaseHosted: await check({
+				reports: { [path.toUpperCase()]: false },
+				backups: [path],
+			}),
+			sameFolderInOtherCase: await check({
+				reports: { [path.toUpperCase()]: false },
+				backups: [path],
+				isPathCaseSensitive: false,
 			}),
 			noReport: await check({
 				reports: { [path]: undefined },
@@ -365,7 +372,8 @@ suite('Remove Worktree', () => {
 		}, {
 			liveUnsaved: [true],
 			liveClean: [false],
-			liveCleanInThisCase: [false],
+			otherCaseHosted: [true, lookup],
+			sameFolderInOtherCase: [false],
 			noReport: [true, lookup],
 			notHosted: [true, lookup],
 			nothing: [false, lookup],

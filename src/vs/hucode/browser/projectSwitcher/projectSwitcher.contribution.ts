@@ -106,6 +106,7 @@ import {
 	ADD_PROJECT_COMMAND_ID,
 	COLLAPSE_ALL_PROJECTS_COMMAND_ID,
 	getWorktreeDisplayLabel,
+	isFolderPathCaseSensitive,
 	pathsEqual,
 	ProjectSwitcherCanGoBackContext,
 	ProjectSwitcherCanGoForwardContext,
@@ -2081,6 +2082,8 @@ export class ProjectSwitcherWidget extends Disposable {
 			activeWorktreePath: this.getActiveWorktreePath(),
 			hostedWorkspaceState: this.omniHostedWorkspaceState,
 			workbenchesWithBackups: this.backups?.workbenchesWithBackups,
+			isPathCaseSensitive:
+				isFolderPathCaseSensitive(this.environmentService),
 			collapsedOmniSections: this.collapsedOmniSections,
 			omniSectionOrder: this.omniSectionOrder,
 			gitWorktreeObservations: this.gitWorktreeObservations,
@@ -2272,7 +2275,8 @@ export class ProjectSwitcherWidget extends Disposable {
 
 		return new PathIndex(
 			this.omniHostedWorkspaceState.instances,
-			instance => instance.worktreePath
+			instance => instance.worktreePath,
+			isFolderPathCaseSensitive(this.environmentService)
 		).get(worktreePath);
 	}
 
@@ -3847,7 +3851,8 @@ registerAction2(class extends Action2 {
 		const notificationService = accessor.get(INotificationService);
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
 		const logService = accessor.get(ILogService);
-		const shellService = accessor.get(IWorkbenchEnvironmentService).isOmniWindow
+		const environmentService = accessor.get(IWorkbenchEnvironmentService);
+		const shellService = environmentService.isOmniWindow
 			? accessor.get(IHucodeShellControllerService)
 			: undefined;
 
@@ -3889,7 +3894,8 @@ registerAction2(class extends Action2 {
 				shellService && (() => hasUnsavedWorktreeEdits(
 					parsed.worktreePath,
 					shellService,
-					logService
+					logService,
+					isFolderPathCaseSensitive(environmentService)
 				))
 			);
 		} catch (error) {

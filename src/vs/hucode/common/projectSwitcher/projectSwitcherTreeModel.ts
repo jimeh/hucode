@@ -262,6 +262,11 @@ export interface IProjectSwitcherTreeModelOptions {
 	readonly showWorktreePaths?: boolean;
 	/** Paths, as the rows spell them, of workbenches known to have backups. */
 	readonly workbenchesWithBackups?: ReadonlySet<string>;
+	/**
+	 * Whether folders can differ only in the case of their paths. Defaults to
+	 * what is usual on this system.
+	 */
+	readonly isPathCaseSensitive?: boolean;
 }
 
 /** The options, with the hosted state indexed once for all rows. */
@@ -564,15 +569,18 @@ export function buildProjectSwitcherTreeModel(
 	modelOptions: IProjectSwitcherTreeModelOptions
 ): ProjectSwitcherTreeModel {
 	const { instances, desktopOwnerships } = modelOptions.hostedWorkspaceState;
+	const isPathCaseSensitive = modelOptions.isPathCaseSensitive ?? isLinux;
 	const options: IProjectSwitcherTreeModelInput = {
 		...modelOptions,
 		instancesByPath: new PathIndex(
 			instances,
-			instance => instance.worktreePath
+			instance => instance.worktreePath,
+			isPathCaseSensitive
 		),
 		ownershipsByPath: new PathIndex(
 			desktopOwnerships ?? [],
-			ownership => ownership.worktreePath
+			ownership => ownership.worktreePath,
+			isPathCaseSensitive
 		),
 	};
 	const itemsById = new Map<string, ProjectSwitcherItem>();

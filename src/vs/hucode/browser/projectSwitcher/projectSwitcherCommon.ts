@@ -5,12 +5,18 @@
 
 import { isEqual } from '../../../base/common/extpath.js';
 import { basename } from '../../../base/common/path.js';
-import { isLinux } from '../../../base/common/platform.js';
+import { isLinux, isWeb } from '../../../base/common/platform.js';
 import { localize } from '../../../nls.js';
 import { RawContextKey } from
 	'../../../platform/contextkey/common/contextkey.js';
+import { getHucodeServerPathCaseSensitive } from
+	'../../../platform/environment/common/hucodeWebConfiguration.js';
 import { WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
+import type { IBrowserWorkbenchEnvironmentService } from
+	'../../../workbench/services/environment/browser/environmentService.js';
+import type { IWorkbenchEnvironmentService } from
+	'../../../workbench/services/environment/common/environmentService.js';
 
 export {
 	ADD_PROJECT_COMMAND_ID,
@@ -64,6 +70,20 @@ export const RENAME_PROJECT_COMMAND_ID =
 	'hucode.projectSwitcher.renameProject';
 export const RENAME_WORKTREE_COMMAND_ID =
 	'hucode.projectSwitcher.renameWorktree';
+
+/**
+ * Returns whether folders can differ only in the case of their paths. On the
+ * web that depends on the server, not on the system of the browser.
+ */
+export function isFolderPathCaseSensitive(
+	environmentService: IWorkbenchEnvironmentService
+): boolean {
+	return isWeb
+		? getHucodeServerPathCaseSensitive(
+			(environmentService as IBrowserWorkbenchEnvironmentService).options
+		)
+		: isLinux;
+}
 
 export function pathsEqual(pathA: string, pathB: string): boolean {
 	return isEqual(pathA, pathB, !isLinux);

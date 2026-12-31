@@ -47,13 +47,15 @@ export async function hasUnsavedWorktreeEdits(
 		IHucodeShellControllerService,
 		'getState' | 'getWorkbenchesWithBackups'
 	>,
-	logService: Pick<ILogService, 'warn'>
+	logService: Pick<ILogService, 'warn'>,
+	isPathCaseSensitive: boolean
 ): Promise<boolean> {
 	try {
 		const { instances } = await shellService.getState();
 		const reported = new PathIndex(
 			instances,
-			instance => instance.worktreePath
+			instance => instance.worktreePath,
+			isPathCaseSensitive
 		).get(worktreePath)?.hasUnsavedEdits;
 		return reported ??
 			(await shellService.getWorkbenchesWithBackups([worktreePath]))
