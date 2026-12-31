@@ -18,6 +18,13 @@ export const unsavedEditsSmokeFileName = 'unsaved-edits-smoke.txt';
 /** Contents of that file on disk for the whole scenario. */
 export const unsavedEditsSmokeSavedText = 'saved-on-disk';
 
+/**
+ * Suffix of a backup that is still being written. Restore ignores such files.
+ * Mirrors `WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX` in
+ * `src/vs/platform/backup/common/backup.ts`.
+ */
+const backupTempFileSuffix = '.vsctmp';
+
 /** Types an edit into a hosted workbench and leaves it unsaved. */
 export async function makeHostedWorkbenchSmokeEdit(
 	page: Page,
@@ -92,7 +99,7 @@ export async function revertHostedWorkbenchSmokeEdit(
 	});
 }
 
-/** Waits until a workbench has written its edit to the backup folder. */
+/** Waits until a workbench has a finished backup of its edit to restore. */
 export async function waitForHostedWorkbenchSmokeBackup(
 	userDataDir: string,
 	contents: string,
@@ -101,7 +108,7 @@ export async function waitForHostedWorkbenchSmokeBackup(
 	const backupsPath = path.join(userDataDir, 'Backups');
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (await containsText(backupsPath, contents)) {
+		if (await containsBackup(backupsPath, contents)) {
 			return;
 		}
 		await new Promise(resolve => setTimeout(resolve, 100));
@@ -111,7 +118,7 @@ export async function waitForHostedWorkbenchSmokeBackup(
 	);
 }
 
-async function containsText(
+async function containsBackup(
 	directory: string,
 	contents: string
 ): Promise<boolean> {
@@ -120,7 +127,10 @@ async function containsText(
 			recursive: true,
 			withFileTypes: true,
 		})) {
-			if (entry.isFile() && (await fs.readFile(
+			if (!entry.isFile() || entry.name.endsWith(backupTempFileSuffix)) {
+				continue;
+			}
+			if ((await fs.readFile(
 				path.join(entry.parentPath, entry.name),
 				'utf8'
 			)).includes(contents)) {
