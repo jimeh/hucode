@@ -301,20 +301,28 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			}
 		}
 
-		if (sourceFiles.length) {
-			const targetFiles: [URI, Uint8Array][] = [];
-			const sourceFilesContents = await this.indexedDB.runInTransaction(this.store, 'readonly', objectStore => sourceFiles.map(([path]) => objectStore.get(path)));
-			for (let index = 0; index < sourceFiles.length; index++) {
-				const content = sourceFilesContents[index] instanceof Uint8Array ? sourceFilesContents[index] : isString(sourceFilesContents[index]) ? VSBuffer.fromString(sourceFilesContents[index]).buffer : undefined;
-				if (content) {
-					targetFiles.push([toTargetResource(sourceFiles[index][0]), content]);
+		// Hucode: move the files in one transaction. With separate steps, a file that another page writes in between would be lost.
+		const contents = await this.indexedDB.runInTransaction(this.store, 'readwrite', objectStore => sourceFiles.map(([path]) => {
+			const request = objectStore.get(path);
+			request.onsuccess = () => {
+				if (request.result !== undefined) { // another page can have deleted it
+					objectStore.put(request.result, toTargetResource(path).path);
+					objectStore.delete(path);
 				}
-			}
-			await this.bulkWrite(targetFiles);
+			};
+			return request;
+		}));
+		const targetFiles = sourceFiles.filter((_, index) => contents[index] !== undefined).map(([path]) => toTargetResource(path));
+		for (const target of targetFiles) {
+			fileTree.add(target.path, { type: 'file' });
+			this.mtimes.set(target.toString(), Date.now());
 		}
-
-		// Hucode: delete only what was copied, not what another page added to the source meanwhile
-		await this.deleteEntries(from, sourceEntries.map(([path]) => path));
+		// Parents come first in `sourceEntries`. One stays if another page added a file to it meanwhile.
+		sourceEntries.toReversed().forEach(([path]) => fileTree.delete(path));
+		this.triggerChanges([
+			...targetFiles.map(resource => ({ resource, type: FileChangeType.UPDATED })),
+			...sourceEntries.map(([path]) => ({ resource: from.with({ path }), type: FileChangeType.DELETED })),
+		]);
 	}
 
 	async delete(resource: URI, opts: IFileDeleteOptions): Promise<void> {
@@ -338,10 +346,6 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 			}
 			toDelete = [resource.path];
 		}
-		await this.deleteEntries(resource, toDelete);
-	}
-
-	private async deleteEntries(resource: URI, toDelete: string[]): Promise<void> {
 		await this.deleteKeys(toDelete);
 		const fileTree = await this.getFiletree();
 		// Hucode: parents come first in `toDelete`. One stays if another page added a file to it meanwhile.

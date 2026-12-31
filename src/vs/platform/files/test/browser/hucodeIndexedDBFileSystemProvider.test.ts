@@ -96,6 +96,20 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 		}) as typeof runInTransaction;
 	}
 
+	/** Runs one of the steps before each transaction that a page starts. */
+	function beforeTransactions(
+		database: IndexedDB,
+		steps: (() => Promise<unknown>)[]
+	): void {
+		const [step, ...rest] = steps;
+		beforeNextTransaction(database, async () => {
+			await step();
+			if (rest.length) {
+				beforeTransactions(database, rest);
+			}
+		});
+	}
+
 	/** Everything that a page lists, folders with a trailing slash. */
 	async function list(
 		provider: IndexedDBFileSystemProvider,
@@ -300,6 +314,59 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 				'/target/',
 				'/target/file'
 			));
+		});
+
+	test('a folder rename loses no file that another page writes meanwhile',
+		async () => {
+			const [changed, recreated] =
+				['/source/changed', '/source/recreated'].map(resource);
+			const { deleting: renaming, deletingDatabase, writing, lists } =
+				await createPages(changed, recreated);
+			const newer = VSBuffer.fromString('newer').buffer;
+			let isWritten = false;
+			const writeNewer = async () => {
+				isWritten = true;
+				await writing.writeFile(changed, newer, writeOptions);
+				await writing.writeFile(recreated, newer, writeOptions);
+			};
+			// The renaming page learns of these changes only afterwards.
+			const releaseMessages = holdMessages(writing);
+			beforeTransactions(deletingDatabase, [
+				() => writing.delete(recreated, deleteOptions),
+				writeNewer,
+			]);
+			await renaming.rename(
+				resource('/source'),
+				resource('/target'),
+				{ overwrite: false }
+			);
+			if (!isWritten) { // nothing came between copying and deleting
+				await writeNewer();
+			}
+			const reported = changeOf(renaming, recreated, FileChangeType.UPDATED);
+			releaseMessages();
+			await reported;
+
+			const { store, deleting: renamed } = await lists();
+			const text = async (path: string) => VSBuffer.wrap(
+				await writing.readFile(resource(path))).toString();
+			assert.deepStrictEqual({
+				store,
+				renamed,
+				contents: await Promise.all([
+					'/source/changed', '/source/recreated', '/target/changed',
+				].map(text)),
+			}, {
+				store: [
+					'/source/', '/source/changed', '/source/recreated',
+					'/target/', '/target/changed',
+				],
+				renamed: [
+					'/source/', '/source/changed', '/source/recreated',
+					'/target/', '/target/changed',
+				],
+				contents: ['newer', 'newer', 'content'],
+			});
 		});
 
 	test('a late report of a write does not bring back a deleted file',
