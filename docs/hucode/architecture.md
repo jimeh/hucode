@@ -129,10 +129,11 @@ routes. By default:
 
 The `/omni` and `/omni/workbench` pages open new windows on `/workbench`, not on
 their own route: the first is the shell, and the second only works as an iframe
-of the shell. They also read a `file:` folder as a folder on the server, because
-projects are stored as server paths. Both rules live in
-`src/vs/code/browser/workbench/hucodeWebWorkspaceOpen.ts` and depend on the
-configuration that the server injects, not on the page URL.
+of the shell. The shell also reads a `file:` folder as a folder on the server,
+because projects are stored as server paths. In a hosted workbench, `file:`
+means the browser's own file system, as in the regular workbench. Both rules
+live in `src/vs/code/browser/workbench/hucodeWebWorkspaceOpen.ts` and depend on
+the configuration that the server injects, not on the page URL.
 
 Hucode route selection lives in `src/vs/server/node/hucodeWebOmniRoutes.ts` and
 `src/vs/server/node/hucodeWebClientServerIntegration.ts`. Keep

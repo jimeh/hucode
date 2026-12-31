@@ -50,7 +50,7 @@ suite('HucodeWebWorkspaceOpen', () => {
 		});
 	});
 
-	test('treats file resources as server folders only on Omni pages', () => {
+	test('treats file resources as server folders only in the Omni shell', () => {
 		const resources = [
 			URI.file('/repo'),
 			URI.parse('vscode-remote://server:8080/repo'),
@@ -69,7 +69,7 @@ suite('HucodeWebWorkspaceOpen', () => {
 		}, {
 			regular: ['vscode-remote'],
 			shell: ['file', 'vscode-remote'],
-			hosted: ['file', 'vscode-remote'],
+			hosted: ['vscode-remote'],
 			withoutServer: [],
 		});
 	});

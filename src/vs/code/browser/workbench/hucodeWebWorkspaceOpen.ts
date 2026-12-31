@@ -25,7 +25,9 @@ export function getHucodeWebWorkspacePathname(
 	currentPathname: string,
 	reuse: boolean | undefined
 ): string {
-	return !reuse && isOmniPage(config)
+	const isOmniPage = isHucodeOmniWebConfiguration(config) ||
+		isHucodeHostedOmniWebConfiguration(config);
+	return !reuse && isOmniPage
 		? getHucodeOmniWorkbenchRoute(config)
 		: currentPathname;
 }
@@ -33,8 +35,9 @@ export function getHucodeWebWorkspacePathname(
 /**
  * Returns whether a workspace resource is on the connected server.
  *
- * Projects are stored as server paths, so Omni pages use `file` for server
- * folders. Elsewhere on the web, `file` means the browser's own file system.
+ * The Projects sidebar stores server paths, so the Omni shell uses `file` for
+ * server folders. In every other page, including the workbenches that the shell
+ * hosts, `file` means the browser's own file system.
  */
 export function isHucodeWebServerWorkspace(
 	config: IWorkbenchConstructionOptions,
@@ -42,11 +45,6 @@ export function isHucodeWebServerWorkspace(
 ): boolean {
 	return !!config.remoteAuthority && (
 		resource.scheme === Schemas.vscodeRemote ||
-		(resource.scheme === Schemas.file && isOmniPage(config))
+		(resource.scheme === Schemas.file && isHucodeOmniWebConfiguration(config))
 	);
-}
-
-function isOmniPage(config: IWorkbenchConstructionOptions): boolean {
-	return isHucodeOmniWebConfiguration(config) ||
-		isHucodeHostedOmniWebConfiguration(config);
 }

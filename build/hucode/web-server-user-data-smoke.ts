@@ -408,6 +408,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			'Alpha',
 			alphaPath,
 			bridgeFileName,
+			pageErrors,
 			consoleErrors,
 			deadline
 		);
@@ -419,6 +420,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		await openEmptyWindowFromHostedWorkbench(
 			page,
 			hostedFrame,
+			pageErrors,
 			consoleErrors,
 			deadline
 		);
@@ -689,6 +691,7 @@ async function openWorkbenchRowInNewWindow(
 	label: string,
 	folderPath: string,
 	fileName: string,
+	pageErrors: string[],
 	consoleErrors: string[],
 	deadline: number
 ): Promise<void> {
@@ -699,10 +702,11 @@ async function openWorkbenchRowInNewWindow(
 			button: 'right',
 			timeout: commandTimeout(deadline),
 		});
-		await page.getByRole('menuitem', { name: 'Open in New Window' }).click({
-			timeout: commandTimeout(deadline),
-		});
-	}, 'folder', folderPath, consoleErrors, deadline);
+		// Menus ignore the mouse for a moment after they open, so use the key.
+		const item = page.getByRole('menuitem', { name: 'Open in New Window' });
+		await item.hover({ timeout: commandTimeout(deadline) });
+		await item.press('Enter', { timeout: commandTimeout(deadline) });
+	}, 'folder', folderPath, pageErrors, consoleErrors, deadline);
 	await popup.locator('.explorer-folders-view .monaco-list-row')
 		.filter({ hasText: fileName })
 		.first()
@@ -714,6 +718,7 @@ async function openWorkbenchRowInNewWindow(
 async function openEmptyWindowFromHostedWorkbench(
 	page: Page,
 	frame: Frame,
+	pageErrors: string[],
 	consoleErrors: string[],
 	deadline: number
 ): Promise<void> {
@@ -729,9 +734,18 @@ async function openEmptyWindowFromHostedWorkbench(
 		},
 		'ew',
 		'true',
+		pageErrors,
 		consoleErrors,
 		deadline
 	);
+	const openerPath = await popup.evaluate<string | undefined>(
+		'opener?.location.pathname'
+	);
+	if (!openerPath?.endsWith('/omni/workbench')) {
+		throw new Error(
+			`Expected the hosted workbench to open the window, observed ${openerPath}`
+		);
+	}
 	await popup.close();
 }
 
@@ -740,6 +754,7 @@ async function openRegularWorkbenchWindow(
 	open: () => Promise<void>,
 	parameter: string,
 	expectedValue: string,
+	pageErrors: string[],
 	consoleErrors: string[],
 	deadline: number
 ): Promise<Page> {
@@ -749,6 +764,7 @@ async function openRegularWorkbenchWindow(
 		}),
 		open(),
 	]);
+	popup.on('pageerror', error => pageErrors.push(error.stack ?? error.message));
 	popup.on('console', message => recordConsoleError(message, consoleErrors));
 	await popup.locator('.monaco-workbench').waitFor({
 		state: 'visible',
