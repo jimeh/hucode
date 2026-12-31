@@ -272,6 +272,7 @@ export class IndexedDBFileSystemProvider extends Disposable implements IFileSyst
 	}
 
 	async rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
+		to = this.extUri.removeTrailingPathSeparator(to); // Hucode: the checks below compare it with stored paths
 		const fileTree = await this.getFiletree();
 		const fromEntry = fileTree.read(from.path);
 		if (!fromEntry) {

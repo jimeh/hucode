@@ -381,6 +381,7 @@ suite('Hucode IndexedDBFileSystemProvider with a cached file tree', () => {
 			const cases = {
 				file: ['/source', '/target', '/target'],
 				'file in folder': ['/source/file', '/target', '/target/file'],
+				'trailing slash': ['/source/file', '/target/', '/target/file'],
 				'folder over file': ['/source/file', '/target', '/target'],
 				'file over folder': ['/source', '/target', '/target/file'],
 			};
