@@ -127,7 +127,7 @@ import {
 	getHucodeOmniWorkbenchRoute,
 	getHucodeServerPathCaseSensitive,
 } from '../../platform/environment/common/hucodeWebConfiguration.js';
-import { getProjectFolderPath } from
+import { getProjectFolderPath, toServerFolderUriPath } from
 	'../../platform/projectManager/common/projectFolderPath.js';
 import { getProjectManagerPathComparisonKey } from
 	'../../platform/projectManager/common/projectManagerState.js';
@@ -299,9 +299,10 @@ export function getWebHucodeShellFolderResource(
 	remoteAuthority: string | undefined
 ): URI {
 	return remoteAuthority
-		? URI.file(worktreePath).with({
+		? URI.from({
 			scheme: Schemas.vscodeRemote,
 			authority: remoteAuthority,
+			path: toServerFolderUriPath(worktreePath),
 		})
 		: URI.file(worktreePath);
 }
@@ -4416,7 +4417,10 @@ export class WebHucodeShellController extends Disposable
 			this.hostedWorkbenchRoute,
 			this.browser.origin
 		);
-		workbenchUrl.searchParams.set('folder', worktreePath);
+		workbenchUrl.searchParams.set(
+			'folder',
+			toServerFolderUriPath(worktreePath)
+		);
 		workbenchUrl.searchParams.set('payload', JSON.stringify([
 			['isHostedOmniWorkspace', 'true'],
 			['hostedInstanceId', instanceId],
@@ -4426,7 +4430,10 @@ export class WebHucodeShellController extends Disposable
 
 	private toNormalWorkbenchUrl(worktreePath: string): string {
 		const workbenchUrl = new URL(this.workbenchRoute, this.browser.origin);
-		workbenchUrl.searchParams.set('folder', worktreePath);
+		workbenchUrl.searchParams.set(
+			'folder',
+			toServerFolderUriPath(worktreePath)
+		);
 		return workbenchUrl.toString();
 	}
 

@@ -15,6 +15,8 @@ import {
 	IFileService,
 	toFileOperationResult,
 } from '../../platform/files/common/files.js';
+import { toServerFolderUriPath } from
+	'../../platform/projectManager/common/projectFolderPath.js';
 import { getSingleFolderWorkspaceIdentifier } from
 	'../../platform/workspaces/common/workspaceIdentifier.js';
 
@@ -106,13 +108,14 @@ function toFolderUri(
 	folderPath: string,
 	remoteAuthority: string | undefined
 ): URI {
-	return remoteAuthority && folderPath.startsWith('/')
+	const path = toServerFolderUriPath(folderPath);
+	return remoteAuthority && path.startsWith('/')
 		? URI.from({
 			scheme: Schemas.vscodeRemote,
 			authority: remoteAuthority,
-			path: folderPath,
+			path,
 		})
-		: URI.parse(folderPath);
+		: URI.parse(path);
 }
 
 function isBackup([name, type]: [string, FileType]): boolean {

@@ -6,7 +6,7 @@
 import { deepStrictEqual } from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { getProjectFolderPath } from '../../common/projectFolderPath.js';
+import { getProjectFolderPath, toServerFolderUriPath } from '../../common/projectFolderPath.js';
 
 suite('ProjectFolderPath', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -60,5 +60,23 @@ suite('ProjectFolderPath', () => {
 				folders.map(uri => uri.fsPath),
 			]
 		);
+	});
+
+	test('gives every form of a Windows server folder the path of its URI', () => {
+		deepStrictEqual(
+			[
+				'c:\\Users\\me\\repo', 'C:/Users/me/repo', '/c:/Users/me/repo',
+				'\\\\server\\share\\repo', '//server/share/repo',
+			].map(toServerFolderUriPath),
+			[
+				'/c:/Users/me/repo', '/C:/Users/me/repo', '/c:/Users/me/repo',
+				'//server/share/repo', '//server/share/repo',
+			]
+		);
+	});
+
+	test('keeps the path of a POSIX server folder, also with a backslash or a colon', () => {
+		const paths = ['/home/me/repo', '/home/me/a\\b', '/home/me/c:\\repo', '/'];
+		deepStrictEqual(paths.map(toServerFolderUriPath), paths);
 	});
 });

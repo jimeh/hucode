@@ -20,7 +20,7 @@ import {
 	MutableDisposable,
 	toDisposable,
 } from '../../../base/common/lifecycle.js';
-import { basename, dirname, join } from '../../../base/common/path.js';
+import { basename, dirname, join, normalize } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { IFileService } from '../../files/common/files.js';
@@ -700,7 +700,7 @@ export class GitWorktreeMonitor extends Disposable {
 				this.targetConcurrency,
 				token,
 				async (targetPath, operationToken) => {
-					addProbe(targetPath);
+					addProbe(normalize(targetPath));
 					addProbe(join(targetPath, '.git'));
 					try {
 						const projectRoot = await this.gitWorktreeService
@@ -860,10 +860,11 @@ export class GitWorktreeMonitor extends Disposable {
 		worktreeRoot: string,
 		addProbe: (path: string) => void
 	): void {
-		if (!isEqualOrParent(targetPath, worktreeRoot, !isLinux)) {
+		// On Windows, Git reports paths with other separators than the targets.
+		let current = normalize(targetPath);
+		if (!isEqualOrParent(current, normalize(worktreeRoot), !isLinux)) {
 			return;
 		}
-		let current = targetPath;
 		while (true) {
 			addProbe(join(current, '.git'));
 			if (this.pathKey(current) === this.pathKey(worktreeRoot)) {
@@ -986,8 +987,8 @@ export class GitWorktreeMonitor extends Disposable {
 	): WorktreeRecord | undefined {
 		return worktrees
 			.filter(worktree => isEqualOrParent(
-				targetPath,
-				worktree.path,
+				normalize(targetPath),
+				normalize(worktree.path),
 				!isLinux
 			))
 			.toSorted((a, b) => b.path.length - a.path.length)[0];

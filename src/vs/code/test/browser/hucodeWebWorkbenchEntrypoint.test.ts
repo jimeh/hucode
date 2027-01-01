@@ -85,7 +85,14 @@ suite('HucodeWebWorkbenchEntrypoint', () => {
 			'Diagnostic',
 			URI.file('/user/profiles/diagnostic'),
 			URI.file('/cache'),
-			{ workspaces: [URI.file('/workspace')] }
+			{
+				workspaces: [
+					URI.file('/workspace'),
+					// What Omni saved for folders on a Windows server.
+					URI.parse('c:\\Users\\me\\repo'),
+					URI.parse('c:/Users/me/repo'),
+				],
+			}
 		);
 
 		const remote = toHucodeRemoteUserDataProfile(
@@ -99,7 +106,11 @@ suite('HucodeWebWorkbenchEntrypoint', () => {
 		);
 		assert.deepStrictEqual(
 			remote.workspaces?.map(workspace => URI.revive(workspace).toString()),
-			['vscode-remote://server/workspace']
+			[
+				'vscode-remote://server/workspace',
+				'c:%5CUsers%5Cme%5Crepo',
+				'c:/Users/me/repo',
+			]
 		);
 	});
 });

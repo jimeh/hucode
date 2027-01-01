@@ -17,7 +17,6 @@ import {
 	join,
 	resolve,
 } from '../../../base/common/path.js';
-import { isEqual } from '../../../base/common/extpath.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { killTree } from '../../../base/node/processes.js';
 import { ILogService } from '../../log/common/log.js';
@@ -28,6 +27,7 @@ import {
 	WorktreeStatusEntry,
 	WorktreeStatusPreview,
 } from '../common/projectManager.js';
+import { projectManagerPathsEqual } from '../common/projectManagerState.js';
 
 type ExecGitResult = {
 	readonly stdout: string;
@@ -1209,7 +1209,7 @@ export class GitWorktreeService {
 	}
 
 	private static pathsEqual(pathA: string, pathB: string): boolean {
-		return isEqual(pathA, pathB, !isLinux);
+		return projectManagerPathsEqual(pathA, pathB, isLinux);
 	}
 }
 

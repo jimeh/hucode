@@ -50,25 +50,41 @@ suite('ProjectFolderPathLabel', () => {
 				normalizeDriveLetter: true,
 			},
 		}));
-		// As any browser registers it for a server on Linux.
-		store.add(labelService.registerFormatter({
-			scheme: 'vscode-remote',
-			formatting: {
-				label: '${path}',
-				separator: '/',
-				tildify: true,
-			},
-		}));
+		// As any browser registers it for a server on that system.
+		const registerServer = (isWindowsServer: boolean) =>
+			store.add(labelService.registerFormatter({
+				scheme: 'vscode-remote',
+				formatting: {
+					label: '${path}',
+					separator: isWindowsServer ? '\\' : '/',
+					tildify: !isWindowsServer,
+					normalizeDriveLetter: isWindowsServer,
+				},
+			}));
 
-		const paths = ['/home/me/src/repo', '/srv/repo'];
+		const label = (
+			browserSystem: 'windows' | 'posix' | undefined,
+			...paths: string[]
+		) => paths.map(path =>
+			getProjectFolderPathLabel(labelService, path, browserSystem));
+		const posix = ['/home/me/src/repo', '/srv/repo'];
+		const posixServer = registerServer(false);
+		const labels = {
+			windowsBrowser: label('windows', ...posix),
+			// The browser's own system applies, here that of the formatter above.
+			sameSystem: label('posix', ...posix),
+			desktop: label(undefined, ...posix),
+		};
+		posixServer.dispose();
+		registerServer(true);
 		assert.deepStrictEqual({
-			windowsBrowser: paths.map(path =>
-				getProjectFolderPathLabel(labelService, path, true)),
-			elsewhere: paths.map(path =>
-				getProjectFolderPathLabel(labelService, path, false)),
+			...labels,
+			windowsServer: label('posix', 'c:\\src\\repo', 'c:/src/repo'),
 		}, {
 			windowsBrowser: ['~/src/repo', '/srv/repo'],
-			elsewhere: ['\\home\\me\\src\\repo', '\\srv\\repo'],
+			sameSystem: ['\\home\\me\\src\\repo', '\\srv\\repo'],
+			desktop: ['\\home\\me\\src\\repo', '\\srv\\repo'],
+			windowsServer: ['C:\\src\\repo', 'C:\\src\\repo'],
 		});
 	});
 });

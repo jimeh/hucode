@@ -16,6 +16,8 @@ import { getHucodeServerPathCaseSensitive } from
 import { ILabelService } from '../../../platform/label/common/label.js';
 import { WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
+import { isWindowsFolderPath, toServerFolderUriPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { projectManagerPathsEqual } from
 	'../../../platform/projectManager/common/projectManagerState.js';
 import type { IBrowserWorkbenchEnvironmentService } from
@@ -115,17 +117,22 @@ export function createFolderPathComparer(
  *
  * Labels of `file` folders follow the browser's system: on Windows they have
  * backslashes and no `~`. Labels of remote folders follow the server's system,
- * once the server has reported it. Until then only the separator is known.
+ * once the server has reported it. Until then only the separator is known. They
+ * are used where the two systems differ.
  */
 export function getProjectFolderPathLabel(
 	labelService: ILabelService,
 	path: string,
-	isWindowsBrowser = isWeb && isWindows
+	browserSystem = isWeb ? (isWindows ? 'windows' : 'posix') : undefined
 ): string {
-	return isWindowsBrowser && path.startsWith('/')
+	const serverSystem = isWindowsFolderPath(path) ? 'windows' : 'posix';
+	return browserSystem && browserSystem !== serverSystem
 		? labelService.getUriLabel(
-			URI.from({ scheme: Schemas.vscodeRemote, path }),
-			{ separator: '/' }
+			URI.from({
+				scheme: Schemas.vscodeRemote,
+				path: toServerFolderUriPath(path),
+			}),
+			{ separator: serverSystem === 'windows' ? '\\' : '/' }
 		)
 		: labelService.getUriLabel(URI.file(path));
 }
