@@ -40,16 +40,17 @@ suite('ProjectFolderPathLabel', () => {
 				asCanonicalUri: uri => uri,
 			}
 		));
-		// As a browser on Windows registers it.
-		store.add(labelService.registerFormatter({
-			scheme: 'file',
-			formatting: {
-				label: '${authority}${path}',
-				separator: '\\',
-				tildify: false,
-				normalizeDriveLetter: true,
-			},
-		}));
+		// As a browser on that system registers it.
+		const registerBrowser = (isWindowsBrowser: boolean) =>
+			store.add(labelService.registerFormatter({
+				scheme: 'file',
+				formatting: {
+					label: '${authority}${path}',
+					separator: isWindowsBrowser ? '\\' : '/',
+					tildify: !isWindowsBrowser,
+					normalizeDriveLetter: isWindowsBrowser,
+				},
+			}));
 		// As any browser registers it for a server on that system.
 		const registerServer = (isWindowsServer: boolean) =>
 			store.add(labelService.registerFormatter({
@@ -68,23 +69,24 @@ suite('ProjectFolderPathLabel', () => {
 		) => paths.map(path =>
 			getProjectFolderPathLabel(labelService, path, browserSystem));
 		const posix = ['/home/me/src/repo', '/srv/repo'];
+		const windows = ['c:\\src\\repo', 'c:/src/repo'];
+
+		const windowsBrowser = registerBrowser(true);
 		const posixServer = registerServer(false);
-		const labels = {
-			windowsBrowser: label('windows', ...posix),
-			// The browser's own system applies, here that of the formatter above.
-			sameSystem: label('posix', ...posix),
-			desktop: label(undefined, ...posix),
-		};
+		const inWindowsBrowser = label('windows', ...posix);
+		windowsBrowser.dispose();
 		posixServer.dispose();
+
+		registerBrowser(false);
 		registerServer(true);
 		assert.deepStrictEqual({
-			...labels,
-			windowsServer: label('posix', 'c:\\src\\repo', 'c:/src/repo'),
+			inWindowsBrowser,
+			inPosixBrowser: label('posix', ...windows),
+			desktop: label(undefined, ...posix),
 		}, {
-			windowsBrowser: ['~/src/repo', '/srv/repo'],
-			sameSystem: ['\\home\\me\\src\\repo', '\\srv\\repo'],
-			desktop: ['\\home\\me\\src\\repo', '\\srv\\repo'],
-			windowsServer: ['C:\\src\\repo', 'C:\\src\\repo'],
+			inWindowsBrowser: ['~/src/repo', '/srv/repo'],
+			inPosixBrowser: ['C:\\src\\repo', 'C:\\src\\repo'],
+			desktop: ['~/src/repo', '/srv/repo'],
 		});
 	});
 });
