@@ -67,11 +67,15 @@ suite('HucodeQuickInputCenter', () => {
 
 		// The widget only moves between documents, so this needs its own.
 		const auxiliaryFrame = mainWindow.document.createElement('iframe');
-		auxiliaryFrame.style.cssText = `position: fixed; left: 0; top: 0; width: ${AUXILIARY_WIDTH}px; height: ${HEIGHT}px; border: 0;`;
 		mainWindow.document.body.appendChild(auxiliaryFrame);
 		store.add(toDisposable(() => auxiliaryFrame.remove()));
 		const auxiliaryContainer = auxiliaryFrame.contentDocument!.createElement('div');
-		auxiliaryContainer.style.cssText = `position: fixed; left: 0; top: 0; width: ${AUXILIARY_WIDTH}px; height: ${HEIGHT}px;`;
+		let auxiliaryWidth = AUXILIARY_WIDTH;
+		const sizeAuxiliary = () => {
+			auxiliaryFrame.style.cssText = `position: fixed; left: 0; top: 0; width: ${auxiliaryWidth}px; height: ${HEIGHT}px; border: 0;`;
+			auxiliaryContainer.style.cssText = `position: fixed; left: 0; top: 0; width: ${auxiliaryWidth}px; height: ${HEIGHT}px;`;
+		};
+		sizeAuxiliary();
 		auxiliaryFrame.contentDocument!.body.appendChild(auxiliaryContainer);
 		let activeContainer = container;
 
@@ -90,7 +94,7 @@ suite('HucodeQuickInputCenter', () => {
 			_serviceBrand: undefined,
 			mainContainer: container,
 			get activeContainer() { return activeContainer; },
-			get activeContainerDimension() { return { width: activeContainer === container ? width : AUXILIARY_WIDTH, height: HEIGHT }; },
+			get activeContainerDimension() { return { width: activeContainer === container ? width : auxiliaryWidth, height: HEIGHT }; },
 			activeContainerOffset: { top: TITLE_BAR_HEIGHT, quickPickTop: TITLE_BAR_HEIGHT },
 			onDidLayoutContainer: onDidLayoutContainer.event,
 			getContainer: () => container,
@@ -167,6 +171,12 @@ suite('HucodeQuickInputCenter', () => {
 				picker.hide();
 				activeContainer = where === 'main' ? container : auxiliaryContainer;
 				picker = show();
+			},
+			resizeAuxiliary: (newWidth: number) => {
+				auxiliaryWidth = newWidth;
+				sizeAuxiliary();
+				controller.layout({ width: newWidth, height: HEIGHT }, TITLE_BAR_HEIGHT);
+				onDidLayoutContainer.fire({ container: auxiliaryContainer, dimension: { width: newWidth, height: HEIGHT } });
 			},
 			/** Drags the widget until its left edge is at `left`. */
 			drag: (left: number, top = 200) => {
@@ -278,6 +288,30 @@ suite('HucodeQuickInputCenter', () => {
 				{ before: 350, auxiliary: 300, after: 350 },
 			],
 			moved: 350,
+		});
+	});
+
+	test('layouts in an auxiliary window build on each other as in VS Code', () => {
+		const snapped = create(true, { top: 0.25, left: 0.49 });
+		snapped.showIn('auxiliary');
+		const snappedLefts = [snapped.left()];
+		snapped.resizeAuxiliary(2200);
+		snappedLefts.push(snapped.left());
+		snapped.showIn('main');
+		snappedLefts.push(snapped.left());
+
+		const clamped = create(true, { top: 0.25, left: 0.8 });
+		clamped.showIn('auxiliary');
+		clamped.resizeAuxiliary(1000);
+		const clampedLefts = [clamped.left()];
+		clamped.resizeAuxiliary(1600);
+		clampedLefts.push(clamped.left());
+		clamped.showIn('main');
+		clampedLefts.push(clamped.left());
+
+		assert.deepStrictEqual({ snappedLefts, clampedLefts }, {
+			snappedLefts: [300, 800, 484],
+			clampedLefts: [400, 820, 980],
 		});
 	});
 

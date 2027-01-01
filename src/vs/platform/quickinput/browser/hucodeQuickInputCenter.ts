@@ -62,10 +62,11 @@ export function isHucodeQuickInputKeptCentered(
 }
 
 /**
- * Remembers the place that the user chose while layouts show the quick input
- * elsewhere. A hosted workbench and its auxiliary windows share one widget and
- * one place. Without this, a layout in an auxiliary window, which snaps and
- * clamps like upstream does, would replace the place for the workbench as well.
+ * Remembers the place that the user chose in a hosted workbench while layouts
+ * show the quick input elsewhere. The workbench and its auxiliary windows share
+ * one widget and one place. Without this, a layout in an auxiliary window,
+ * which snaps and clamps like upstream does, would replace the place for the
+ * workbench as well.
  */
 export class HucodeQuickInputPlaceMemory<T extends IHucodeQuickInputPlace> {
 	private memory: {
@@ -73,19 +74,26 @@ export class HucodeQuickInputPlaceMemory<T extends IHucodeQuickInputPlace> {
 		readonly laidOut: T;
 	} | undefined;
 
-	/** Returns the state to lay out: `state`, in the place the user chose. */
-	restore(state: T): T {
-		// Any other state comes from a drag, preset, or reset.
-		return this.memory?.laidOut === state
-			? { ...state, ...this.memory.chosen }
+	/** Returns the state to lay out in `container`, where `state` is current. */
+	restore(container: HTMLElement, state: T): T {
+		const chosen = this.getChosen(state);
+		return chosen && isHucodeWindowCenterContainer(container)
+			? { ...state, ...chosen }
 			: state;
 	}
 
-	/** Remembers the place of `chosen`, which a layout turned into `laidOut`. */
-	remember({ left, centered }: T, laidOut: T): void {
+	/** Notes that a layout turned `state` into `laidOut`. */
+	remember(state: T, laidOut: T): void {
+		const { left, centered } = state;
+		const chosen = this.getChosen(state) ?? { left, centered };
 		this.memory = isHucodeWindowCenterInstalled()
-			? { chosen: { left, centered }, laidOut }
+			? { chosen, laidOut }
 			: undefined;
+	}
+
+	/** A state that no layout made comes from a drag, preset, or reset. */
+	private getChosen(state: T): IHucodeQuickInputPlace | undefined {
+		return this.memory?.laidOut === state ? this.memory.chosen : undefined;
 	}
 }
 

@@ -1303,7 +1303,7 @@ class QuickInputDragAndDropController extends Disposable {
 		}
 
 		const current = this.dndViewState.get();
-		const state = current && this._hucodePlaceMemory.restore(current);
+		const state = current && this._hucodePlaceMemory.restore(this._container, current);
 		const dragAreaRect = this._quickInputContainer.getBoundingClientRect();
 		if (state?.top !== undefined && state?.left !== undefined) {
 			const a = Math.round(state.left * 1e2) / 1e2;
