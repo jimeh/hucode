@@ -45,11 +45,13 @@ import {
 	isServiceRegistrationError,
 } from './service-registration-smoke.ts';
 
-// Leaves room for one hosted load watchdog recovery on top of a healthy run.
-const timeoutMs = 300_000;
+// A healthy run has taken close to 300 seconds on a slow CI runner. Leaves room
+// for a slower one and a hosted load watchdog recovery, within the CI job limit.
+const timeoutMs = 600_000;
 // The shell replaces a hosted iframe that has not connected after 30 seconds,
 // up to twice, so a state phase must outlast two deadlines plus a healthy load.
-const workbenchStatePhaseTimeoutMs = 100_000;
+// Page loads share this limit, so that one that hangs fails long before the run.
+const loadPhaseTimeoutMs = 100_000;
 const pollIntervalMs = 100;
 const maximumLogLength = 64 * 1024;
 // The command palette takes longer than the delay of a regular backup, so a
@@ -136,6 +138,8 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		const port = await getAvailablePort();
 		launch = launchServer(serverDataDir, port);
 		const deadline = Date.now() + timeoutMs;
+		// The server command compiles first when there is no output yet, so only
+		// the overall deadline limits this wait.
 		await waitForServer(launch, deadline);
 
 		browser = await chromium.launch({
@@ -164,14 +168,14 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			bootstrapResponse,
 			page.waitForSelector(omniWorkbenchSelector, {
 				state: 'visible',
-				timeout: remainingTime(deadline),
+				timeout: loadTimeout(deadline),
 			}),
 		]);
 		void readiness.catch(() => undefined);
 
 		await page.goto(launch.url, {
 			waitUntil: 'domcontentloaded',
-			timeout: remainingTime(deadline),
+			timeout: loadTimeout(deadline),
 		});
 		const [bootstrap] = await readiness;
 		await waitForWebSmokeTestDriver(page, deadline);
@@ -818,13 +822,13 @@ async function openOmniPage(
 		observeServerUserDataBootstrap(page, deadline),
 		page.waitForSelector(omniWorkbenchSelector, {
 			state: 'visible',
-			timeout: remainingTime(deadline),
+			timeout: loadTimeout(deadline),
 		}),
 	]);
 	void readiness.catch(() => undefined);
 	await page.goto(url, {
 		waitUntil: 'domcontentloaded',
-		timeout: remainingTime(deadline),
+		timeout: loadTimeout(deadline),
 	});
 	await readiness;
 	await waitForWebSmokeTestDriver(page, deadline);
@@ -879,7 +883,7 @@ async function exerciseServerPathsInWindowsBrowser(
 	await openWorkspaceThroughSmokeDriver(page, projectPath, deadline);
 	await worktreeRow('loaded').waitFor({
 		state: 'visible',
-		timeout: Math.min(workbenchStatePhaseTimeoutMs, remainingTime(deadline)),
+		timeout: loadTimeout(deadline),
 	});
 	const projectFrame = await waitForHostedFrame(page, projectPath, deadline);
 	await waitForWelcomePageFocus(projectFrame, deadline);
@@ -1152,7 +1156,7 @@ async function openRegularWorkbenchWindow(
 	popup.on('console', message => recordConsoleError(message, consoleErrors));
 	await popup.locator('.monaco-workbench').waitFor({
 		state: 'visible',
-		timeout: remainingTime(deadline),
+		timeout: loadTimeout(deadline),
 	});
 	const url = new URL(popup.url());
 	if (!url.pathname.endsWith('/workbench') ||
@@ -1276,7 +1280,7 @@ async function observeServerUserDataBootstrap(
 				'/_hucode/user-data/bootstrap' &&
 				response.ok();
 		},
-		{ timeout: remainingTime(deadline) }
+		{ timeout: loadTimeout(deadline) }
 	);
 	return {
 		pathname: new URL(response.url()).pathname,
@@ -1314,7 +1318,8 @@ async function waitForWebSmokeTestDriver(
 	page: Page,
 	deadline: number
 ): Promise<void> {
-	while (Date.now() < deadline) {
+	const phaseDeadline = Date.now() + loadTimeout(deadline);
+	while (Date.now() < phaseDeadline) {
 		if (await page.evaluate(() =>
 			typeof (globalThis as unknown as {
 				readonly __hucodeOmniSmokeTestDriver?: unknown;
@@ -1370,10 +1375,7 @@ async function waitForWebWorkbenchState(
 	expected: readonly IWebWorkbenchExpectation[]
 ): Promise<void> {
 	let lastObserved = '<not observed>';
-	const phaseDeadline = Math.min(
-		deadline,
-		Date.now() + workbenchStatePhaseTimeoutMs
-	);
+	const phaseDeadline = Date.now() + loadTimeout(deadline);
 	while (Date.now() < phaseDeadline) {
 		try {
 			const rows = await readOmniWorkbenchSmokeRows(
@@ -1677,6 +1679,10 @@ async function getAvailablePort(): Promise<number> {
 
 function remainingTime(deadline: number): number {
 	return Math.max(1, deadline - Date.now());
+}
+
+function loadTimeout(deadline: number): number {
+	return Math.min(loadPhaseTimeoutMs, remainingTime(deadline));
 }
 
 function commandTimeout(deadline: number): number {
