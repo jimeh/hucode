@@ -664,11 +664,13 @@ async function assertHostedWindowCenter(
 		state: 'visible',
 		timeout: commandTimeout(deadline),
 	});
-	await assertNoOffCenterWebFrame(page, 'quickInput', 'changes', async () => {
+	await assertNoOffCenterWebFrame(page, 'quickInput', 'changes', commandTimeout(deadline), async waitForFrame => {
 		await toggleProjectsSidebarKeepingFocus(
 			page, false, commandTimeout(deadline));
+		await waitForFrame({ besideProjects: false });
 		await toggleProjectsSidebarKeepingFocus(
 			page, true, commandTimeout(deadline));
+		await waitForFrame({ besideProjects: true });
 	});
 	await page.keyboard.press('Escape');
 
@@ -676,7 +678,7 @@ async function assertHostedWindowCenter(
 	await toggleProjectsSidebarKeepingFocus(
 		page, false, commandTimeout(deadline));
 	const switchTo = async (label: 'Alpha' | 'Bravo', worktreePath: string) =>
-		assertNoOffCenterWebFrame(page, 'titleBar', 'stays', async () => {
+		assertNoOffCenterWebFrame(page, 'titleBar', 'stays', commandTimeout(deadline), async waitForFrame => {
 			await openWorkspaceThroughSmokeDriver(page, worktreePath, deadline);
 			await waitForWebWorkbenchState(page, deadline, [
 				{
@@ -690,6 +692,7 @@ async function assertHostedWindowCenter(
 					active: label === 'Bravo',
 				},
 			]);
+			await waitForFrame({ worktreePath });
 		});
 	await switchTo('Bravo', bravoPath);
 	await toggleProjectsSidebarKeepingFocus(
