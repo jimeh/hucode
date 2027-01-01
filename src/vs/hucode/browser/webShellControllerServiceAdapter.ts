@@ -7,7 +7,6 @@ import * as dom from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { Event } from '../../base/common/event.js';
 import { URI } from '../../base/common/uri.js';
-import { IFileService } from '../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from
 	'../../platform/instantiation/common/extensions.js';
 import { IHucodeShellService } from '../common/omniWindow.js';
@@ -15,9 +14,6 @@ import { getProjectFolderPath } from
 	'../../platform/projectManager/common/projectFolderPath.js';
 import { IHucodeShellControllerService } from
 	'../../platform/window/common/hucodeShellControllerService.js';
-import { IWorkbenchEnvironmentService } from
-	'../../workbench/services/environment/common/environmentService.js';
-import { getWebFoldersWithBackups } from './webWorkbenchBackups.js';
 
 /** Local owner-bound controller used by the serve-web Omni shell. */
 export class WebShellControllerServiceAdapter
@@ -30,10 +26,7 @@ export class WebShellControllerServiceAdapter
 	private readonly windowId = dom.getWindowId(mainWindow);
 
 	constructor(
-		@IHucodeShellService private readonly shell: IHucodeShellService,
-		@IFileService private readonly fileService: IFileService,
-		@IWorkbenchEnvironmentService
-		private readonly environmentService: IWorkbenchEnvironmentService
+		@IHucodeShellService private readonly shell: IHucodeShellService
 	) {
 		this.supportsWorkspaceScreenshotOverlay =
 			shell.supportsWorkspaceScreenshotOverlay;
@@ -46,12 +39,10 @@ export class WebShellControllerServiceAdapter
 
 	getState() { return this.shell.getWindowState(this.windowId); }
 	getWorkbenchesWithBackups(folderPaths: readonly string[]) {
-		return getWebFoldersWithBackups(
-			this.fileService,
-			this.environmentService.userRoamingDataHome,
-			folderPaths,
-			this.environmentService.remoteAuthority
-		);
+		return this.shell.getWorkbenchesWithBackups(folderPaths);
+	}
+	getFolderPathToOpen(folderPath: string) {
+		return this.shell.getFolderPathToOpen(folderPath);
 	}
 	focusHostedWorkspaceByPath(path: string, projectId?: string) {
 		return this.shell.focusHostedWorkspaceByPath(path, projectId);

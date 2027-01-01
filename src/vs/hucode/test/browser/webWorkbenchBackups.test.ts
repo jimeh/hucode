@@ -37,6 +37,26 @@ suite('getWebFoldersWithBackups', () => {
 		})).id
 	);
 
+	/** Runs `beforeRead` before each folder of the file service is read. */
+	const interceptReads = (
+		fileService: FileService,
+		beforeRead: (resource: URI) => void | Promise<void>
+	): Pick<FileService, 'getProvider'> => {
+		const provider = fileService.getProvider(home.scheme);
+		assert.ok(provider);
+		const readdir = async (resource: URI) => {
+			await beforeRead(resource);
+			return provider.readdir(resource);
+		};
+		return {
+			getProvider: () => new Proxy(provider, {
+				get: (target, property) => property === 'readdir'
+					? readdir
+					: Reflect.get(target, property),
+			}),
+		};
+	};
+
 	function createFileService(): FileService {
 		const fileService = disposables.add(
 			new FileService(new NullLogService())
@@ -74,8 +94,11 @@ suite('getWebFoldersWithBackups', () => {
 			withoutBackupsFolder,
 			withBackups: await lookup(),
 		}, {
-			withoutBackupsFolder: [],
-			withBackups: ['/file', '/untitled'],
+			withoutBackupsFolder: { found: new Set(), unreadable: new Map() },
+			withBackups: {
+				found: new Set(['/file', '/untitled']),
+				unreadable: new Map(),
+			},
 		});
 	});
 
@@ -93,20 +116,17 @@ suite('getWebFoldersWithBackups', () => {
 		);
 		const reads: string[] = [];
 
-		const found = await getWebFoldersWithBackups(
-			{
-				resolve: ((resource: URI) => {
-					reads.push(resource.path);
-					return fileService.resolve(resource);
-				}) as FileService['resolve'],
-			},
+		const { found } = await getWebFoldersWithBackups(
+			interceptReads(fileService, resource => {
+				reads.push(resource.path);
+			}),
 			home,
 			['/requested', ...Array.from({ length: 100 }, (_, i) => `/clean-${i}`)],
 			authority
 		);
 
 		assert.deepStrictEqual({ found, reads }, {
-			found: ['/requested'],
+			found: new Set(['/requested']),
 			reads: [
 				joinPath(home, 'Backups').path,
 				backupsOf('/requested').path,
@@ -115,42 +135,53 @@ suite('getWebFoldersWithBackups', () => {
 		});
 	});
 
-	test('fails only after every read has ended', async () => {
-		const fileService = createFileService();
-		for (const path of ['/unreadable', '/slow']) {
-			await fileService.writeFile(
-				joinPath(backupsOf(path), Schemas.file, '1'),
-				VSBuffer.fromString('content')
-			);
-		}
-		const slowRead = new DeferredPromise<void>();
-		const events: string[] = [];
-		const lookup = getWebFoldersWithBackups(
-			{
-				resolve: (async (resource: URI) => {
+	test('reports an unreadable folder beside the others after every read',
+		async () => {
+			const fileService = createFileService();
+			for (const path of ['/unreadable', '/slow']) {
+				await fileService.writeFile(
+					joinPath(backupsOf(path), Schemas.file, '1'),
+					VSBuffer.fromString('content')
+				);
+			}
+			const slowRead = new DeferredPromise<void>();
+			const failure = new Error('unreadable');
+			const events: string[] = [];
+			const lookup = getWebFoldersWithBackups(
+				interceptReads(fileService, async resource => {
 					if (resource.path === backupsOf('/unreadable').path) {
 						events.push('read failed');
-						throw new Error('unreadable');
+						throw failure;
 					}
 					if (resource.path === backupsOf('/slow').path) {
 						await slowRead.p;
 						events.push('slow read ended');
 					}
-					return fileService.resolve(resource);
-				}) as FileService['resolve'],
-			},
-			home,
-			['/unreadable', '/slow'],
-			authority
-		).catch((error: Error) => events.push(`lookup: ${error.message}`));
-		await timeout(0); // lets a lookup that does not wait reject
-		void slowRead.complete();
-		await lookup;
+				}),
+				home,
+				['/unreadable', '/slow'],
+				authority
+			).finally(() => events.push('lookup ended'));
+			await timeout(0); // lets a lookup that does not wait end
+			void slowRead.complete();
 
-		assert.deepStrictEqual(events, [
-			'read failed',
-			'slow read ended',
-			'lookup: unreadable',
-		]);
+			assert.deepStrictEqual({ backups: await lookup, events }, {
+				backups: {
+					found: new Set(['/slow']),
+					unreadable: new Map([['/unreadable', failure]]),
+				},
+				events: ['read failed', 'slow read ended', 'lookup ended'],
+			});
+		});
+
+	test('fails when the list of backups cannot be read', async () => {
+		await assert.rejects(getWebFoldersWithBackups(
+			interceptReads(createFileService(), () => {
+				throw new Error('unreadable');
+			}),
+			home,
+			['/repo'],
+			authority
+		), /unreadable/);
 	});
 });

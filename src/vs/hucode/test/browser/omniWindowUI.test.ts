@@ -78,6 +78,7 @@ suite('OmniWindowUI', () => {
 		} as unknown as IHostService);
 		services.stub(IHucodeShellControllerService, {
 			onDidChangeState: Event.None,
+			getFolderPathToOpen: async (path: string) => path,
 			setProjectSwitcherNavigationState: async () => undefined,
 			focusNormalWindowByPath: async () => false,
 			prepareWorkspaceForStandaloneOpen: async () => 'open-by-caller',

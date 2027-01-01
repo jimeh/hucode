@@ -26,15 +26,19 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 import {
 	FileOperationError,
 	FileOperationResult,
-	IFileService,
 } from '../../../platform/files/common/files.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
-import { ProjectCatalogSnapshot, ProjectRecord } from
-	'../../../platform/projectManager/common/projectManager.js';
+import { INotificationService } from
+	'../../../platform/notification/common/notification.js';
+import {
+	IProjectManagerService,
+	ProjectCatalogSnapshot,
+	ProjectRecord,
+} from '../../../platform/projectManager/common/projectManager.js';
 import { InMemoryStorageService } from
 	'../../../platform/storage/common/storage.js';
-import { IWorkbenchEnvironmentService } from
-	'../../../workbench/services/environment/common/environmentService.js';
+import { IHostService } from
+	'../../../workbench/services/host/browser/host.js';
 import { BrowserLifecycleService } from
 	'../../../workbench/services/lifecycle/browser/lifecycleService.js';
 import { HucodeHostedOmniWebUnloadCoordinator } from
@@ -76,6 +80,7 @@ import {
 import {
 	ConfirmHostedOperation,
 	createWebHucodeShellFolderAccess,
+	FindFoldersWithBackups,
 	getWebHucodeShellFolderResource,
 	HostedObjection,
 	HostedOperation,
@@ -90,6 +95,13 @@ import {
 } from '../../browser/webShellService.js';
 import { WebShellControllerServiceAdapter } from
 	'../../browser/webShellControllerServiceAdapter.js';
+import { openSelectionInStandaloneWindow } from
+	'../../browser/omniSelectionOpen.js';
+import { ProjectSwitcherBackups } from
+	'../../browser/projectSwitcher/projectSwitcherBackups.js';
+import { hasUnsavedWorktreeEdits } from
+	'../../browser/projectSwitcher/removeWorktree.js';
+import { IWebFolderBackups } from '../../browser/webWorkbenchBackups.js';
 import {
 	IHostedWorkspaceContractState,
 	IHostedWorkspaceLifecycleContractAdapter,
@@ -113,6 +125,7 @@ suite('WebHucodeShellService', () => {
 				worktreePath: '/srv/one',
 			}],
 			activeWorktreePath: '/srv/one',
+			hostedPaths: ['/srv/Two'],
 		};
 		firstPage.save(firstState);
 		assert.deepStrictEqual(
@@ -593,6 +606,10 @@ suite('WebHucodeShellService', () => {
 		}
 	);
 
+	function foundBackups(...folderPaths: string[]): IWebFolderBackups {
+		return { found: new Set(folderPaths), unreadable: new Map() };
+	}
+
 	function createService(
 		browser: FakeBrowserAdapter = new FakeBrowserAdapter(),
 		persistence?: IWebHucodeShellPersistenceAdapter,
@@ -608,7 +625,8 @@ suite('WebHucodeShellService', () => {
 		navigationProjectManager?: IWebHucodeHostedNavigationProjectManager,
 		serverPathCaseSensitive = true,
 		confirmOperation?: ConfirmHostedOperation,
-		showOperationProgress?: ShowHostedOperationProgress
+		showOperationProgress?: ShowHostedOperationProgress,
+		findFoldersWithBackups?: FindFoldersWithBackups
 	): {
 		readonly service: WebHucodeShellController;
 		readonly surface: HTMLElement;
@@ -639,7 +657,8 @@ suite('WebHucodeShellService', () => {
 			logService,
 			navigationProjectManager,
 			confirmOperation,
-			showOperationProgress
+			showOperationProgress,
+			findFoldersWithBackups
 		));
 		return { service, surface, browser, logService };
 	}
@@ -2680,7 +2699,10 @@ suite('WebHucodeShellService', () => {
 					},
 					async setLastActiveWorktree() { },
 				},
-				false
+				false,
+				undefined,
+				undefined,
+				async () => foundBackups('/tmp/retained')
 			);
 			const retained = await service.retainAndOpenWorkbench(
 				browser.windowId,
@@ -5308,11 +5330,7 @@ suite('WebHucodeShellService', () => {
 		function createServiceAdapter(
 			{ service }: Harness
 		): WebShellControllerServiceAdapter {
-			return new WebShellControllerServiceAdapter(
-				service,
-				{} as IFileService,
-				{} as IWorkbenchEnvironmentService
-			);
+			return new WebShellControllerServiceAdapter(service);
 		}
 
 		async function waitForQuestion(
@@ -8035,6 +8053,1040 @@ suite('WebHucodeShellService', () => {
 		}
 	);
 
+	suite('folder spelling on a server that ignores letter case', () => {
+		const saved = '/repo/Saved';
+		const savedAlias = '/repo/saved';
+		const worktree = '/repo/Project';
+		const caller = '/repo/caller';
+
+		/** A server that knows two folders, and the backups of its workbenches. */
+		function createServer() {
+			const catalogs = disposables.add(new Emitter<ProjectCatalogSnapshot>());
+			const backups = new Set<string>();
+			const unreadable = new Set<string>();
+			const lookups: (readonly string[])[] = [];
+			const storage = new MemorySessionStorage();
+			const project = navigationProjectRecord('project', worktree);
+			let catalog: ProjectCatalogSnapshot = {
+				epoch: 'spelling',
+				revision: 0,
+				projects: [project],
+				workbenches: [
+					{ id: 'saved', folderUri: URI.file(saved), order: 0 },
+					{ id: 'caller', folderUri: URI.file(caller), order: 1 },
+				],
+			};
+			const manager: IWebHucodeHostedNavigationProjectManager = {
+				onDidChangeCatalog: catalogs.event,
+				getProjects: async () => catalog.projects,
+				getCatalog: async () => catalog,
+				importWorkbenches: async () => ({ catalog, outcomes: [] }),
+				ensureWorkbench: async uri => {
+					const key = uri.fsPath.toLowerCase();
+					if (key === worktree.toLowerCase()) {
+						return {
+							kind: 'projectWorktree',
+							projectId: project.id,
+							worktree: project.worktrees[0],
+						};
+					}
+					const workbench = catalog.workbenches.find(candidate =>
+						candidate.folderUri.fsPath.toLowerCase() === key);
+					assert.ok(workbench);
+					return { kind: 'workbench', created: false, workbench };
+				},
+				setLastActiveWorktree: async () => { },
+			};
+			const findBackups: FindFoldersWithBackups = async paths => {
+				lookups.push(paths);
+				return {
+					found: new Set(paths.filter(path => backups.has(path))),
+					unreadable: new Map(paths
+						.filter(path => unreadable.has(path))
+						.map(path => [path, new Error('unreadable')])),
+				};
+			};
+			return {
+				backups,
+				unreadable,
+				lookups,
+				manager,
+				storage,
+				persisted: () => new SessionStorageWebHucodeShellPersistence(
+					storage
+				).load(),
+				/** Another tab saves the workbench under this path instead. */
+				respellSavedWorkbench: (path: string) => {
+					catalog = {
+						...catalog,
+						revision: catalog.revision + 1,
+						workbenches: catalog.workbenches.map(workbench =>
+							workbench.id === 'saved'
+								? { ...workbench, folderUri: URI.file(path) }
+								: workbench),
+					};
+					catalogs.fire(catalog);
+				},
+				removeSavedWorkbench: () => {
+					catalog = {
+						...catalog,
+						revision: catalog.revision + 1,
+						workbenches: catalog.workbenches.filter(workbench =>
+							workbench.id !== 'saved'),
+					};
+					catalogs.fire(catalog);
+				},
+				/** Loads the Omni page in the same tab. */
+				loadPage: (
+					restorePolicy: 'active' | 'all' | 'none' = 'none',
+					findFoldersWithBackups = findBackups
+				) => createService(
+					new FakeBrowserAdapter(),
+					new SessionStorageWebHucodeShellPersistence(storage),
+					restorePolicy,
+					undefined,
+					undefined,
+					undefined,
+					manager,
+					false,
+					undefined,
+					undefined,
+					findFoldersWithBackups
+				),
+			};
+		}
+
+		/** Runs Open in New Window, and returns the folders that it opened. */
+		async function openInNewWindow(
+			service: ReturnType<typeof createService>['service'],
+			worktreePath: string
+		): Promise<string[]> {
+			const opened: string[] = [];
+			await openSelectionInStandaloneWindow(
+				{ worktreePath },
+				{
+					openWindow: async (
+						[{ folderUri }]: readonly { folderUri: URI }[]
+					) => { opened.push(folderUri.path); },
+				} as unknown as IHostService,
+				new WebShellControllerServiceAdapter(service),
+				{} as IProjectManagerService,
+				{} as INotificationService,
+				'Select first',
+				{ id: 'saved' }
+			);
+			return opened;
+		}
+
+		/** The folders in the addresses of the hosted documents. */
+		function hostedFolders(surface: HTMLElement): (string | null)[] {
+			return Array.from(surface.querySelectorAll('iframe'), iframe =>
+				new URL(iframe.src).searchParams.get('folder'));
+		}
+
+		for (const [kind, stored] of [
+			['saved workbench', saved],
+			['project worktree', worktree],
+		] as const) {
+			test(`opens a ${kind} under its stored spelling`, async () => {
+				const requested = stored.toLowerCase();
+				type Page = ReturnType<typeof createService>;
+				const opens: ((page: Page) => Promise<unknown>)[] = [
+					({ service, browser }) =>
+						service.openWorkspace(browser.windowId, requested),
+					({ service, browser }) => service.retainAndOpenWorkbench(
+						browser.windowId,
+						URI.file(requested).toJSON()
+					),
+					async ({ service, surface, browser }) => {
+						const { activeInstanceId } = await service.openWorkspace(
+							browser.windowId,
+							caller
+						);
+						assert.ok(activeInstanceId);
+						const child = connectCurrentChild(
+							browser,
+							surface,
+							activeInstanceId
+						);
+						assert.strictEqual(await child.shell.navigateToFolder({
+							folderUri: URI.file(requested).toJSON(),
+						}), HucodeHostedShellOperationOutcome.Accepted);
+					},
+				];
+				const folders = [];
+				for (const open of opens) {
+					const page = createServer().loadPage();
+					await open(page);
+					folders.push(hostedFolders(page.surface));
+				}
+
+				assert.deepStrictEqual(folders, [
+					[stored],
+					[stored],
+					[caller, stored],
+				]);
+			});
+		}
+
+		test('opens the requested spelling when it has unsaved edits', async () => {
+			const server = createServer();
+			server.backups.add(savedAlias).add(saved);
+			const { service, surface, browser } = server.loadPage();
+
+			await service.openWorkspace(browser.windowId, savedAlias);
+
+			assert.deepStrictEqual(hostedFolders(surface), [savedAlias]);
+		});
+
+		for (const closing of ['suspend', 'unload', 'reload', 'unload and reload'] as const) {
+			test(`returns to unsaved edits under the most recent spelling after ${closing}`,
+				async () => {
+					const server = createServer();
+					server.backups.add(savedAlias);
+					let page = server.loadPage();
+					const { activeInstanceId } = await page.service.openWorkspace(
+						page.browser.windowId,
+						savedAlias
+					);
+					assert.ok(activeInstanceId);
+					connectChild(page.browser, page.surface, activeInstanceId);
+					if (closing === 'suspend') {
+						await page.service.suspendWorkspace(
+							page.browser.windowId,
+							activeInstanceId
+						);
+					} else if (closing !== 'reload') {
+						await page.service.unloadRetainedWorkbench(
+							page.browser.windowId,
+							'saved'
+						);
+					}
+					if (closing.endsWith('reload')) {
+						page = server.loadPage();
+					}
+					const dormant = (await page.service.getWindowState(
+						page.browser.windowId
+					)).instances.map(instance => instance.worktreePath);
+
+					const reopened = await page.service.openWorkspace(
+						page.browser.windowId,
+						saved
+					);
+					const withEdits = hostedFolders(page.surface);
+					server.backups.clear();
+					await page.service.closeWorkspace(
+						page.browser.windowId,
+						reopened.activeInstanceId
+					);
+					await page.service.openWorkspace(page.browser.windowId, saved);
+
+					assert.deepStrictEqual({
+						dormant,
+						withEdits,
+						afterSaving: hostedFolders(page.surface),
+						remembered: server.persisted()?.hostedPaths,
+					}, {
+						dormant: closing.startsWith('unload') ? [] : [savedAlias],
+						withEdits: [savedAlias],
+						afterSaving: [saved],
+						remembered: [saved, savedAlias],
+					});
+				});
+		}
+
+		for (const reload of [false, true]) {
+			test('finds edits under a stored spelling that was replaced' +
+				(reload ? ' before a page reload' : ''), async () => {
+					const server = createServer();
+					let page = server.loadPage();
+					const hostedAndClosed = [];
+					server.backups.add(savedAlias);
+					for (const path of [savedAlias, saved]) {
+						await page.service.openWorkspace(page.browser.windowId, path);
+						hostedAndClosed.push(...hostedFolders(page.surface));
+						await page.service.closeWorkspace(page.browser.windowId);
+						server.backups.clear();
+					}
+
+					server.backups.add(saved);
+					server.respellSavedWorkbench(savedAlias);
+					if (reload) {
+						page = server.loadPage();
+					}
+					const marked = await page.service.getWorkbenchesWithBackups(
+						[savedAlias]
+					);
+					await page.service.openWorkspace(page.browser.windowId, savedAlias);
+
+					assert.deepStrictEqual({
+						hostedAndClosed,
+						marked,
+						reopened: hostedFolders(page.surface),
+					}, {
+						hostedAndClosed: [savedAlias, saved],
+						marked: [savedAlias],
+						reopened: [saved],
+					});
+				});
+		}
+
+		test('prefers the edits under the spelling that was hosted most recently',
+			async () => {
+				const server = createServer();
+				const otherAlias = '/repo/SAVED';
+				server.backups.add(savedAlias).add(otherAlias);
+				let page = server.loadPage();
+				const host = async (path: string) => {
+					await page.service.openWorkspace(page.browser.windowId, path);
+					const folders = hostedFolders(page.surface);
+					await page.service.closeWorkspace(page.browser.windowId);
+					return folders;
+				};
+				const reopened = [];
+				for (const path of [savedAlias, otherAlias, savedAlias]) {
+					await host(path);
+					page = server.loadPage();
+					reopened.push(...await host(saved));
+				}
+
+				assert.deepStrictEqual({
+					reopened,
+					remembered: server.persisted()?.hostedPaths,
+				}, {
+					reopened: [savedAlias, otherAlias, savedAlias],
+					remembered: [savedAlias, otherAlias],
+				});
+			});
+
+		test('shows the unsaved edits of the row before those of another spelling',
+			async () => {
+				const server = createServer();
+				server.backups.add(savedAlias);
+				const { service, surface, browser } = server.loadPage();
+				const openSavedRow = async () => {
+					const { activeInstanceId } = await service.openWorkspace(
+						browser.windowId,
+						saved
+					);
+					const folders = hostedFolders(surface);
+					await service.closeWorkspace(browser.windowId, activeInstanceId);
+					return folders;
+				};
+				await service.openWorkspace(browser.windowId, savedAlias);
+				await service.closeWorkspace(browser.windowId);
+
+				server.backups.add(saved);
+				const both = await openSavedRow();
+				server.backups.delete(saved);
+				const other = await openSavedRow();
+
+				assert.deepStrictEqual({ both, other }, {
+					both: [saved],
+					other: [savedAlias],
+				});
+			});
+
+		test('restores the spelling that older session state names', async () => {
+			const server = createServer();
+			server.backups.add(savedAlias);
+			new SessionStorageWebHucodeShellPersistence(server.storage).save({
+				retainedWorkbenches: [{
+					id: 'saved',
+					folderUri: URI.file(saved).toJSON(),
+					desiredState: 'loaded',
+					order: 0,
+				}],
+				residentWorkspaces: [],
+				activeWorktreePath: savedAlias,
+			});
+			const { service, surface, browser } = server.loadPage('active');
+			await service.getWindowState(browser.windowId);
+
+			assert.deepStrictEqual(hostedFolders(surface), [savedAlias]);
+		});
+
+		test('opens the requested spelling when the lookup fails', async () => {
+			const { service, surface, browser, logService } = createServer()
+				.loadPage('none', async () => { throw new Error('unreadable'); });
+
+			await service.openWorkspace(browser.windowId, savedAlias);
+
+			assert.deepStrictEqual({
+				folders: hostedFolders(surface),
+				warnings: logService.warnings.length,
+			}, { folders: [savedAlias], warnings: 1 });
+		});
+
+		test('opens the requested spelling when a repeated lookup fails',
+			async () => {
+				const server = createServer();
+				const respelled = '/repo/SAVED';
+				const started = new DeferredPromise<void>();
+				const release = new DeferredPromise<void>();
+				const lookups: (readonly string[])[] = [];
+				const { service, surface, browser, logService } = server.loadPage(
+					'none',
+					async paths => {
+						lookups.push(paths);
+						if (lookups.length > 1) {
+							throw new Error('unreadable');
+						}
+						void started.complete();
+						await release.p;
+						return foundBackups(saved);
+					}
+				);
+				const opening = service.openWorkspace(browser.windowId, savedAlias);
+				await started.p;
+
+				server.respellSavedWorkbench(respelled);
+				void release.complete();
+				await opening;
+
+				assert.deepStrictEqual({
+					folders: hostedFolders(surface),
+					lookups,
+					warnings: logService.warnings.length,
+				}, {
+					folders: [savedAlias],
+					lookups: [[savedAlias, saved], [savedAlias, respelled]],
+					warnings: 1,
+				});
+			});
+
+		for (const change of ['another tab removes the record', 'the row is closed'] as const) {
+			test(`opens nothing when ${change} during the lookup`, async () => {
+				const server = createServer();
+				const started = new DeferredPromise<void>();
+				const found = new DeferredPromise<IWebFolderBackups>();
+				const { service, surface, browser } = server.loadPage('none', () => {
+					void started.complete();
+					return found.p;
+				});
+				const opening = service.openWorkspace(browser.windowId, savedAlias);
+				await started.p;
+
+				if (change === 'the row is closed') {
+					await service.unloadRetainedWorkbench(browser.windowId, 'saved');
+				} else {
+					server.removeSavedWorkbench();
+				}
+				void found.complete(foundBackups(savedAlias));
+
+				assert.deepStrictEqual({
+					instances: (await opening).instances,
+					folders: hostedFolders(surface),
+				}, { instances: [], folders: [] });
+			});
+		}
+
+		test('restores several folders with one lookup', async () => {
+			const server = createServer();
+			server.backups.add(savedAlias);
+			new SessionStorageWebHucodeShellPersistence(server.storage).save({
+				retainedWorkbenches: [{
+					id: 'saved',
+					folderUri: URI.file(saved).toJSON(),
+					desiredState: 'loaded',
+					order: 0,
+				}],
+				residentWorkspaces: [{
+					projectId: 'project',
+					worktreePath: worktree.toLowerCase(),
+				}],
+				activeWorktreePath: worktree.toLowerCase(),
+				hostedPaths: [savedAlias],
+			});
+			const { service, surface, browser } = server.loadPage('all');
+			await service.getWindowState(browser.windowId);
+
+			assert.deepStrictEqual({
+				folders: hostedFolders(surface),
+				lookups: server.lookups,
+			}, {
+				folders: [worktree, savedAlias],
+				lookups: [[worktree.toLowerCase(), worktree, saved, savedAlias]],
+			});
+		});
+
+		/**
+		 * A page whose saved workbench is restored once the catalog recovers.
+		 * The restore waits in its folder check or in its lookup.
+		 */
+		async function startRecoveryRestore(
+			wait: 'folder check' | 'lookup',
+			residentWorkspaces: IWebHucodeShellPersistedState[
+				'residentWorkspaces'
+			] = []
+		) {
+			let catalog: ProjectCatalogSnapshot = {
+				epoch: 'spelling-recovery',
+				revision: 1,
+				projects: [],
+				workbenches: [{ id: 'saved', folderUri: URI.file(saved), order: 0 }],
+			};
+			const imported = catalog;
+			const catalogs = disposables.add(new Emitter<ProjectCatalogSnapshot>());
+			const changeCatalog = (
+				workbenches: ProjectCatalogSnapshot['workbenches']
+			) => {
+				catalog = { ...catalog, revision: catalog.revision + 1, workbenches };
+				catalogs.fire(catalog);
+			};
+			const started = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			let folderExists = true;
+			/** Holds only the first call of the recovery. */
+			const hold = async (call: typeof wait) => {
+				const isHeld = call === wait && catalog.revision > 1 &&
+					!started.isSettled;
+				if (isHeld) {
+					void started.complete();
+					await release.p;
+				}
+				return isHeld;
+			};
+			const page = createService(
+				new FakeBrowserAdapter(),
+				new FakePersistence({
+					retainedWorkbenches: [{
+						id: 'legacy',
+						folderUri: URI.file(savedAlias).toJSON(),
+						desiredState: 'loaded',
+						order: 0,
+					}],
+					residentWorkspaces,
+				}),
+				'all',
+				{
+					exists: async () =>
+						!await hold('folder check') || folderExists,
+				},
+				undefined,
+				undefined,
+				{
+					onDidChangeCatalog: catalogs.event,
+					getProjects: async () => [],
+					getCatalog: async () => catalog,
+					importWorkbenches: async () => {
+						if (catalog.revision === 1) {
+							throw new Error('startup unavailable');
+						}
+						return {
+							catalog: imported,
+							outcomes: [{
+								legacyId: 'legacy',
+								kind: 'workbench',
+								workbenchId: 'saved',
+							}],
+						};
+					},
+					removeWorkbench: async id => changeCatalog(
+						catalog.workbenches.filter(workbench => workbench.id !== id)
+					),
+					setLastActiveWorktree: async () => { },
+				},
+				false,
+				undefined,
+				undefined,
+				async () => {
+					await hold('lookup');
+					return foundBackups(savedAlias);
+				}
+			);
+			await page.service.getWindowState(page.browser.windowId);
+			changeCatalog(catalog.workbenches);
+			await started.p;
+			return {
+				...page,
+				/** Lets the restore finish and waits for the catalog after it. */
+				finish: async (heldFolderExists = true) => {
+					folderExists = heldFolderExists;
+					changeCatalog([...catalog.workbenches, {
+						id: 'later',
+						folderUri: URI.file('/repo/later'),
+						order: 1,
+					}]);
+					const finished = Event.toPromise(Event.filter(
+						page.service.onDidChangeWindowState,
+						({ state }) => !!state.retainedWorkbenches?.some(record =>
+							record.id === 'later')
+					));
+					void release.complete();
+					await finished;
+				},
+			};
+		}
+
+		test('a folder opened during the lookup of a recovery restore is hosted once',
+			async () => {
+				const { service, surface, browser, finish } =
+					await startRecoveryRestore('lookup');
+
+				const opened = await service.openWorkspace(browser.windowId, saved);
+				await finish();
+
+				assert.deepStrictEqual({
+					instances: (await service.getWindowState(browser.windowId))
+						.instances.map(instance => instance.instanceId),
+					folders: hostedFolders(surface),
+				}, {
+					instances: [opened.activeInstanceId],
+					folders: [savedAlias],
+				});
+			});
+
+		for (const wait of ['folder check', 'lookup'] as const) {
+			for (const closing of ['dismiss', 'unload', 'suspend'] as const) {
+				test(`a recovery restore respects a ${closing} during its ${wait}`,
+					async () => {
+						// A workbench can be suspended only while it is hosted. This
+						// one is, because its project was still known at startup.
+						const { service, surface, browser, finish } =
+							await startRecoveryRestore(wait, closing === 'suspend'
+								? [{ projectId: 'gone', worktreePath: savedAlias }]
+								: []);
+						if (closing === 'suspend') {
+							const { activeInstanceId } = await service.getWindowState(
+								browser.windowId
+							);
+							assert.ok(activeInstanceId);
+							connectChild(browser, surface, activeInstanceId);
+							await service.suspendWorkspace(
+								browser.windowId,
+								activeInstanceId
+							);
+						} else if (closing === 'unload') {
+							await service.unloadRetainedWorkbench(
+								browser.windowId,
+								'saved'
+							);
+						} else {
+							await service.dismissRetainedWorkbench(
+								browser.windowId,
+								'saved'
+							);
+						}
+						const savedRows = new Set<string | undefined>();
+						disposables.add(service.onDidChangeWindowState(({ state }) =>
+							savedRows.add(state.retainedWorkbenches?.find(record =>
+								record.id === 'saved')?.desiredState)));
+						await finish();
+						const state = await service.getWindowState(browser.windowId);
+
+						assert.deepStrictEqual({
+							savedRows: [...savedRows],
+							instances: state.instances.map(instance => instance.state),
+							activeInstanceId: state.activeInstanceId,
+							folders: hostedFolders(surface),
+						}, {
+							savedRows: [{
+								dismiss: undefined,
+								unload: 'unloaded',
+								suspend: 'loaded',
+							}[closing]],
+							instances: closing === 'suspend' ? ['dormant'] : [],
+							activeInstanceId: undefined,
+							folders: [],
+						});
+					});
+			}
+		}
+
+		test('a late folder check of a recovery restore leaves a reopened row alone',
+			async () => {
+				const { service, surface, browser, finish } =
+					await startRecoveryRestore('folder check');
+				await service.unloadRetainedWorkbench(browser.windowId, 'saved');
+				await service.openWorkspace(browser.windowId, saved);
+
+				await finish(false);
+
+				const { retainedWorkbenches } = await service.getWindowState(
+					browser.windowId
+				);
+				const record = retainedWorkbenches?.find(({ id }) => id === 'saved');
+				assert.deepStrictEqual({
+					desiredState: record?.desiredState,
+					folderStatus: record?.folderStatus,
+					folders: hostedFolders(surface),
+				}, {
+					desiredState: 'loaded',
+					folderStatus: undefined,
+					folders: [savedAlias],
+				});
+			});
+
+		for (const lookup of ['finds nothing', 'fails'] as const) {
+			test(`remembers a spelling when a lookup ${lookup}`, async () => {
+				const server = createServer();
+				let page = server.loadPage();
+				const openSavedRow = async () => {
+					const { activeInstanceId } = await page.service.openWorkspace(
+						page.browser.windowId,
+						saved
+					);
+					const folders = hostedFolders(page.surface);
+					await page.service.closeWorkspace(
+						page.browser.windowId,
+						activeInstanceId
+					);
+					return folders;
+				};
+				server.backups.add(savedAlias);
+				await page.service.openWorkspace(page.browser.windowId, savedAlias);
+				await page.service.closeWorkspace(page.browser.windowId);
+				server.backups.clear();
+				if (lookup === 'fails') {
+					server.unreadable.add(savedAlias);
+				}
+				const withoutEdits = await openSavedRow();
+
+				server.unreadable.clear();
+				server.backups.add(savedAlias);
+				const withLaterEdits = await openSavedRow();
+				page = server.loadPage();
+
+				assert.deepStrictEqual({
+					withoutEdits,
+					withLaterEdits,
+					afterReload: await openSavedRow(),
+				}, {
+					withoutEdits: [saved],
+					withLaterEdits: [savedAlias],
+					afterReload: [savedAlias],
+				});
+			});
+		}
+
+		test('remembers the stored spelling when the catalog reports another one',
+			async () => {
+				const server = createServer();
+				server.backups.add(saved);
+				const firstPage = server.loadPage();
+				await firstPage.service.openWorkspace(
+					firstPage.browser.windowId,
+					saved
+				);
+				await firstPage.service.closeWorkspace(firstPage.browser.windowId);
+				const { service, surface, browser } = server.loadPage();
+				await service.getWindowState(browser.windowId);
+
+				server.respellSavedWorkbench(savedAlias);
+				await service.openWorkspace(browser.windowId, savedAlias);
+
+				assert.deepStrictEqual(hostedFolders(surface), [saved]);
+			});
+
+		test('opens a new window under the spelling that has the unsaved edits',
+			async () => {
+				const server = createServer();
+				server.backups.add(savedAlias);
+				const { service, surface, browser } = server.loadPage();
+				const host = async (path: string) => {
+					const { activeInstanceId } = await service.openWorkspace(
+						browser.windowId,
+						path
+					);
+					assert.ok(activeInstanceId);
+					connectChild(browser, surface, activeInstanceId);
+					return activeInstanceId;
+				};
+				await host(savedAlias);
+				const hosted = await openInNewWindow(service, saved);
+				const unloaded = await openInNewWindow(service, saved);
+				await service.suspendWorkspace(browser.windowId, await host(saved));
+				server.backups.clear();
+				const dormantWithoutEdits = await openInNewWindow(service, saved);
+				server.backups.add(savedAlias);
+				await host(savedAlias);
+				server.backups.clear();
+				const hostedWithoutEdits = await openInNewWindow(service, saved);
+
+				assert.deepStrictEqual({
+					hosted,
+					unloaded,
+					dormantWithoutEdits,
+					hostedWithoutEdits,
+				}, {
+					hosted: [savedAlias],
+					unloaded: [savedAlias],
+					dormantWithoutEdits: [saved],
+					hostedWithoutEdits: [savedAlias],
+				});
+			});
+
+		for (const change of ['dismissed', 'unloaded', 'hosted'] as const) {
+			test(`a new window respects a row that is ${change} during its lookup`,
+				async () => {
+					const started = new DeferredPromise<void>();
+					const release = new DeferredPromise<void>();
+					let lookups = 0;
+					const { service, browser } = createServer().loadPage(
+						'none',
+						async () => {
+							if (++lookups > 1) {
+								return foundBackups(savedAlias);
+							}
+							void started.complete();
+							await release.p;
+							return foundBackups();
+						}
+					);
+					const opening = openInNewWindow(service, savedAlias);
+					await started.p;
+
+					if (change === 'dismissed') {
+						await service.dismissRetainedWorkbench(
+							browser.windowId,
+							'saved'
+						);
+					} else if (change === 'unloaded') {
+						await service.unloadRetainedWorkbench(
+							browser.windowId,
+							'saved'
+						);
+					} else {
+						await service.openWorkspace(browser.windowId, savedAlias);
+					}
+					void release.complete();
+
+					assert.deepStrictEqual(
+						await opening,
+						change === 'hosted' ? [savedAlias] : []
+					);
+				});
+		}
+
+		test('Projects and Remove Worktree find edits under the remembered spelling',
+			async () => {
+				const server = createServer();
+				const alias = worktree.toLowerCase();
+				server.backups.add(alias);
+				server.unreadable.add(caller);
+				const { service, browser, logService } = server.loadPage();
+				await service.openWorkspace(browser.windowId, alias);
+				await service.closeWorkspace(browser.windowId);
+				const adapter = new WebShellControllerServiceAdapter(service);
+				const lookedUp = new DeferredPromise<void>();
+				const dots = disposables.add(new ProjectSwitcherBackups(
+					paths => adapter.getWorkbenchesWithBackups(paths),
+					() => void lookedUp.complete(),
+					new NullLogService()
+				));
+
+				dots.update([worktree, caller, saved].map(path => ({
+					path,
+					instanceId: undefined,
+					state: undefined,
+					hasUnsavedEdits: undefined,
+				})));
+				await lookedUp.p;
+
+				assert.deepStrictEqual({
+					dots: [...dots.workbenchesWithBackups],
+					warnings: logService.warnings.length,
+					remove: await hasUnsavedWorktreeEdits(
+						worktree,
+						adapter,
+						logService,
+						false
+					),
+				}, { dots: [worktree], warnings: 1, remove: true });
+			});
+
+		test('an unreadable spelling opens the folder as requested unless edits come first',
+			async () => {
+				const requested = '/repo/SAVED';
+				const open = async (options: {
+					readonly backups: readonly string[];
+					readonly unreadable: readonly string[];
+				}) => {
+					const server = createServer();
+					new SessionStorageWebHucodeShellPersistence(server.storage).save({
+						retainedWorkbenches: [],
+						residentWorkspaces: [],
+						hostedPaths: [savedAlias],
+					});
+					const { service, surface, browser, logService } =
+						server.loadPage();
+					options.backups.forEach(path => server.backups.add(path));
+					options.unreadable.forEach(path => server.unreadable.add(path));
+					await service.openWorkspace(browser.windowId, requested);
+					return [...hostedFolders(surface), logService.warnings.length];
+				};
+
+				assert.deepStrictEqual({
+					unreadableBeforeEdits: await open({
+						backups: [saved],
+						unreadable: [savedAlias],
+					}),
+					editsBeforeUnreadable: await open({
+						backups: [savedAlias],
+						unreadable: [saved],
+					}),
+				}, {
+					unreadableBeforeEdits: [requested, 1],
+					editsBeforeUnreadable: [savedAlias, 1],
+				});
+			});
+
+		test('restores the other folders by their edits when one is unreadable',
+			async () => {
+				const server = createServer();
+				const alias = worktree.toLowerCase();
+				server.backups.add(savedAlias);
+				server.unreadable.add(worktree);
+				new SessionStorageWebHucodeShellPersistence(server.storage).save({
+					retainedWorkbenches: [{
+						id: 'saved',
+						folderUri: URI.file(saved).toJSON(),
+						desiredState: 'loaded',
+						order: 0,
+					}],
+					residentWorkspaces: [{
+						projectId: 'project',
+						worktreePath: alias,
+					}],
+					activeWorktreePath: alias,
+					hostedPaths: [savedAlias],
+				});
+				const { service, surface, browser, logService } =
+					server.loadPage('all');
+				await service.getWindowState(browser.windowId);
+
+				assert.deepStrictEqual({
+					folders: hostedFolders(surface),
+					warnings: logService.warnings.length,
+				}, { folders: [alias, savedAlias], warnings: 1 });
+			});
+
+		test('uses the spelling that a project stores during the lookup',
+			async () => {
+				const promoted = '/repo/SAVED';
+				const started = new DeferredPromise<void>();
+				const release = new DeferredPromise<void>();
+				const lookups: (readonly string[])[] = [];
+				const { service, surface, browser } = createServer().loadPage(
+					'none',
+					async paths => {
+						lookups.push(paths);
+						void started.complete();
+						await release.p;
+						return foundBackups();
+					}
+				);
+				const opening = service.openWorkspace(browser.windowId, savedAlias);
+				await started.p;
+
+				await service.promoteRetainedWorkbenchProjectFolders(
+					browser.windowId,
+					[{ projectId: 'project', folderUri: URI.file(promoted).toJSON() }]
+				);
+				void release.complete();
+				await opening;
+
+				assert.deepStrictEqual({
+					folders: hostedFolders(surface),
+					lookups,
+				}, {
+					folders: [promoted],
+					lookups: [[savedAlias, saved], [savedAlias, promoted]],
+				});
+			});
+
+		test('looks nothing up while every known spelling is the same',
+			async () => {
+				const server = createServer();
+				let page = server.loadPage('all');
+				for (const path of [saved, worktree]) {
+					await page.service.openWorkspace(page.browser.windowId, path);
+				}
+				page = server.loadPage('all');
+				await page.service.getWindowState(page.browser.windowId);
+				await page.service.closeWorkspace(page.browser.windowId);
+				await page.service.getFolderPathToOpen(worktree);
+				await page.service.openWorkspace(page.browser.windowId, worktree);
+
+				assert.deepStrictEqual({
+					folders: hostedFolders(page.surface).toSorted(),
+					lookups: server.lookups,
+				}, { folders: [worktree, saved], lookups: [] });
+			});
+
+		test('keeps the drive letter that the catalog reports', async () => {
+			const exactPath = 'C:/Repo';
+			const project = navigationProjectRecord('windows', exactPath);
+			const catalog: ProjectCatalogSnapshot = {
+				epoch: 'windows', revision: 0, projects: [project], workbenches: [],
+			};
+			const { service, surface, browser } = createService(
+				new FakeBrowserAdapter(),
+				undefined,
+				'none',
+				undefined,
+				undefined,
+				undefined,
+				{
+					getProjects: async () => catalog.projects,
+					getCatalog: async () => catalog,
+					importWorkbenches: async () => ({ catalog, outcomes: [] }),
+					setLastActiveWorktree: async () => { },
+				},
+				false
+			);
+			await service.promoteRetainedWorkbenchProjectFolders(browser.windowId, [{
+				projectId: project.id,
+				folderUri: URI.file(exactPath).toJSON(),
+			}]);
+
+			await service.openWorkspace(browser.windowId, 'c:/repo');
+
+			assert.deepStrictEqual(hostedFolders(surface), [exactPath]);
+		});
+
+		test('two spellings are two folders where letter case matters', async () => {
+			const persistence = new FakePersistence({
+				retainedWorkbenches: [],
+				residentWorkspaces: [],
+				activeWorktreePath: savedAlias,
+				hostedPaths: [savedAlias],
+			});
+			let lookups = 0;
+			const { service, surface, browser } = createService(
+				new FakeBrowserAdapter(),
+				persistence,
+				'active',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				true,
+				undefined,
+				undefined,
+				async () => {
+					lookups++;
+					return foundBackups();
+				}
+			);
+			await service.openWorkspace(browser.windowId, saved);
+			await service.openWorkspace(browser.windowId, savedAlias);
+
+			assert.deepStrictEqual({
+				folders: hostedFolders(surface),
+				newWindow: await service.getFolderPathToOpen('/repo/SAVED'),
+				lookups,
+				remembered: persistence.state?.hostedPaths,
+			}, {
+				folders: [saved, savedAlias],
+				newWindow: '/repo/SAVED',
+				lookups: 0,
+				remembered: undefined,
+			});
+		});
+	});
+
 	suite('closing the row of a waiting open', () => {
 		const target = '/tmp/closed-while-opening';
 
@@ -9644,11 +10696,17 @@ suite('WebHucodeShellService', () => {
 				worktreePath: '/tmp/valid',
 			}],
 			activeWorktreePath: 42 as unknown as string,
+			hostedPaths: [42 as unknown as string, ''],
 		});
 		const { service, browser } = createService(
 			new FakeBrowserAdapter(),
 			persistence,
-			'none'
+			'none',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			false
 		);
 
 		const state = await service.getWindowState(browser.windowId);

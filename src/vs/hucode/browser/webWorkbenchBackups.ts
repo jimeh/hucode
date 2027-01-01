@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { coalesce } from '../../base/common/arrays.js';
-import { Limiter, Promises } from '../../base/common/async.js';
+import { Limiter } from '../../base/common/async.js';
 import { Schemas } from '../../base/common/network.js';
 import { joinPath } from '../../base/common/resources.js';
 import { URI } from '../../base/common/uri.js';
@@ -12,8 +11,8 @@ import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from
 	'../../platform/backup/common/backup.js';
 import {
 	FileOperationResult,
+	FileType,
 	IFileService,
-	IFileStat,
 	toFileOperationResult,
 } from '../../platform/files/common/files.js';
 import { getSingleFolderWorkspaceIdentifier } from
@@ -21,24 +20,38 @@ import { getSingleFolderWorkspaceIdentifier } from
 
 const MAX_PARALLEL_LOOKUPS = 5;
 
+/** Which folders have backed-up unsaved edits. */
+export interface IWebFolderBackups {
+	readonly found: ReadonlySet<string>;
+	/** Folders whose backups could not be read, with the reason. */
+	readonly unreadable: ReadonlyMap<string, unknown>;
+}
+
 /**
- * Returns the given folders that have backed-up unsaved edits.
+ * Looks up which of the given folders have backed-up unsaved edits. Rejects
+ * when the list of all backups cannot be read.
  *
  * `BrowserWorkingCopyBackupService` stores a backup as
  * `Backups/<workspace id>/<scheme>/<file>` and leaves empty folders behind when
  * it discards one.
  */
 export async function getWebFoldersWithBackups(
-	fileService: Pick<IFileService, 'resolve'>,
+	fileService: Pick<IFileService, 'getProvider'>,
 	userRoamingDataHome: URI,
 	folderPaths: readonly string[],
 	remoteAuthority: string | undefined
-): Promise<readonly string[]> {
+): Promise<IWebFolderBackups> {
+	const provider = fileService.getProvider(userRoamingDataHome.scheme);
+	if (!provider) {
+		throw new Error(`No file system for ${userRoamingDataHome}`);
+	}
+	// `IFileService.resolve()` returns a folder that it cannot read as empty,
+	// which would hide the unsaved edits in it.
 	const readFolder = async (
 		resource: URI
-	): Promise<readonly IFileStat[]> => {
+	): Promise<readonly [string, FileType][]> => {
 		try {
-			return (await fileService.resolve(resource)).children ?? [];
+			return await provider.readdir(resource);
 		} catch (error) {
 			if (toFileOperationResult(error) ===
 				FileOperationResult.FILE_NOT_FOUND) {
@@ -49,33 +62,40 @@ export async function getWebFoldersWithBackups(
 	};
 
 	const backupsHome = joinPath(userRoamingDataHome, 'Backups');
-	const listed = new Set(
-		(await readFolder(backupsHome)).map(entry => entry.name)
-	);
-	const limiter = new Limiter<string | undefined>(MAX_PARALLEL_LOOKUPS);
+	const listed = new Set((await readFolder(backupsHome))
+		.filter(([, type]) => type & FileType.Directory)
+		.map(([name]) => name));
+	const found = new Set<string>();
+	const unreadable = new Map<string, unknown>();
+	const limiter = new Limiter<void>(MAX_PARALLEL_LOOKUPS);
 	try {
-		// After a failure, wait for the other reads too. Otherwise they would
-		// overlap with those of the next lookup.
-		return coalesce(await Promises.settled(folderPaths.map(async folderPath => {
-			const { id } = getSingleFolderWorkspaceIdentifier(
-				toFolderUri(folderPath, remoteAuthority)
-			);
-			return listed.has(id)
-				? limiter.queue(async () => {
-					for (const scheme of
-						await readFolder(joinPath(backupsHome, id))) {
-						if (scheme.isDirectory &&
-							(await readFolder(scheme.resource)).some(isBackup)) {
-							return folderPath;
+		await Promise.all(folderPaths.map(async folderPath => {
+			try {
+				const { id } = getSingleFolderWorkspaceIdentifier(
+					toFolderUri(folderPath, remoteAuthority)
+				);
+				if (!listed.has(id)) {
+					return;
+				}
+				await limiter.queue(async () => {
+					const backupHome = joinPath(backupsHome, id);
+					for (const [scheme, type] of await readFolder(backupHome)) {
+						if (type & FileType.Directory &&
+							(await readFolder(joinPath(backupHome, scheme)))
+								.some(isBackup)) {
+							found.add(folderPath);
+							return;
 						}
 					}
-					return undefined;
-				})
-				: undefined;
-		})));
+				});
+			} catch (error) {
+				unreadable.set(folderPath, error);
+			}
+		}));
 	} finally {
 		limiter.dispose();
 	}
+	return { found, unreadable };
 }
 
 /**
@@ -95,7 +115,7 @@ function toFolderUri(
 		: URI.parse(folderPath);
 }
 
-function isBackup(entry: IFileStat): boolean {
-	return entry.isFile &&
-		!entry.name.endsWith(WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX);
+function isBackup([name, type]: [string, FileType]): boolean {
+	return (type & FileType.File) !== 0 &&
+		!name.endsWith(WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX);
 }

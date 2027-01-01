@@ -150,6 +150,13 @@ export interface IHucodeShellControllerService {
 		folderPaths: readonly string[]
 	): Promise<readonly string[]>;
 	/**
+	 * Returns the path under which a new window finds the folder's unsaved
+	 * edits. It can differ from the given one in letter case. Returns undefined
+	 * when the folder's row was closed meanwhile, and callers must then not open
+	 * the folder.
+	 */
+	getFolderPathToOpen(folderPath: string): Promise<string | undefined>;
+	/**
 	 * Focuses the hosted workbench of a folder, if any. Callers open the folder
 	 * when this returns false, so it also returns true when the folder's row was
 	 * closed in this window during the lookup.
@@ -259,6 +266,7 @@ export const HUCODE_SHELL_CONTROLLER_REMOTE_MEMBERS = Object.freeze([
 	'onDidChangeState',
 	'getState',
 	'getWorkbenchesWithBackups',
+	'getFolderPathToOpen',
 	'focusHostedWorkspaceByPath',
 	'focusNormalWindowByPath',
 	'openWorkspace',
@@ -356,6 +364,8 @@ export function createHucodeShellControllerClient(
 		getState: () => remote.getState(),
 		getWorkbenchesWithBackups: folderPaths =>
 			remote.getWorkbenchesWithBackups(folderPaths),
+		getFolderPathToOpen: folderPath =>
+			remote.getFolderPathToOpen(folderPath),
 		focusHostedWorkspaceByPath: (path, projectId) =>
 			remote.focusHostedWorkspaceByPath(path, projectId),
 		focusNormalWindowByPath: path => remote.focusNormalWindowByPath(path),
