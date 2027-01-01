@@ -60,6 +60,9 @@ export interface INativeWorkbenchEnvironmentService extends IBrowserWorkbenchEnv
 
 	// --- Editors to --wait
 	readonly filesToWait?: IPathsToWaitFor;
+
+	// --- Hucode
+	readonly hostedWindowGeometry?: INativeWindowConfiguration['hostedWindowGeometry'];
 }
 
 export class NativeWorkbenchEnvironmentService extends AbstractNativeEnvironmentService implements INativeWorkbenchEnvironmentService {
@@ -197,6 +200,9 @@ export class NativeWorkbenchEnvironmentService extends AbstractNativeEnvironment
 	get hostedInstanceId(): string | undefined {
 		return this.configuration.hostedInstanceId;
 	}
+
+	@memoize
+	get hostedWindowGeometry() { return this.configuration.hostedWindowGeometry; }
 
 	constructor(
 		private readonly configuration: INativeWindowConfiguration,

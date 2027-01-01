@@ -667,6 +667,72 @@
 				"blob": "f7c6a4ade5d01965d82eff8a034e5fe30f8e3377"
 			},
 			"testSuites": []
+		},
+		{
+			"path": "src/vs/platform/quickinput/browser/quickInputController.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode centers the quick input of a hosted Omni workbench in the whole window, for its layout, presets, and snapping",
+			"upstream": {
+				"path": "src/vs/platform/quickinput/browser/quickInputController.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "4df130ba702ca615f85d04b5f1df9b27820ab84d"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/browser/layout.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode refreshes the place of a hosted Omni workbench in its window before the main container lays out",
+			"upstream": {
+				"path": "src/vs/workbench/browser/layout.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "c8c2fbadea8e2e3f6abd8882eaac37ae3659c81d"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/browser/parts/editor/modalEditorPart.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode centers the modal editors of a hosted Omni workbench in the whole window, for their layout, snapping, and drop check",
+			"upstream": {
+				"path": "src/vs/workbench/browser/parts/editor/modalEditorPart.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "48fde516cbbd8967fb8fd4d47608be5b1d981e54"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/browser/parts/titlebar/titlebarPart.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode moves the center group of a hosted Omni workbench to the middle of the whole window, on top of the upstream flex layout",
+			"upstream": {
+				"path": "src/vs/workbench/browser/parts/titlebar/titlebarPart.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "c274822a78ac36227bdd5600fddf2c8f16fa7aac"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/contrib/accessibility/browser/accessibleView.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode centers the Accessible View of a hosted Omni workbench in the whole window",
+			"upstream": {
+				"path": "src/vs/workbench/contrib/accessibility/browser/accessibleView.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "adf256aabe736d58358596163a5f0094125dc502"
+			},
+			"testSuites": []
+		},
+		{
+			"path": "src/vs/workbench/contrib/debug/browser/debugToolBar.ts",
+			"kind": "upstream-patch",
+			"reason": "Hucode centers the floating debug toolbar of a hosted Omni workbench in the whole window while it has the default position",
+			"upstream": {
+				"path": "src/vs/workbench/contrib/debug/browser/debugToolBar.ts",
+				"lastSyncedBaseline": "1.151.1",
+				"blob": "712e3d9001b437b459c4301541122edb77426453"
+			},
+			"testSuites": []
 		}
 	]
 }

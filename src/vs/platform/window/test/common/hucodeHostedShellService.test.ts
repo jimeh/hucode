@@ -472,6 +472,19 @@ suite('HucodeHostedShellService', () => {
 			[false]
 		);
 		events.length = 0;
+		const windowGeometry = {
+			windowWidth: 1200,
+			projectsWidth: 300,
+			projectsVisible: true,
+		};
+		emitter.fire({ ...base, windowGeometry });
+		emitter.fire({ ...base, windowGeometry: { ...windowGeometry } });
+		assert.deepStrictEqual(
+			events.map(event =>
+				(event as IHucodeHostedShellState).windowGeometry),
+			[windowGeometry]
+		);
+		events.length = 0;
 		emitter.fire({
 			...base,
 			activeInstanceId: undefined,

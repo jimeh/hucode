@@ -577,7 +577,10 @@ export class HucodeShellMainService extends Disposable
 				Event.any<unknown>(
 					Event.filter(this.onDidChangeWindowState, change =>
 						change.windowId === binding.windowId),
-					controller.onDidChangeOwnerWindowFocus
+					controller.onDidChangeOwnerWindowFocus,
+					// The state is costly to build, so only for its own instance.
+					Event.filter(controller.onDidChangeWindowGeometry,
+						instanceId => instanceId === binding.instanceId)
 				),
 				() => controller.getHostedShellAuthorityState(binding)
 			),

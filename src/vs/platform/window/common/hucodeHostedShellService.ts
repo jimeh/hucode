@@ -19,6 +19,10 @@ import { InstantiationType, registerSingleton } from
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { HucodeHostedShellAction, isHucodeHostedShellAction } from
 	'./hucodeHostedShellActions.js';
+import {
+	areHucodeHostedWindowGeometriesEqual,
+	IHucodeHostedWindowGeometry,
+} from './hucodeHostedWindowGeometry.js';
 import { IRectangle } from './window.js';
 
 /** MessagePort channel exposing the narrow hosted-to-shell capability. */
@@ -295,6 +299,8 @@ export interface IHucodeHostedShellState {
 	 * whichever of them holds the keyboard. Absent while disconnected.
 	 */
 	readonly ownerWindowFocused?: boolean;
+	/** Where this workbench sits in that window. Absent while disconnected. */
+	readonly windowGeometry?: IHucodeHostedWindowGeometry;
 }
 
 /** Canonical state for an unavailable or disconnected hosted capability. */
@@ -387,6 +393,8 @@ export interface IHucodeHostedShellAuthorityState {
 	readonly projectSwitcherCanGoForward: boolean;
 	readonly activeInstanceId?: string;
 	readonly ownerWindowFocused: boolean;
+	/** Geometry of the bound instance's view, where the platform needs it. */
+	readonly windowGeometry?: IHucodeHostedWindowGeometry;
 	readonly instances: readonly IHucodeHostedShellAuthorityInstanceState[];
 	readonly navigationSnapshot?: IHucodeHostedNavigationSnapshot;
 }
@@ -890,6 +898,9 @@ function projectHostedShellState(
 		active: state.activeInstanceId === binding.instanceId,
 		visible: self.visible,
 		ownerWindowFocused: state.ownerWindowFocused,
+		...(state.windowGeometry
+			? { windowGeometry: state.windowGeometry }
+			: {}),
 	};
 }
 
@@ -905,7 +916,8 @@ export function areHucodeHostedShellStatesEqual(
 		a.lifecycleState === b.lifecycleState &&
 		a.active === b.active &&
 		a.visible === b.visible &&
-		a.ownerWindowFocused === b.ownerWindowFocused;
+		a.ownerWindowFocused === b.ownerWindowFocused &&
+		areHucodeHostedWindowGeometriesEqual(a.windowGeometry, b.windowGeometry);
 }
 
 function getBoundSelf(

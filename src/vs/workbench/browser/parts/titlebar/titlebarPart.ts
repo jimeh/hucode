@@ -32,6 +32,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { isHucodeHostedWindowInactive, onDidChangeHucodeHostedWindowActivity } from '../../../services/host/browser/hucodeHostedWindowActivity.js';
 import { WindowTitle } from './windowTitle.js';
 import { CommandCenterControl } from './commandCenterControl.js';
+import { HucodeTitlebarCenter } from './hucodeTitlebarCenter.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar, WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
@@ -285,6 +286,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 	private readonly updateToolBarDisposable = this._register(new DisposableStore());
 	private updateToolBarElement: HTMLElement | undefined;
 	private titleBarToolBarOverflowScheduler!: AnimationFrameScheduler;
+	private hucodeTitlebarCenter: HucodeTitlebarCenter | undefined;
 
 	private globalToolbarMenu: IMenu | undefined;
 	private layoutToolbarMenu: IMenu | undefined;
@@ -518,7 +520,10 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 		this.element = parent;
 		this.rootContainer = append(parent, $('.titlebar-container'));
 		// Measure in the render phase so DOM reads do not force layout during startup.
-		this.titleBarToolBarOverflowScheduler = this._register(new AnimationFrameScheduler(this.rootContainer, () => this.updateTitleBarToolBarOverflow()));
+		this.titleBarToolBarOverflowScheduler = this._register(new AnimationFrameScheduler(this.rootContainer, () => {
+			this.updateTitleBarToolBarOverflow();
+			this.hucodeTitlebarCenter?.layout();
+		}));
 
 		this.leftContent = append(this.rootContainer, $('.titlebar-left'));
 		this.centerContent = append(this.rootContainer, $('.titlebar-center'));
@@ -670,6 +675,10 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 					}
 				}, true /* capture phase to prevent command center from opening */));
 			}
+		}
+
+		if (!this.isAuxiliary) {
+			this.hucodeTitlebarCenter = this._register(new HucodeTitlebarCenter({ left: this.leftContent, center: this.centerContent, right: this.rightContent, centerAdjacentToolbar: this.centerAdjacentToolBarElement }, this.layoutService));
 		}
 
 		this.updateStyles();

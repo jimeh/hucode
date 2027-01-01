@@ -1,0 +1,16 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Hucode contributors. All rights reserved.
+ *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Boxes that CSS centers in the hosted workbench, moved to the center of the
+ * whole Omni window. hucodeWindowCenter.ts sets the attribute and the offset
+ * on the main container while the Projects sidebar takes part of the window.
+ * The box moves, never the scrim or capture area behind it. It stops at the
+ * left edge, and one that is wider than the workbench does not move at all. */
+.monaco-workbench[data-hucode-window-center] .monaco-dialog-modal-block > .dialog-shadow,
+.monaco-workbench[data-hucode-window-center] .onboarding-a-overlay > .onboarding-a-card,
+.monaco-workbench[data-hucode-window-center] .chat-wp-annotator > .chat-wp-annotator-dialog,
+.monaco-workbench[data-hucode-window-center] .screenshot-tool-overlay > .screenshot-tool-hint {
+	translate: min(0px, max(var(--hucode-window-center-offset), calc(50% - 50vw + 8px))) 0;
+}

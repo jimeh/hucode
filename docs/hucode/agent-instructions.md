@@ -933,6 +933,38 @@ human-facing guides rather than replacing them.
   `WebContentsView` bounds when showing or raising its browser views so stale
   window-relative fallback coordinates do not overlay the Omni sidebar.
 
+## Window-Wide Surfaces In A Hosted Workbench
+
+- A hosted workbench is only the right part of its Omni window while Projects
+  is visible. A surface that centers itself across the whole workbench must use
+  `getHucodeCenteredLeft()` from `src/vs/base/browser/hucodeWindowCenter.ts` and
+  keep its own expression for `undefined`, which covers regular and auxiliary
+  windows, the shell, and hidden Projects. A box that CSS centers belongs in
+  `hostedOmniWindowCenter.css`. Move the box there, never its scrim.
+- `layoutService.layout()` refreshes the inset before it lays out or notifies
+  anything. The grid skips parts whose bounds did not change, so a part that
+  depends on the inset must listen to `onDidLayoutMainContainer`.
+- On desktop the inset comes from the DIP snapshot that
+  `ResidentHostedWorkspacesController` publishes before it sets view bounds. The
+  page gets the snapshot and its new width in either order, so
+  `resolveHucodeHostedLeftInset()` matches the two. Do not use `outerWidth`: it
+  changes some frames before `innerWidth` and can include window borders.
+- On serve-web the inset is the left edge of `frameElement`, read at layout,
+  and a `ResizeObserver` corrects a workbench that shows again. To check
+  positions per frame, sample from a new `ResizeObserver` created in the
+  shell's `requestAnimationFrame`, as `omni-window-center-smoke.ts` does. An
+  animation callback or a task can see states that are never painted.
+- Playwright's `click()` scrolls its target into view, which also scrolls the
+  shell's clipped `.split-view-container` grids by a few pixels of sash and
+  moves the iframe. Keyboard input and real clicks do not. Reset that scroll
+  before measuring positions in a serve-web smoke.
+- The quick input stores a center as exactly `0.5`. In a hosted workbench,
+  `centered: false` marks a custom place that only reads as the center.
+- Settings opens as a regular editor under `--enable-smoke-test-driver`. To
+  check modal editors in a running app, launch without that flag and dismiss
+  the shell's notifications first: a toast over the hosted view replaces it
+  with a still image, and its page then paints no frames.
+
 ## Command, Menu, And Clipboard Routing
 
 - Omni shell native menu/action IPC arrives in the shell renderer. Keep

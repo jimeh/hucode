@@ -27,6 +27,8 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import { assertHostedSurfacesKeepWindowCenter } from
+	'./omni-window-center-smoke.ts';
 import {
 	ServiceRegistrationOutputScanner,
 } from './service-registration-smoke.ts';
@@ -1202,6 +1204,12 @@ export async function runLinuxOmniSmoke(
 			true,
 			deadline
 		);
+		await assertHostedSurfacesKeepWindowCenter({
+			shellPage,
+			keyboardPage: hostedPage,
+			surface: hostedPage,
+			timeoutMs: getRemainingTimeout(deadline),
+		});
 		await settleLinuxOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			hostedPage,
