@@ -40,6 +40,16 @@ interface IWindowCenterRecording {
 	/** Left edges that the visible workbench had. */
 	readonly lefts: number[];
 	readonly offCenter: IOffCenterFrame[];
+	/** What the newest frame shows. */
+	latest?: { readonly worktreePath: string; readonly left: number };
+}
+
+/** What a recorded frame has to show. */
+interface IExpectedWebFrame {
+	readonly besideProjects?: boolean;
+	readonly worktreePath?: string;
+	/** Number of recorded frames that it has to come after. */
+	readonly after?: number;
 }
 
 /**
@@ -82,18 +92,26 @@ export async function assertHostedSurfacesKeepWindowCenter(
  * the selected surface was ever off the middle of the window. The shell reads
  * its iframe and its own size in the same frame, so there is no delay to allow
  * for, unlike between the processes of the desktop.
+ *
+ * A slow page may paint nothing between two changes. So `action` has to await
+ * `waitForFrame` for every state that the recording must include.
  */
 export async function assertNoOffCenterWebFrame(
 	page: Page,
 	surface: keyof typeof centeredSurfaces,
 	expectedLefts: 'changes' | 'stays',
-	action: () => Promise<void>
+	timeoutMs: number,
+	action: (
+		waitForFrame: (expected: IExpectedWebFrame) => Promise<void>
+	) => Promise<void>
 ): Promise<void> {
 	await page.evaluate(({ selector, tolerance }) => {
 		interface ITestElement {
 			getBoundingClientRect(): { left: number; width: number };
 		}
 		interface ITestFrame extends ITestElement {
+			/** The path of the worktree. */
+			readonly title: string;
 			readonly contentDocument: {
 				querySelector(selector: string): ITestElement | null;
 			} | null;
@@ -125,6 +143,7 @@ export async function assertNoOffCenterWebFrame(
 					continue;
 				}
 				recording.frames++;
+				recording.latest = { worktreePath: frame.title, left: bounds.left };
 				if (!recording.lefts.includes(bounds.left)) {
 					recording.lefts.push(bounds.left);
 				}
@@ -153,20 +172,22 @@ export async function assertNoOffCenterWebFrame(
 		shell.requestAnimationFrame(record);
 	}, { selector: centeredSurfaces[surface], tolerance: centerTolerance });
 
-	await action();
-	const recording = await page.evaluate(() => new Promise<
-		IWindowCenterRecording | undefined
-	>(resolve => {
+	const waitForFrame = (expected: IExpectedWebFrame) =>
+		waitForRecordedWebFrame(page, expected, timeoutMs);
+	await waitForFrame({});
+	await action(waitForFrame);
+	// One more frame, in case the surface moves late.
+	await waitForFrame({
+		after: (await readWindowCenterRecording(page))?.frames,
+	});
+	const recording = await page.evaluate(() => {
 		const shell = globalThis as unknown as {
-			requestAnimationFrame(callback: () => void): void;
 			hucodeWindowCenterRecording?: IWindowCenterRecording;
 		};
-		// The frame that shows the result of the action has to be in it.
-		shell.requestAnimationFrame(() => shell.requestAnimationFrame(() => {
-			resolve(shell.hucodeWindowCenterRecording);
-			delete shell.hucodeWindowCenterRecording;
-		}));
-	}));
+		const recording = shell.hucodeWindowCenterRecording;
+		delete shell.hucodeWindowCenterRecording;
+		return recording;
+	});
 
 	const leftsAsExpected = expectedLefts === 'changes'
 		? (recording?.lefts.length ?? 0) > 1
@@ -177,6 +198,44 @@ export async function assertNoOffCenterWebFrame(
 			`frame, observed ${JSON.stringify(recording)}`
 		);
 	}
+}
+
+/** Waits until the newest recorded frame is as expected. */
+async function waitForRecordedWebFrame(
+	page: Page,
+	expected: IExpectedWebFrame,
+	timeoutMs: number
+): Promise<void> {
+	try {
+		await page.waitForFunction(({ expected, tolerance }) => {
+			const recording = (globalThis as unknown as {
+				readonly hucodeWindowCenterRecording?: IWindowCenterRecording;
+			}).hucodeWindowCenterRecording;
+			const latest = recording?.latest;
+			return latest !== undefined &&
+				recording!.frames > (expected.after ?? 0) &&
+				(expected.besideProjects === undefined ||
+					expected.besideProjects === latest.left > tolerance) &&
+				(expected.worktreePath === undefined ||
+					expected.worktreePath === latest.worktreePath);
+		}, { expected, tolerance: centerTolerance }, { timeout: timeoutMs });
+	} catch (error) {
+		const recording = await readWindowCenterRecording(page)
+			.catch(() => undefined);
+		throw new Error(
+			`Failed to record a frame with ${JSON.stringify(expected)}; ` +
+			`last observed ${JSON.stringify(recording)}`,
+			{ cause: error }
+		);
+	}
+}
+
+function readWindowCenterRecording(
+	page: Page
+): Promise<IWindowCenterRecording | undefined> {
+	return page.evaluate(() => (globalThis as unknown as {
+		readonly hucodeWindowCenterRecording?: IWindowCenterRecording;
+	}).hucodeWindowCenterRecording);
 }
 
 /** Hides or shows Projects without moving the keyboard focus. */
