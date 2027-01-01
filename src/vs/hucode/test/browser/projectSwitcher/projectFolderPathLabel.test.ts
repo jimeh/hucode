@@ -82,10 +82,12 @@ suite('ProjectFolderPathLabel', () => {
 		assert.deepStrictEqual({
 			inWindowsBrowser,
 			inPosixBrowser: label('posix', ...windows),
+			unc: label('windows', '//server/share/repo'),
 			desktop: label(undefined, ...posix),
 		}, {
 			inWindowsBrowser: ['~/src/repo', '/srv/repo'],
 			inPosixBrowser: ['C:\\src\\repo', 'C:\\src\\repo'],
+			unc: ['server/share/repo'],
 			desktop: ['~/src/repo', '/srv/repo'],
 		});
 	});

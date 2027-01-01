@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isEqual } from '../../../base/common/extpath.js';
+import { hasDriveLetter, isEqual } from '../../../base/common/extpath.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
 import { isLinux, isWeb, isWindows } from '../../../base/common/platform.js';
@@ -125,8 +125,11 @@ export function getProjectFolderPathLabel(
 	path: string,
 	browserSystem = isWeb ? (isWindows ? 'windows' : 'posix') : undefined
 ): string {
-	const serverSystem = isWindowsFolderPath(path) ? 'windows' : 'posix';
-	return browserSystem && browserSystem !== serverSystem
+	const hasDrive = hasDriveLetter(path, true);
+	const serverSystem = hasDrive ? 'windows' : 'posix';
+	// The label of a remote folder leaves out the host of a UNC path.
+	const isUncPath = !hasDrive && isWindowsFolderPath(path);
+	return browserSystem && browserSystem !== serverSystem && !isUncPath
 		? labelService.getUriLabel(
 			URI.from({
 				scheme: Schemas.vscodeRemote,

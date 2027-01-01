@@ -76,7 +76,9 @@ suite('ProjectFolderPath', () => {
 	});
 
 	test('keeps the path of a POSIX server folder, also with a backslash or a colon', () => {
-		const paths = ['/home/me/repo', '/home/me/a\\b', '/home/me/c:\\repo', '/'];
+		const paths = [
+			'/home/me/repo', '/home/me/a\\b', '/home/me/c:\\repo', '/\\repo', '/',
+		];
 		deepStrictEqual(paths.map(toServerFolderUriPath), paths);
 	});
 });

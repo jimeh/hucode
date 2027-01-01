@@ -14,7 +14,7 @@ import { URI } from '../../../base/common/uri.js';
  * with `/`, as Git does.
  */
 export function isWindowsFolderPath(path: string): boolean {
-	return hasDriveLetter(path, true) || /^[\\/]{2}/.test(path);
+	return hasDriveLetter(path, true) || /^(?:\\\\|\/\/)/.test(path);
 }
 
 /**
