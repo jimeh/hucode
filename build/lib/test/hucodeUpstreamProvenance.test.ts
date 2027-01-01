@@ -286,6 +286,14 @@ suite('Hucode upstream provenance', () => {
 			'src/vs/workbench/services/workspaces/electron-browser/'
 				+ 'workspaceEditingService.ts',
 		];
+		const hostedWindowCenterPaths = [
+			'src/vs/platform/quickinput/browser/quickInputController.ts',
+			'src/vs/workbench/browser/layout.ts',
+			'src/vs/workbench/browser/parts/editor/modalEditorPart.ts',
+			'src/vs/workbench/browser/parts/titlebar/titlebarPart.ts',
+			'src/vs/workbench/contrib/accessibility/browser/accessibleView.ts',
+			'src/vs/workbench/contrib/debug/browser/debugToolBar.ts',
+		];
 		const expectedPaths = [
 			'src/vs/base/parts/ipc/electron-main/ipc.electron.ts',
 			'src/vs/base/parts/storage/common/storage.ts',
@@ -319,6 +327,7 @@ suite('Hucode upstream provenance', () => {
 				+ 'extensionEnablementService.ts',
 			'src/vs/workbench/services/storage/browser/storageService.ts',
 			...hostedUnsavedEditsPaths,
+			...hostedWindowCenterPaths,
 		].sort();
 		const expectedBaselineByPath = new Map<string, string>([
 			['src/vs/base/parts/ipc/electron-main/ipc.electron.ts', '1.151.1'],
@@ -354,6 +363,8 @@ suite('Hucode upstream provenance', () => {
 			],
 			['src/vs/workbench/services/storage/browser/storageService.ts', '1.142.0'],
 			...hostedUnsavedEditsPaths.map((path): [string, string] =>
+				[path, '1.151.1']),
+			...hostedWindowCenterPaths.map((path): [string, string] =>
 				[path, '1.151.1']),
 		]);
 

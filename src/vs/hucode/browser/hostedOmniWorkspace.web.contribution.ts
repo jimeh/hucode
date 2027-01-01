@@ -64,6 +64,7 @@ import { notifyHucodeHostedOperationOutcome } from
 import { openHucodeFilesRequest } from
 	'../../workbench/browser/hucodeOpenFilesRequest.js';
 import './hostedOmniWebShellService.js';
+import './hostedOmniWebWindowCenter.contribution.js';
 import './projectManager/webProjectManagerService.js';
 import './hostedOmniWorkspace.contribution.js';
 

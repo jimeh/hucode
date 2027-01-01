@@ -108,6 +108,7 @@ class TestWebContents extends EventEmitter {
 	private destroyed = false;
 	private focused = false;
 	private processId: number;
+	zoomFactor = 1;
 	/** Everything sent to the renderer except liveness pings. */
 	readonly sent: { channel: string; request: unknown }[] = [];
 	readonly pings: IHostedWorkbenchPing[] = [];
@@ -172,7 +173,7 @@ class TestWebContents extends EventEmitter {
 	}
 
 	getZoomFactor(): number {
-		return 1;
+		return this.zoomFactor;
 	}
 
 	focus(): void {
@@ -6028,6 +6029,162 @@ suite('ResidentHostedWorkspacesController', () => {
 		window.win!.emit('focus');
 
 		assert.deepStrictEqual(reported, [true, false, true]);
+	});
+
+	suite('window geometry', () => {
+		const geometryIn = (
+			fixture: ReturnType<typeof createController>,
+			index: number
+		) => (fixture.protocolMainService.objectUrls[index]
+			.value as INativeWindowConfiguration).hostedWindowGeometry;
+
+		test('reaches the affected workbench before its bounds and only when it changes',
+			async () => {
+				const fixture = createController();
+				const { controller, viewFactory } = fixture;
+				controller.layout({ x: 300, y: 0, width: 900, height: 800 });
+				const alpha = createWorktree('alpha');
+				await controller.openAdmittedWorkspace(alpha, 'alpha');
+				controller.notifyHostedWorkspaceReady('instance-1');
+				await controller.openAdmittedWorkspace(
+					createWorktree('bravo'), 'bravo');
+				controller.notifyHostedWorkspaceReady('instance-2');
+				const alphaBinding = controller.acquireHostedShellBinding(1)!;
+				const bravoBinding = controller.acquireHostedShellBinding(2)!;
+				// The state sent with a geometry must project like the full one.
+				const geometryOf = (binding: typeof alphaBinding) => {
+					const { navigationSnapshot, instances, ...full } =
+						controller.getHostedShellAuthorityState(binding);
+					assert.ok(navigationSnapshot);
+					assert.deepStrictEqual(
+						controller.getHostedShellSelfState(binding),
+						{
+							...full,
+							instances: instances.filter(({ instanceId }) =>
+								instanceId === binding.instanceId),
+						}
+					);
+					return full.windowGeometry;
+				};
+
+				const events: [string, unknown][] = [];
+				disposables.add(controller.onDidChangeWindowGeometry(id => {
+					// The view must not have its new bounds yet.
+					const view = viewFactory.views[id === 'instance-1' ? 0 : 1];
+					events.push([id, view.boundsCalls.at(-1)?.x]);
+				}));
+				controller.layout({ x: 400, y: 0, width: 800, height: 800 });
+				controller.layout({ x: 400, y: 0, width: 800, height: 800 });
+				// Only the height changes, which moves nothing sideways.
+				controller.layout({ x: 400, y: 0, width: 800, height: 700 });
+				const afterDrag = {
+					alpha: geometryOf(alphaBinding),
+					bravo: geometryOf(bravoBinding),
+				};
+				controller.setProjectsSidebarVisible(false);
+				const afterHide = geometryOf(bravoBinding);
+				await controller.openAdmittedWorkspace(alpha, 'alpha');
+
+				assert.deepStrictEqual({
+					events, afterDrag, afterHide,
+					alphaAfterActivation: geometryOf(alphaBinding),
+				}, {
+					events: [
+						['instance-2', 300],
+						['instance-2', 400],
+						['instance-1', 300],
+					],
+					afterDrag: {
+						alpha: {
+							windowWidth: 1200,
+							projectsWidth: 300,
+							projectsVisible: true,
+						},
+						bravo: {
+							windowWidth: 1200,
+							projectsWidth: 400,
+							projectsVisible: true,
+						},
+					},
+					afterHide: {
+						windowWidth: 1200,
+						projectsWidth: 400,
+						projectsVisible: false,
+					},
+					alphaAfterActivation: {
+						windowWidth: 1200,
+						projectsWidth: 400,
+						projectsVisible: false,
+					},
+				});
+			}
+		);
+
+		test('is in the configuration of a page that loads or reloads',
+			async () => {
+				const fixture = createController();
+				const { controller } = fixture;
+				await controller.openAdmittedWorkspace(
+					createWorktree('alpha'), 'alpha');
+				// The shell has not laid out yet.
+				const unmeasured = geometryIn(fixture, 0);
+				controller.layout({ x: 300, y: 0, width: 900, height: 800 });
+				const loading = geometryIn(fixture, 0);
+				controller.notifyHostedWorkspaceReady('instance-1');
+				controller.setProjectsSidebarVisible(false);
+				await controller.reloadWorkspace();
+
+				assert.deepStrictEqual({
+					unmeasured,
+					loading,
+					reloaded: geometryIn(fixture, 0),
+				}, {
+					unmeasured: { windowWidth: 1200, projectsVisible: true },
+					loading: {
+						windowWidth: 1200,
+						projectsWidth: 300,
+						projectsVisible: true,
+					},
+					reloaded: {
+						windowWidth: 1200,
+						projectsWidth: 300,
+						projectsVisible: false,
+					},
+				});
+			}
+		);
+
+		test('is in DIPs when the shell is zoomed', async () => {
+			const fixture = createController();
+			const { controller, viewFactory, window } = fixture;
+			(window.win!.webContents as unknown as TestWebContents)
+				.zoomFactor = 1.25;
+			await controller.openAdmittedWorkspace(
+				createWorktree('alpha'), 'alpha');
+			controller.notifyHostedWorkspaceReady('instance-1');
+			// 1200 by 800 DIPs are 960 by 640 pixels of the shell.
+			controller.layout({ x: 240, y: 0, width: 720, height: 640 });
+			const shown = geometryIn(fixture, 0);
+			controller.setProjectsSidebarVisible(false);
+
+			assert.deepStrictEqual({
+				shown,
+				hidden: geometryIn(fixture, 0),
+				hiddenBounds: viewFactory.views[0].boundsCalls.at(-1),
+			}, {
+				shown: {
+					windowWidth: 1200,
+					projectsWidth: 300,
+					projectsVisible: true,
+				},
+				hidden: {
+					windowWidth: 1200,
+					projectsWidth: 300,
+					projectsVisible: false,
+				},
+				hiddenBounds: { x: 0, y: 0, width: 1200, height: 800 },
+			});
+		});
 	});
 
 	test('hosted shell bindings are sender-bound and generation-scoped',

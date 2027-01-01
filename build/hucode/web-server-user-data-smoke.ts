@@ -36,6 +36,11 @@ import {
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
 import {
+	assertHostedSurfacesKeepWindowCenter,
+	assertNoOffCenterWebFrame,
+	toggleProjectsSidebarKeepingFocus,
+} from './omni-window-center-smoke.ts';
+import {
 	findServiceRegistrationErrors,
 	isServiceRegistrationError,
 } from './service-registration-smoke.ts';
@@ -272,6 +277,13 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			page,
 			true,
 			commandTimeout(deadline)
+		);
+		await assertHostedWindowCenter(
+			page,
+			hostedFrame,
+			alphaPath,
+			bravoPath,
+			deadline
 		);
 
 		await runHostedWorkbenchSmokeCommand(
@@ -627,6 +639,62 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 	if (failure) {
 		throw failure;
 	}
+}
+
+/**
+ * Checks where Alpha and Bravo show window-wide surfaces. Expects both loaded
+ * with Alpha active beside the Projects sidebar, and leaves them that way.
+ */
+async function assertHostedWindowCenter(
+	page: Page,
+	alphaFrame: Frame,
+	alphaPath: string,
+	bravoPath: string,
+	deadline: number
+): Promise<void> {
+	await assertHostedSurfacesKeepWindowCenter({
+		shellPage: page,
+		keyboardPage: page,
+		surface: alphaFrame,
+		timeoutMs: commandTimeout(deadline),
+	});
+
+	await page.keyboard.press('Control+Shift+P');
+	await alphaFrame.locator('.quick-input-widget').last().waitFor({
+		state: 'visible',
+		timeout: commandTimeout(deadline),
+	});
+	await assertNoOffCenterWebFrame(page, 'quickInput', 'changes', async () => {
+		await toggleProjectsSidebarKeepingFocus(
+			page, false, commandTimeout(deadline));
+		await toggleProjectsSidebarKeepingFocus(
+			page, true, commandTimeout(deadline));
+	});
+	await page.keyboard.press('Escape');
+
+	// Bravo was last laid out beside Projects, and shows again without it.
+	await toggleProjectsSidebarKeepingFocus(
+		page, false, commandTimeout(deadline));
+	const switchTo = async (label: 'Alpha' | 'Bravo', worktreePath: string) =>
+		assertNoOffCenterWebFrame(page, 'titleBar', 'stays', async () => {
+			await openWorkspaceThroughSmokeDriver(page, worktreePath, deadline);
+			await waitForWebWorkbenchState(page, deadline, [
+				{
+					label: 'Alpha',
+					state: label === 'Alpha' ? 'active' : 'loaded',
+					active: label === 'Alpha',
+				},
+				{
+					label: 'Bravo',
+					state: label === 'Bravo' ? 'active' : 'loaded',
+					active: label === 'Bravo',
+				},
+			]);
+		});
+	await switchTo('Bravo', bravoPath);
+	await toggleProjectsSidebarKeepingFocus(
+		page, true, commandTimeout(deadline));
+	await switchTo('Alpha', alphaPath);
 }
 
 /**

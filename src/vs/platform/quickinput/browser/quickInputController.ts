@@ -40,6 +40,7 @@ import { QuickInputTreeController } from './tree/quickInputTreeController.js';
 import { QuickTree } from './tree/quickTree.js';
 import { AnchorAlignment, AnchorPosition, IRect, layout2d } from '../../../base/common/layout.js';
 import { getAnchorRect, IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
+import { getHucodeQuickInputLeft, HucodeQuickInputPlaceMemory, IHucodeQuickInputPlace, isHucodeQuickInputKeptCentered, toHucodeQuickInputPlace } from './hucodeQuickInputCenter.js';
 
 const $ = dom.$;
 
@@ -51,9 +52,8 @@ const QUICK_INPUT_OVERLAY_CLASS = 'quick-input-widget-overlay';
 const QUICK_INPUT_CLOSE_ANIMATION_DURATION = 150;
 const QUICK_INPUT_MOTION_ANCESTOR_CLASSES = ['modern-ui', 'monaco-enable-motion'];
 
-type QuickInputViewState = {
+type QuickInputViewState = IHucodeQuickInputPlace & {
 	readonly top?: number;
-	readonly left?: number;
 };
 
 type QuickInputOverlayLayoutCorrection = {
@@ -431,7 +431,8 @@ export class QuickInputController extends Disposable {
 				this.viewState = {
 					...this.viewState,
 					top: dndViewState.top,
-					left: dndViewState.left
+					left: dndViewState.left,
+					centered: dndViewState.centered
 				};
 			} else {
 				// Reset position/size
@@ -1117,7 +1118,7 @@ export class QuickInputController extends Disposable {
 				style.height = '';
 			} else {
 				style.top = `${this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset}px`;
-				style.left = `${Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
+				style.left = `${getHucodeQuickInputLeft(this._container, this.dimension!.width, width, this.viewState) ?? Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
 				style.right = '';
 				style.bottom = '';
 				style.height = '';
@@ -1249,7 +1250,9 @@ export class QuickInputController extends Disposable {
 export interface IQuickInputControllerHost extends ILayoutService { }
 
 class QuickInputDragAndDropController extends Disposable {
-	readonly dndViewState = observableValue<{ top?: number; left?: number; done: boolean } | undefined>(this, undefined);
+	readonly dndViewState = observableValue<(QuickInputViewState & { done: boolean }) | undefined>(this, undefined);
+
+	private readonly _hucodePlaceMemory = new HucodeQuickInputPlaceMemory<QuickInputViewState & { done: boolean }>();
 
 	private _enabled = true;
 
@@ -1299,14 +1302,16 @@ class QuickInputDragAndDropController extends Disposable {
 			return;
 		}
 
-		const state = this.dndViewState.get();
+		const current = this.dndViewState.get();
+		const state = current && this._hucodePlaceMemory.restore(this._container, current);
 		const dragAreaRect = this._quickInputContainer.getBoundingClientRect();
 		if (state?.top !== undefined && state?.left !== undefined) {
 			const a = Math.round(state.left * 1e2) / 1e2;
 			const b = dimension.width;
 			const c = dragAreaRect.width;
 			const d = a * b - c / 2;
-			this._layout(state.top * dimension.height, d);
+			this._layout(state.top * dimension.height, d, isHucodeQuickInputKeptCentered(this._container, state));
+			this._hucodePlaceMemory.remember(state, this.dndViewState.get()!);
 		}
 	}
 
@@ -1324,14 +1329,14 @@ class QuickInputDragAndDropController extends Disposable {
 		if (alignment === 'top') {
 			this.dndViewState.set({
 				top: this._getTopSnapValue() / this._container.clientHeight,
-				left: (this._getCenterXSnapValue() + (this._quickInputContainer.clientWidth / 2)) / this._container.clientWidth,
+				...toHucodeQuickInputPlace(this._container, (this._getCenterXSnapValue() + (this._quickInputContainer.clientWidth / 2)) / this._container.clientWidth, true),
 				done
 			}, undefined);
 			this._setAlignmentState('top');
 		} else if (alignment === 'center') {
 			this.dndViewState.set({
 				top: this._getCenterYSnapValue() / this._container.clientHeight,
-				left: (this._getCenterXSnapValue() + (this._quickInputContainer.clientWidth / 2)) / this._container.clientWidth,
+				...toHucodeQuickInputPlace(this._container, (this._getCenterXSnapValue() + (this._quickInputContainer.clientWidth / 2)) / this._container.clientWidth, true),
 				done
 			}, undefined);
 			this._setAlignmentState('center');
@@ -1404,7 +1409,7 @@ class QuickInputDragAndDropController extends Disposable {
 				if (isMovingQuickInput) {
 					// Save position
 					const state = this.dndViewState.get();
-					this.dndViewState.set({ top: state?.top, left: state?.left, done: true }, undefined);
+					this.dndViewState.set({ ...state, done: true }, undefined);
 				}
 
 				// Dispose listeners
@@ -1414,7 +1419,7 @@ class QuickInputDragAndDropController extends Disposable {
 		}));
 	}
 
-	private _layout(topCoordinate: number, leftCoordinate: number) {
+	private _layout(topCoordinate: number, leftCoordinate: number, keptCentered?: boolean) {
 		const snapCoordinateYTop = this._getTopSnapValue();
 		const snapCoordinateY = this._getCenterYSnapValue();
 		const snapCoordinateX = this._getCenterXSnapValue();
@@ -1437,7 +1442,7 @@ class QuickInputDragAndDropController extends Disposable {
 
 		// Make sure the quick input is not moved outside the container
 		leftCoordinate = Math.max(0, Math.min(leftCoordinate, this._container.clientWidth - this._quickInputContainer.clientWidth));
-		const snappingToCenterX = Math.abs(leftCoordinate - snapCoordinateX) < this._snapThreshold;
+		const snappingToCenterX = keptCentered ?? Math.abs(leftCoordinate - snapCoordinateX) < this._snapThreshold;
 		leftCoordinate = snappingToCenterX ? snapCoordinateX : leftCoordinate;
 
 		const b = this._container.clientWidth;
@@ -1445,7 +1450,7 @@ class QuickInputDragAndDropController extends Disposable {
 		const d = leftCoordinate;
 		const left = (d + c / 2) / b;
 
-		this.dndViewState.set({ top, left, done: false }, undefined);
+		this.dndViewState.set({ top, ...toHucodeQuickInputPlace(this._container, left, snappingToCenterX), done: false }, undefined);
 		if (snappingToCenterX) {
 			if (snappingToTop) {
 				this._setAlignmentState('top');
@@ -1467,6 +1472,6 @@ class QuickInputDragAndDropController extends Disposable {
 	}
 
 	private _getCenterXSnapValue() {
-		return Math.round(this._container.clientWidth / 2) - Math.round(this._quickInputContainer.clientWidth / 2);
+		return getHucodeQuickInputLeft(this._container, this._container.clientWidth, this._quickInputContainer.clientWidth) ?? Math.round(this._container.clientWidth / 2) - Math.round(this._quickInputContainer.clientWidth / 2);
 	}
 }

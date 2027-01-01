@@ -1527,6 +1527,7 @@
 	"sizes": [
 		"--hucode-migration-gutter",
 		"--hucode-omni-section-indent-adjustment",
+		"--hucode-window-center-offset",
 		"--segmented-icon-toggle-cell-radius",
 		"--segmented-icon-toggle-cell-width",
 		"--segmented-icon-toggle-height",

@@ -42,6 +42,7 @@ import { ResourceLabel } from '../../labels.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { getHucodeCenteredLeft } from '../../../../base/browser/hucodeWindowCenter.js';
 import { localize } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { CLOSE_MODAL_EDITOR_COMMAND_ID, MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID, MOVE_MODAL_EDITOR_TO_WINDOW_COMMAND_ID, NAVIGATE_MODAL_EDITOR_NEXT_COMMAND_ID, NAVIGATE_MODAL_EDITOR_PREVIOUS_COMMAND_ID, TOGGLE_MODAL_EDITOR_MAXIMIZED_COMMAND_ID, TOGGLE_MODAL_EDITOR_SIDEBAR_COMMAND_ID } from './editorCommands.js';
@@ -751,7 +752,7 @@ export class ModalEditorPart {
 				let newTop = Math.max(minTop, Math.min(maxTop, startTop + (moveEvent.clientY - startY)));
 
 				// Snap to center position when close
-				const centerLeft = (containerDimension.width - dialogWidth) / 2;
+				const centerLeft = getHucodeCenteredLeft(this.layoutService.mainContainer, containerDimension.width, dialogWidth) ?? (containerDimension.width - dialogWidth) / 2;
 				const centerTop = Math.max(titleBarOffset, (containerDimension.height - dialogHeight) / 2);
 
 				if (Math.abs(newLeft - centerLeft) < MODAL_SNAP_THRESHOLD && Math.abs(newTop - centerTop) < MODAL_SNAP_THRESHOLD) {
@@ -777,7 +778,7 @@ export class ModalEditorPart {
 					// Check if snapped to center — if so, clear custom position
 					const containerDimension = this.layoutService.mainContainerDimension;
 					const titleBarOffset = this.layoutService.mainContainerOffset.top;
-					const centerLeft = (containerDimension.width - resizableElement.size.width) / 2;
+					const centerLeft = getHucodeCenteredLeft(this.layoutService.mainContainer, containerDimension.width, resizableElement.size.width) ?? (containerDimension.width - resizableElement.size.width) / 2;
 					const centerTop = Math.max(titleBarOffset, (containerDimension.height - resizableElement.size.height) / 2);
 
 					if (Math.abs(currentLeft - centerLeft) < 1 && Math.abs(currentTop - centerTop) < 1) {
@@ -986,7 +987,7 @@ export class ModalEditorPart {
 				resizableElement.domNode.style.left = `${clampedLeft}px`;
 				resizableElement.domNode.style.top = `${clampedTop}px`;
 			} else {
-				const left = (containerDimension.width - width) / 2;
+				const left = (editorPart.maximized ? undefined : getHucodeCenteredLeft(this.layoutService.mainContainer, containerDimension.width, width)) ?? (containerDimension.width - width) / 2;
 				const top = Math.max(titleBarOffset, (containerDimension.height - height) / 2); // center in full window, but clamp to stay below the title bar
 				resizableElement.domNode.style.left = `${left}px`;
 				resizableElement.domNode.style.top = `${top}px`;

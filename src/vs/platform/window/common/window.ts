@@ -19,6 +19,7 @@ import { PolicyDefinition, PolicyValue } from '../../policy/common/policy.js';
 import { IPartsSplash } from '../../theme/common/themeService.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
+import { IHucodeHostedWindowGeometry } from './hucodeHostedWindowGeometry.js';
 
 export const WindowMinimumSize = {
 	WIDTH: 400,
@@ -730,6 +731,7 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	isHostedOmniWorkspace?: boolean;
 	hostedWebContentsId?: number;
 	hostedInstanceId?: string;
+	hostedWindowGeometry?: IHucodeHostedWindowGeometry;
 	omniActiveWorktreePath?: string;
 	omniResidentWorkspaces?: readonly IOmniWorkspaceRestoreEntry[];
 	omniRetainedWorkbenches?: readonly IOmniRetainedWorkbench[];

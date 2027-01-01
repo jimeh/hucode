@@ -10,6 +10,7 @@
 // WorkbenchHostService depend on these registrations in every window kind.
 import '../../platform/projectManager/electron-browser/projectManagerService.js';
 import '../../workbench/electron-browser/hucodeConfiguration.contribution.js';
+import './hostedOmniDesktopWindowCenter.contribution.js';
 import './hostedShellServiceAdapter.js';
 import './hostedWorkbenchLiveness.contribution.js';
 import './hucodeClipboardService.js';

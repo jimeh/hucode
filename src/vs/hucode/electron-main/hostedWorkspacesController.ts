@@ -55,6 +55,10 @@ import {
 	getHucodeHostedShellAction,
 } from '../../platform/window/common/hucodeHostedShellActions.js';
 import {
+	areHucodeHostedWindowGeometriesEqual,
+	IHucodeHostedWindowGeometry,
+} from '../../platform/window/common/hucodeHostedWindowGeometry.js';
+import {
 	HucodeHostedShellOperationOutcome,
 	IHucodeHostedFocusSelfOptions,
 	IHucodeHostedNavigationRequest,
@@ -286,6 +290,10 @@ interface IHostedWorkbenchInstance {
 	 */
 	connectedDocumentGeneration?: number;
 	appliedBounds?: IRectangle;
+	/** What {@link configObjectUrl} answers a page that loads now. */
+	configuration?: INativeWindowConfiguration;
+	/** Where the view sits in the window, as last published to its page. */
+	windowGeometry?: IHucodeHostedWindowGeometry;
 	/**
 	 * Workspace identifier from the stat behind the latest hosted
 	 * configuration, recorded at attach and configuration refresh.
@@ -377,6 +385,10 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	readonly onDidChangeOwnerWindowFocus =
 		this._onDidChangeOwnerWindowFocus.event;
 	private ownerWindowFocused = false;
+	/** Fires with the ID of the only instance whose geometry changed. */
+	private readonly _onDidChangeWindowGeometry =
+		this._register(new Emitter<string>());
+	readonly onDidChangeWindowGeometry = this._onDidChangeWindowGeometry.event;
 
 	private readonly hostedWorkspaces: HostedWorkspaceStateModel<
 		IHostedWorkbenchInstance
@@ -395,6 +407,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	private bounds: IRectangle = { x: 0, y: 0, width: 0, height: 0 };
 	private projectsSidebarOffset: Pick<IRectangle, 'x' | 'y'> | undefined;
+	/**
+	 * Left edge in DIPs of the last view laid out beside the visible Projects
+	 * sidebar.
+	 */
+	private appliedProjectsWidth: number | undefined;
 	private restored = false;
 	/**
 	 * Whether the instance maps hold everything that the restore list in the
@@ -658,12 +675,46 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			projectSwitcherCanGoForward: state.projectSwitcherCanGoForward,
 			activeInstanceId: state.activeInstanceId,
 			ownerWindowFocused: this.ownerWindowFocused,
+			windowGeometry: bindingIsCurrent ? instance.windowGeometry : undefined,
 			instances: state.instances.map(candidate => ({
 				instanceId: candidate.instanceId,
 				state: candidate.state,
 				visible: candidate.visible,
 			})),
 			navigationSnapshot: createHucodeHostedNavigationSnapshot(state, isLinux),
+		};
+	}
+
+	/**
+	 * The authority state without other workbenches and navigation, whose cost
+	 * grows with the workbenches of the window.
+	 */
+	getHostedShellSelfState(
+		binding: IHucodeHostedShellBinding
+	): IHucodeHostedShellAuthorityState {
+		const instance = this.instancesById.get(binding.instanceId);
+		const current = instance &&
+			this.isCurrentHostedShellBinding(instance, binding)
+			? instance
+			: undefined;
+		return {
+			connectionGeneration: current?.connectionGeneration ?? -1,
+			disposed: !current,
+			projectsSidebarVisible: this.projectsSidebarVisible,
+			projectSwitcherCanGoBack:
+				this.hostedWorkspaces.projectSwitcherCanGoBack,
+			projectSwitcherCanGoForward:
+				this.hostedWorkspaces.projectSwitcherCanGoForward,
+			activeInstanceId: this.activeInstanceId,
+			ownerWindowFocused: this.ownerWindowFocused,
+			windowGeometry: current?.windowGeometry,
+			instances: current
+				? [{
+					instanceId: current.instanceId,
+					state: current.state,
+					visible: current.visible,
+				}]
+				: [],
 		};
 	}
 
@@ -1064,6 +1115,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			width: Math.round(bounds.width * zoomFactor),
 			height: Math.round(bounds.height * zoomFactor),
 		};
+		// Before the bounds, so that the page more often knows its new place by
+		// the time it gets its new size. It handles the other order too.
+		this.publishWindowGeometry(instance, appliedBounds);
 		if (instance.appliedBounds &&
 			instance.appliedBounds.x === appliedBounds.x &&
 			instance.appliedBounds.y === appliedBounds.y &&
@@ -1073,6 +1127,62 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 		instance.view.setBounds(appliedBounds);
 		instance.appliedBounds = appliedBounds;
+	}
+
+	/** Tells one page where its view with `appliedBounds` sits in the window. */
+	private publishWindowGeometry(
+		instance: IHostedWorkbenchInstance,
+		appliedBounds: IRectangle
+	): void {
+		if (
+			appliedBounds.width > 0 &&
+			appliedBounds.x > 0 &&
+			this.projectsSidebarVisible
+		) {
+			this.appliedProjectsWidth = appliedBounds.x;
+		}
+		const windowGeometry = this.toWindowGeometry(appliedBounds);
+		if (areHucodeHostedWindowGeometriesEqual(
+			instance.windowGeometry,
+			windowGeometry
+		)) {
+			return;
+		}
+		instance.windowGeometry = windowGeometry;
+		// A page that loads now has no connection yet, only its configuration.
+		if (instance.configuration) {
+			this.updateHostedConfiguration(instance, {
+				...instance.configuration,
+				hostedWindowGeometry: windowGeometry,
+			});
+		}
+		this._onDidChangeWindowGeometry.fire(instance.instanceId);
+	}
+
+	/**
+	 * Before the shell has laid out, views have no size. The window's content
+	 * then stands in for the right edge, which every view reaches.
+	 */
+	private toWindowGeometry(
+		appliedBounds: IRectangle | undefined
+	): IHucodeHostedWindowGeometry {
+		return {
+			windowWidth: appliedBounds && appliedBounds.width > 0
+				? appliedBounds.x + appliedBounds.width
+				: this.window.win?.getContentBounds().width ?? 0,
+			...(this.appliedProjectsWidth === undefined
+				? {}
+				: { projectsWidth: this.appliedProjectsWidth }),
+			projectsVisible: this.projectsSidebarVisible,
+		};
+	}
+
+	private updateHostedConfiguration(
+		instance: IHostedWorkbenchInstance,
+		configuration: INativeWindowConfiguration
+	): void {
+		instance.configuration = configuration;
+		instance.configObjectUrl?.update(configuration);
 	}
 
 	private expandActiveInstanceToWindowLeft(): void {
@@ -1085,13 +1195,17 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			return;
 		}
 
+		// The shell measures in its CSS pixels, the window in DIPs.
 		const contentBounds = this.window.win.getContentBounds();
+		const zoomFactor = this.window.win.webContents.getZoomFactor();
+		const contentWidth = contentBounds.width / zoomFactor;
+		const contentHeight = contentBounds.height / zoomFactor;
 		const width = this.bounds.width > 0
-			? Math.max(this.bounds.x + this.bounds.width, contentBounds.width)
-			: contentBounds.width;
+			? Math.max(this.bounds.x + this.bounds.width, contentWidth)
+			: contentWidth;
 		const height = this.bounds.height > 0
-			? Math.max(this.bounds.height, contentBounds.height)
-			: contentBounds.height;
+			? Math.max(this.bounds.height, contentHeight)
+			: contentHeight;
 
 		this.setInstanceBounds(activeInstance, {
 			x: 0,
@@ -3045,7 +3159,8 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		const webContents = view.webContents;
 		const webContentsId = webContents.id;
 
-		configObjectUrl.update(
+		this.updateHostedConfiguration(
+			instance,
 			this.createHostedConfiguration(
 				instance,
 				webContentsId,
@@ -3276,6 +3391,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			);
 		}
 		instance.workspace = workspace;
+		instance.windowGeometry = this.toWindowGeometry(instance.appliedBounds);
 
 		return {
 			...baseConfig,
@@ -3300,6 +3416,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			isHostedOmniWorkspace: true,
 			hostedWebContentsId,
 			hostedInstanceId: instance.instanceId,
+			hostedWindowGeometry: instance.windowGeometry,
 			omniActiveWorktreePath: undefined,
 			omniResidentWorkspaces: undefined,
 			omniRetainedWorkbenches: undefined,
@@ -3822,6 +3939,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			() => {
 				instance.configObjectUrl?.dispose();
 				instance.configObjectUrl = undefined;
+				instance.configuration = undefined;
 			},
 		];
 	}
@@ -4414,7 +4532,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		) {
 			return undefined;
 		}
-		configObjectUrl.update(this.createHostedConfiguration(
+		this.updateHostedConfiguration(instance, this.createHostedConfiguration(
 			instance,
 			webContents.id,
 			workspaceFolderStat
