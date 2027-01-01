@@ -685,6 +685,39 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		};
 	}
 
+	/**
+	 * The authority state without other workbenches and navigation, whose cost
+	 * grows with the workbenches of the window.
+	 */
+	getHostedShellSelfState(
+		binding: IHucodeHostedShellBinding
+	): IHucodeHostedShellAuthorityState {
+		const instance = this.instancesById.get(binding.instanceId);
+		const current = instance &&
+			this.isCurrentHostedShellBinding(instance, binding)
+			? instance
+			: undefined;
+		return {
+			connectionGeneration: current?.connectionGeneration ?? -1,
+			disposed: !current,
+			projectsSidebarVisible: this.projectsSidebarVisible,
+			projectSwitcherCanGoBack:
+				this.hostedWorkspaces.projectSwitcherCanGoBack,
+			projectSwitcherCanGoForward:
+				this.hostedWorkspaces.projectSwitcherCanGoForward,
+			activeInstanceId: this.activeInstanceId,
+			ownerWindowFocused: this.ownerWindowFocused,
+			windowGeometry: current?.windowGeometry,
+			instances: current
+				? [{
+					instanceId: current.instanceId,
+					state: current.state,
+					visible: current.visible,
+				}]
+				: [],
+		};
+	}
+
 	private toExternalInstance(
 		instance: IHostedWorkbenchInstance
 	): IHucodeHostedWorkbenchInstance {
@@ -1101,7 +1134,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance: IHostedWorkbenchInstance,
 		appliedBounds: IRectangle
 	): void {
-		if (appliedBounds.width > 0 && this.projectsSidebarVisible) {
+		if (
+			appliedBounds.width > 0 &&
+			appliedBounds.x > 0 &&
+			this.projectsSidebarVisible
+		) {
 			this.appliedProjectsWidth = appliedBounds.x;
 		}
 		const windowGeometry = this.toWindowGeometry(appliedBounds);

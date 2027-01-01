@@ -573,16 +573,22 @@ export class HucodeShellMainService extends Disposable
 		binding: IHucodeHostedShellBinding
 	): IHucodeHostedShellService {
 		const delegate: IHucodeHostedShellDelegate = {
-			onDidChangeState: Event.map(
-				Event.any<unknown>(
-					Event.filter(this.onDidChangeWindowState, change =>
-						change.windowId === binding.windowId),
-					controller.onDidChangeOwnerWindowFocus,
-					// The state is costly to build, so only for its own instance.
-					Event.filter(controller.onDidChangeWindowGeometry,
-						instanceId => instanceId === binding.instanceId)
+			onDidChangeState: Event.any(
+				Event.map(
+					Event.any<unknown>(
+						Event.filter(this.onDidChangeWindowState, change =>
+							change.windowId === binding.windowId),
+						controller.onDidChangeOwnerWindowFocus
+					),
+					() => controller.getHostedShellAuthorityState(binding)
 				),
-				() => controller.getHostedShellAuthorityState(binding)
+				// Comes with every frame of a resize, so for its own instance
+				// only and without reading any other workbench.
+				Event.map(
+					Event.filter(controller.onDidChangeWindowGeometry,
+						instanceId => instanceId === binding.instanceId),
+					() => controller.getHostedShellSelfState(binding)
+				)
 			),
 			getState: async () =>
 				controller.getHostedShellAuthorityState(binding),

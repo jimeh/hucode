@@ -54,6 +54,11 @@ export function getHucodeWindowLeftInset(): number {
 	return leftInset;
 }
 
+/** Whether this page is such a page, whatever its inset is now. */
+export function isHucodeWindowCenterInstalled(): boolean {
+	return source !== undefined;
+}
+
 /** Whether `container` is the main container of such a page. */
 export function isHucodeWindowCenterContainer(container: HTMLElement): boolean {
 	return source?.container === container;

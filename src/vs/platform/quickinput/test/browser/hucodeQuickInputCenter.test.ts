@@ -39,6 +39,7 @@ const HEIGHT = 800;
 const TITLE_BAR_HEIGHT = 35;
 /** The quick input is 600px wide in every container of these tests. */
 const WIDGET_WIDTH = 600;
+const AUXILIARY_WIDTH = 1200;
 
 interface IViewState {
 	readonly top?: number;
@@ -64,6 +65,16 @@ suite('HucodeQuickInputCenter', () => {
 			store.add(installHucodeWindowCenter({ container, readLeftInset: () => inset }));
 		}
 
+		// The widget only moves between documents, so this needs its own.
+		const auxiliaryFrame = mainWindow.document.createElement('iframe');
+		auxiliaryFrame.style.cssText = `position: fixed; left: 0; top: 0; width: ${AUXILIARY_WIDTH}px; height: ${HEIGHT}px; border: 0;`;
+		mainWindow.document.body.appendChild(auxiliaryFrame);
+		store.add(toDisposable(() => auxiliaryFrame.remove()));
+		const auxiliaryContainer = auxiliaryFrame.contentDocument!.createElement('div');
+		auxiliaryContainer.style.cssText = `position: fixed; left: 0; top: 0; width: ${AUXILIARY_WIDTH}px; height: ${HEIGHT}px;`;
+		auxiliaryFrame.contentDocument!.body.appendChild(auxiliaryContainer);
+		let activeContainer = container;
+
 		const onDidLayoutContainer = store.add(new Emitter<{ container: HTMLElement; dimension: { width: number; height: number } }>());
 		const storageService = store.add(new InMemoryStorageService());
 		if (viewState) {
@@ -78,8 +89,8 @@ suite('HucodeQuickInputCenter', () => {
 		instantiationService.stub(ILayoutService, {
 			_serviceBrand: undefined,
 			mainContainer: container,
-			activeContainer: container,
-			get activeContainerDimension() { return { width, height: HEIGHT }; },
+			get activeContainer() { return activeContainer; },
+			get activeContainerDimension() { return { width: activeContainer === container ? width : AUXILIARY_WIDTH, height: HEIGHT }; },
 			activeContainerOffset: { top: TITLE_BAR_HEIGHT, quickPickTop: TITLE_BAR_HEIGHT },
 			onDidLayoutContainer: onDidLayoutContainer.event,
 			getContainer: () => container,
@@ -124,9 +135,13 @@ suite('HucodeQuickInputCenter', () => {
 			onDidLayoutContainer.fire({ container, dimension: { width, height: HEIGHT } });
 		};
 		layout();
-		const picker = store.add(controller.createQuickPick());
-		picker.title = 'Title';
-		picker.show();
+		const show = () => {
+			const picker = store.add(controller.createQuickPick());
+			picker.title = 'Title';
+			picker.show();
+			return picker;
+		};
+		let picker = show();
 
 		const widget = container.querySelector<HTMLElement>('.quick-input-widget')!;
 		const title = container.querySelector<HTMLElement>('.quick-input-titlebar')!;
@@ -146,6 +161,12 @@ suite('HucodeQuickInputCenter', () => {
 				inset = newInset;
 				size();
 				layout();
+			},
+			/** Shows the quick input again, in an auxiliary window or the main one. */
+			showIn: (where: 'auxiliary' | 'main') => {
+				picker.hide();
+				activeContainer = where === 'main' ? container : auxiliaryContainer;
+				picker = show();
 			},
 			/** Drags the widget until its left edge is at `left`. */
 			drag: (left: number, top = 200) => {
@@ -229,6 +250,47 @@ suite('HucodeQuickInputCenter', () => {
 			lefts: [340, 300, 340],
 			stored: { top: 0.25, left: 0.4 },
 		});
+	});
+
+	test('showing it in an auxiliary window keeps the place for the workbench', () => {
+		const places = [
+			{ top: 0.25, left: 0.5, centered: false as const },
+			// Within the snap distance of the auxiliary window's center.
+			{ top: 0.25, left: 0.49 },
+			{ top: 0.25, left: 0.5 },
+		].map(viewState => {
+			const fixture = create(true, viewState);
+			const before = fixture.left();
+			fixture.showIn('auxiliary');
+			const auxiliary = fixture.left();
+			fixture.showIn('main');
+			return { before, auxiliary, after: fixture.left() };
+		});
+		const moved = create(true, { top: 0.25, left: 0.5, centered: false });
+		moved.showIn('auxiliary');
+		moved.controller.setAlignment('center');
+		moved.showIn('main');
+
+		assert.deepStrictEqual({ places, moved: moved.left() }, {
+			places: [
+				{ before: 500, auxiliary: 300, after: 500 },
+				{ before: 484, auxiliary: 300, after: 484 },
+				{ before: 350, auxiliary: 300, after: 350 },
+			],
+			moved: 350,
+		});
+	});
+
+	test('a place that a narrow workbench clamps comes back when there is room', () => {
+		const fixture = create(true, { top: 0.25, left: 0.8 });
+		const before = fixture.left();
+		fixture.resize(1000, 300);
+		const clamped = fixture.left();
+		fixture.resize(1600, 300);
+		assert.deepStrictEqual(
+			{ before, clamped, after: fixture.left() },
+			{ before: 980, clamped: 400, after: 980 }
+		);
 	});
 
 	test('a double click centers it again', () => {

@@ -6051,9 +6051,21 @@ suite('ResidentHostedWorkspacesController', () => {
 				controller.notifyHostedWorkspaceReady('instance-2');
 				const alphaBinding = controller.acquireHostedShellBinding(1)!;
 				const bravoBinding = controller.acquireHostedShellBinding(2)!;
-				const geometryOf = (binding: typeof alphaBinding) =>
-					controller.getHostedShellAuthorityState(binding)
-						.windowGeometry;
+				// The state sent with a geometry must project like the full one.
+				const geometryOf = (binding: typeof alphaBinding) => {
+					const { navigationSnapshot, instances, ...full } =
+						controller.getHostedShellAuthorityState(binding);
+					assert.ok(navigationSnapshot);
+					assert.deepStrictEqual(
+						controller.getHostedShellSelfState(binding),
+						{
+							...full,
+							instances: instances.filter(({ instanceId }) =>
+								instanceId === binding.instanceId),
+						}
+					);
+					return full.windowGeometry;
+				};
 
 				const events: [string, unknown][] = [];
 				disposables.add(controller.onDidChangeWindowGeometry(id => {

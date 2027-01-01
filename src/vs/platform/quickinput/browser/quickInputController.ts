@@ -40,7 +40,7 @@ import { QuickInputTreeController } from './tree/quickInputTreeController.js';
 import { QuickTree } from './tree/quickTree.js';
 import { AnchorAlignment, AnchorPosition, IRect, layout2d } from '../../../base/common/layout.js';
 import { getAnchorRect, IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
-import { getHucodeQuickInputLeft, IHucodeQuickInputPlace, isHucodeQuickInputKeptCentered, toHucodeQuickInputPlace } from './hucodeQuickInputCenter.js';
+import { getHucodeQuickInputLeft, HucodeQuickInputPlaceMemory, IHucodeQuickInputPlace, isHucodeQuickInputKeptCentered, toHucodeQuickInputPlace } from './hucodeQuickInputCenter.js';
 
 const $ = dom.$;
 
@@ -1252,6 +1252,8 @@ export interface IQuickInputControllerHost extends ILayoutService { }
 class QuickInputDragAndDropController extends Disposable {
 	readonly dndViewState = observableValue<(QuickInputViewState & { done: boolean }) | undefined>(this, undefined);
 
+	private readonly _hucodePlaceMemory = new HucodeQuickInputPlaceMemory<QuickInputViewState & { done: boolean }>();
+
 	private _enabled = true;
 
 	private readonly _snapThreshold = 20;
@@ -1300,7 +1302,8 @@ class QuickInputDragAndDropController extends Disposable {
 			return;
 		}
 
-		const state = this.dndViewState.get();
+		const current = this.dndViewState.get();
+		const state = current && this._hucodePlaceMemory.restore(current);
 		const dragAreaRect = this._quickInputContainer.getBoundingClientRect();
 		if (state?.top !== undefined && state?.left !== undefined) {
 			const a = Math.round(state.left * 1e2) / 1e2;
@@ -1308,6 +1311,7 @@ class QuickInputDragAndDropController extends Disposable {
 			const c = dragAreaRect.width;
 			const d = a * b - c / 2;
 			this._layout(state.top * dimension.height, d, isHucodeQuickInputKeptCentered(this._container, state));
+			this._hucodePlaceMemory.remember(state, this.dndViewState.get()!);
 		}
 	}
 

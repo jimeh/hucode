@@ -6,6 +6,7 @@
 import {
 	getHucodeCenteredLeft,
 	isHucodeWindowCenterContainer,
+	isHucodeWindowCenterInstalled,
 } from '../../../base/browser/hucodeWindowCenter.js';
 
 /** Horizontal place of the quick input, as stored with its view state. */
@@ -58,6 +59,34 @@ export function isHucodeQuickInputKeptCentered(
 	return isHucodeWindowCenterContainer(container)
 		? isCentered(place)
 		: undefined;
+}
+
+/**
+ * Remembers the place that the user chose while layouts show the quick input
+ * elsewhere. A hosted workbench and its auxiliary windows share one widget and
+ * one place. Without this, a layout in an auxiliary window, which snaps and
+ * clamps like upstream does, would replace the place for the workbench as well.
+ */
+export class HucodeQuickInputPlaceMemory<T extends IHucodeQuickInputPlace> {
+	private memory: {
+		readonly chosen: IHucodeQuickInputPlace;
+		readonly laidOut: T;
+	} | undefined;
+
+	/** Returns the state to lay out: `state`, in the place the user chose. */
+	restore(state: T): T {
+		// Any other state comes from a drag, preset, or reset.
+		return this.memory?.laidOut === state
+			? { ...state, ...this.memory.chosen }
+			: state;
+	}
+
+	/** Remembers the place of `chosen`, which a layout turned into `laidOut`. */
+	remember({ left, centered }: T, laidOut: T): void {
+		this.memory = isHucodeWindowCenterInstalled()
+			? { chosen: { left, centered }, laidOut }
+			: undefined;
+	}
 }
 
 /** Returns the place to store for a quick input with its middle at `left`. */
