@@ -73,7 +73,10 @@ import { getSingleFolderWorkspaceIdentifier } from
 	'../../platform/workspaces/node/workspaces.js';
 import { ISingleFolderWorkspaceIdentifier } from
 	'../../platform/workspace/common/workspace.js';
-import { getProjectManagerPathComparisonKey } from
+import {
+	getProjectManagerPathComparisonKey,
+	projectManagerPathsEqual,
+} from
 	'../../platform/projectManager/common/projectManagerState.js';
 import { ProjectCatalogSnapshot } from
 	'../../platform/projectManager/common/projectManager.js';
@@ -1476,7 +1479,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		]));
 		const isPersistedActive = (worktreePath: string) =>
 			configuredActiveWorktreePath !== undefined &&
-			pathsEqualForRestore(configuredActiveWorktreePath, worktreePath);
+			pathsEqual(configuredActiveWorktreePath, worktreePath);
 		const restoreCandidates: IHucodeHostedRestoreCandidate[] = [
 			...retainedRecords.map(({ record, worktreePath }) => ({
 				path: worktreePath,
@@ -1544,8 +1547,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			candidates,
 			configuredActiveWorktreePath,
 			restorePolicy,
-			(a, b) => getProjectManagerPathComparisonKey(a, isLinux) ===
-				getProjectManagerPathComparisonKey(b, isLinux)
+			pathsEqual
 		);
 		const activeWorktreePath = plan.eager[0]?.worktreePath;
 		this.traceRestore(
@@ -2207,7 +2209,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	): Promise<IHucodeHostedWorkbenchInstance | undefined> {
 		await this.openAdmittedWorkspace(worktreePath, projectId);
 		return this.getState().instances.find(instance =>
-			instance.worktreePath === worktreePath && (
+			pathsEqual(instance.worktreePath, worktreePath) && (
 				instance.state === 'loading' ||
 				instance.state === 'loaded' ||
 				instance.state === 'active'
@@ -2773,7 +2775,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		await this.openAdmittedWorkspace(worktreePath, projectId);
 
 		const instance = this.getActiveInstance();
-		if (!instance || instance.worktreePath !== worktreePath) {
+		if (!instance || !pathsEqual(instance.worktreePath, worktreePath)) {
 			return false;
 		}
 
@@ -5006,7 +5008,6 @@ export class ResidentHostedWorkspacesController extends Disposable {
 	}
 }
 
-function pathsEqualForRestore(left: string, right: string): boolean {
-	return getProjectManagerPathComparisonKey(left, isLinux) ===
-		getProjectManagerPathComparisonKey(right, isLinux);
+function pathsEqual(left: string, right: string): boolean {
+	return projectManagerPathsEqual(left, right, isLinux);
 }

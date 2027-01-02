@@ -11,7 +11,6 @@ import { VSBuffer } from '../../base/common/buffer.js';
 import { DeferredPromise } from '../../base/common/async.js';
 import { CancellationToken } from '../../base/common/cancellation.js';
 import { Emitter, Event } from '../../base/common/event.js';
-import { isEqual } from '../../base/common/extpath.js';
 import {
 	Disposable,
 	DisposableMap,
@@ -46,7 +45,10 @@ import { IProjectManagerMainService } from
 	'../../platform/projectManager/electron-main/projectManager.js';
 import { ProjectCatalogSnapshot } from
 	'../../platform/projectManager/common/projectManager.js';
-import { getProjectManagerPathComparisonKey } from
+import {
+	getProjectManagerPathComparisonKey,
+	projectManagerPathsEqual,
+} from
 	'../../platform/projectManager/common/projectManagerState.js';
 import { isSingleFolderWorkspaceIdentifier } from
 	'../../platform/workspace/common/workspace.js';
@@ -2254,7 +2256,10 @@ export class HucodeShellMainService extends Disposable
 			candidates,
 			source,
 			resolvePath,
-			{ pathsEqual: (left, right) => isEqual(left, right, !isLinux) }
+			{
+				pathsEqual: (left, right) =>
+					projectManagerPathsEqual(left, right, isLinux),
+			}
 		);
 	}
 

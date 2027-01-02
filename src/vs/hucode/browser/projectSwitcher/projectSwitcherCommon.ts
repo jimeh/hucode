@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { hasDriveLetter, isEqual } from '../../../base/common/extpath.js';
+import { hasDriveLetter } from '../../../base/common/extpath.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
 import { isLinux, isWeb, isWindows } from '../../../base/common/platform.js';
@@ -99,17 +99,16 @@ export function isFolderPathCaseSensitive(
 /** Returns whether two paths are the same folder on the system that holds it. */
 export type FolderPathComparer = (pathA: string, pathB: string) => boolean;
 
-/** Creates the comparer for project, worktree and workbench folder paths. */
+/**
+ * Creates the comparer for project, worktree and workbench folder paths. It
+ * compares them like the shell and the project manager do.
+ */
 export function createFolderPathComparer(
 	environmentService: IWorkbenchEnvironmentService
 ): FolderPathComparer {
 	const isCaseSensitive = isFolderPathCaseSensitive(environmentService);
-	// The server and the web shell compare lowercased paths. `isEqual()` treats
-	// a few non-ASCII letters differently.
-	return getWebOptions(environmentService)
-		? (pathA, pathB) =>
-			projectManagerPathsEqual(pathA, pathB, isCaseSensitive)
-		: (pathA, pathB) => isEqual(pathA, pathB, !isCaseSensitive);
+	return (pathA, pathB) =>
+		projectManagerPathsEqual(pathA, pathB, isCaseSensitive);
 }
 
 /**
