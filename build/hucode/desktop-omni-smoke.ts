@@ -68,7 +68,7 @@ const smokeArtifactRoot = path.join(
 	'hucode-smoke-artifacts'
 );
 
-type LinuxOmniTemporaryRootRemover = (
+type DesktopOmniTemporaryRootRemover = (
 	temporaryRoot: string,
 	options: {
 		readonly recursive: true;
@@ -78,8 +78,8 @@ type LinuxOmniTemporaryRootRemover = (
 	}
 ) => Promise<void>;
 
-type LinuxOmniWorkbenchLabel = typeof workbenchLabels[number];
-const linuxOmniWorkbenchStates = [
+type DesktopOmniWorkbenchLabel = typeof workbenchLabels[number];
+const desktopOmniWorkbenchStates = [
 	'restore-pending',
 	'loading',
 	'active',
@@ -89,18 +89,18 @@ const linuxOmniWorkbenchStates = [
 	'missing',
 	'crashed',
 ] as const;
-type LinuxOmniWorkbenchState = typeof linuxOmniWorkbenchStates[number];
-const linuxOmniWorkbenchStateSet = new Set<string>(
-	linuxOmniWorkbenchStates
+type DesktopOmniWorkbenchState = typeof desktopOmniWorkbenchStates[number];
+const desktopOmniWorkbenchStateSet = new Set<string>(
+	desktopOmniWorkbenchStates
 );
 
-function isLinuxOmniWorkbenchState(
+function isDesktopOmniWorkbenchState(
 	value: string
-): value is LinuxOmniWorkbenchState {
-	return linuxOmniWorkbenchStateSet.has(value);
+): value is DesktopOmniWorkbenchState {
+	return desktopOmniWorkbenchStateSet.has(value);
 }
 
-interface ILinuxOmniResolvedConfiguration {
+interface IDesktopOmniResolvedConfiguration {
 	readonly isOmniWindow?: boolean;
 	readonly isHostedOmniWorkspace?: boolean;
 	readonly hostedInstanceId?: string;
@@ -115,10 +115,10 @@ interface ILinuxOmniResolvedConfiguration {
 /**
  * Serializable renderer information used to classify CDP targets.
  */
-export interface ILinuxOmniTargetCandidate {
+export interface IDesktopOmniTargetCandidate {
 	readonly targetId?: string;
 	readonly url: string;
-	readonly configuration?: ILinuxOmniResolvedConfiguration;
+	readonly configuration?: IDesktopOmniResolvedConfiguration;
 	readonly configurationError?: string;
 	readonly crashed?: boolean;
 }
@@ -126,7 +126,7 @@ export interface ILinuxOmniTargetCandidate {
 /**
  * One live hosted workbench found through its resolved renderer configuration.
  */
-export interface ILinuxOmniWorkbenchTarget {
+export interface IDesktopOmniWorkbenchTarget {
 	readonly targetId?: string;
 	readonly url: string;
 	readonly worktreePath: string;
@@ -136,19 +136,19 @@ export interface ILinuxOmniWorkbenchTarget {
 /**
  * Strictly classified Omni renderer inventory.
  */
-export interface ILinuxOmniTargetInventory {
+export interface IDesktopOmniTargetInventory {
 	readonly shellUrl: string;
 	readonly shellTargetId?: string;
-	readonly workbenches: readonly ILinuxOmniWorkbenchTarget[];
+	readonly workbenches: readonly IDesktopOmniWorkbenchTarget[];
 	readonly crashedRendererUrls: readonly string[];
 }
 
 /**
  * One Projects row observed during the lifecycle smoke test.
  */
-export interface ILinuxOmniWorkbenchRow {
+export interface IDesktopOmniWorkbenchRow {
 	readonly label: string;
-	readonly state: LinuxOmniWorkbenchState;
+	readonly state: DesktopOmniWorkbenchState;
 	readonly active: boolean;
 	readonly ariaLabel?: string;
 }
@@ -156,8 +156,8 @@ export interface ILinuxOmniWorkbenchRow {
 /**
  * Observable shell and target state at one lifecycle phase.
  */
-export interface ILinuxOmniLifecycleObservation {
-	readonly rows: readonly ILinuxOmniWorkbenchRow[];
+export interface IDesktopOmniLifecycleObservation {
+	readonly rows: readonly IDesktopOmniWorkbenchRow[];
 	readonly targetPaths: readonly string[];
 	readonly shellResponsive: boolean;
 	readonly crashedRendererCount: number;
@@ -166,9 +166,9 @@ export interface ILinuxOmniLifecycleObservation {
 /**
  * One Projects row expected during the lifecycle smoke test.
  */
-export interface ILinuxOmniExpectedWorkbenchRow {
+export interface IDesktopOmniExpectedWorkbenchRow {
 	readonly label: string;
-	readonly state: LinuxOmniWorkbenchState;
+	readonly state: DesktopOmniWorkbenchState;
 	readonly active: boolean;
 	readonly ariaDescription: string;
 	/**
@@ -181,8 +181,8 @@ export interface ILinuxOmniExpectedWorkbenchRow {
 /**
  * Expected observable shell and target state at one lifecycle phase.
  */
-export interface ILinuxOmniLifecycleExpectation {
-	readonly rows: readonly ILinuxOmniExpectedWorkbenchRow[];
+export interface IDesktopOmniLifecycleExpectation {
+	readonly rows: readonly IDesktopOmniExpectedWorkbenchRow[];
 	readonly targetPaths: readonly string[];
 	readonly crashedRendererCount: number;
 }
@@ -190,7 +190,7 @@ export interface ILinuxOmniLifecycleExpectation {
 /**
  * Deterministic persisted state and settings for the lifecycle scenario.
  */
-export interface ILinuxOmniSmokeFixture {
+export interface IDesktopOmniSmokeFixture {
 	readonly storage: {
 		readonly windowsState: object;
 	};
@@ -200,7 +200,7 @@ export interface ILinuxOmniSmokeFixture {
 /**
  * Named phases emitted in diagnostics by the packaged lifecycle smoke.
  */
-export const linuxOmniLifecyclePhases = [
+export const desktopOmniLifecyclePhases = [
 	'initial restore',
 	'switch to Bravo',
 	'switch to Alpha',
@@ -228,19 +228,19 @@ export const linuxOmniLifecyclePhases = [
 	'cancel quit from hidden Bravo',
 ] as const;
 
-type LinuxOmniLifecyclePhase = typeof linuxOmniLifecyclePhases[number];
+type DesktopOmniLifecyclePhase = typeof desktopOmniLifecyclePhases[number];
 
 /**
  * Expected UI and renderer inventory for every observable lifecycle phase.
  */
-export function createLinuxOmniLifecycleExpectations(
+export function createDesktopOmniLifecycleExpectations(
 	alphaPath: string,
 	bravoPath: string
 ): Readonly<Partial<Record<
-	LinuxOmniLifecyclePhase,
-	ILinuxOmniLifecycleExpectation
+	DesktopOmniLifecyclePhase,
+	IDesktopOmniLifecycleExpectation
 >>> {
-	const alphaActiveBravoLoaded: ILinuxOmniLifecycleExpectation = {
+	const alphaActiveBravoLoaded: IDesktopOmniLifecycleExpectation = {
 		rows: [
 			{
 				label: 'Alpha',
@@ -262,7 +262,7 @@ export function createLinuxOmniLifecycleExpectations(
 	};
 	const createAlphaActiveBravoUnloaded = (
 		alphaUnsavedEdits?: 'reported'
-	): ILinuxOmniLifecycleExpectation => ({
+	): IDesktopOmniLifecycleExpectation => ({
 		rows: [
 			{
 				label: 'Alpha', state: 'active', active: true,
@@ -599,21 +599,21 @@ export function createLinuxOmniLifecycleExpectations(
 	};
 }
 
-interface ILinuxOmniLaunch {
+interface IDesktopOmniLaunch {
 	readonly browser: Browser;
 	readonly child: ChildProcess;
 	readonly getSpawnError: () => Error | undefined;
 }
 
-interface ILinuxOmniRuntimeInventory {
-	readonly inventory: ILinuxOmniTargetInventory;
+interface IDesktopOmniRuntimeInventory {
+	readonly inventory: IDesktopOmniTargetInventory;
 	readonly pagesByTargetId: ReadonlyMap<string, Page>;
 }
 
 /**
- * Parsed command-line options for the packaged Linux Omni lifecycle smoke.
+ * Parsed command-line options for the packaged Omni lifecycle smoke.
  */
-export interface ILinuxOmniSmokeOptions {
+export interface IDesktopOmniSmokeOptions {
 	readonly executablePath: string;
 	readonly timeoutMs: number;
 }
@@ -621,18 +621,18 @@ export interface ILinuxOmniSmokeOptions {
 /**
  * Renderer counts observed through the packaged application's CDP endpoint.
  */
-export interface ILinuxOmniRendererSummary {
+export interface IDesktopOmniRendererSummary {
 	readonly rendererUrls: readonly string[];
 	readonly applicationRendererCount: number;
 	readonly omniRendererCount: number;
 }
 
 /**
- * Parses the packaged Linux Omni lifecycle smoke command line.
+ * Parses the packaged Omni lifecycle smoke command line.
  */
-export function parseLinuxOmniSmokeOptions(
+export function parseDesktopOmniSmokeOptions(
 	args: readonly string[]
-): ILinuxOmniSmokeOptions {
+): IDesktopOmniSmokeOptions {
 	let executablePath: string | undefined;
 	let timeoutMs = defaultTimeoutMs;
 
@@ -672,7 +672,7 @@ export function parseLinuxOmniSmokeOptions(
 /**
  * Builds arguments for an isolated packaged Hucode lifecycle with CDP enabled.
  */
-export function buildLinuxOmniSmokeArguments(
+export function buildDesktopOmniSmokeArguments(
 	userDataDir: string,
 	extensionsDir: string,
 	remoteDebuggingPort: number
@@ -695,13 +695,13 @@ export function buildLinuxOmniSmokeArguments(
  * Creates the direct FileStorage payload and user settings for two retained
  * arbitrary-folder workbenches.
  */
-export function createLinuxOmniSmokeFixture(
+export function createDesktopOmniSmokeFixture(
 	alphaPath: string,
 	bravoPath: string
-): ILinuxOmniSmokeFixture {
+): IDesktopOmniSmokeFixture {
 	const createRetainedWorkbench = (
 		id: string,
-		label: LinuxOmniWorkbenchLabel,
+		label: DesktopOmniWorkbenchLabel,
 		worktreePath: string,
 		order: number,
 		lastActiveAt: number
@@ -761,13 +761,13 @@ export function createLinuxOmniSmokeFixture(
 /**
  * Classifies application targets by their resolved sandbox configuration.
  */
-export function classifyLinuxOmniTargets(
-	candidates: readonly ILinuxOmniTargetCandidate[],
+export function classifyDesktopOmniTargets(
+	candidates: readonly IDesktopOmniTargetCandidate[],
 	expectedWorktreePaths: readonly string[]
-): ILinuxOmniTargetInventory {
+): IDesktopOmniTargetInventory {
 	const expectedPaths = new Set(expectedWorktreePaths.map(normalizeSmokePath));
-	const shellCandidates: ILinuxOmniTargetCandidate[] = [];
-	const workbenches: ILinuxOmniWorkbenchTarget[] = [];
+	const shellCandidates: IDesktopOmniTargetCandidate[] = [];
+	const workbenches: IDesktopOmniWorkbenchTarget[] = [];
 	const crashedRendererUrls: string[] = [];
 
 	for (const candidate of candidates) {
@@ -863,13 +863,13 @@ export function classifyLinuxOmniTargets(
 /**
  * Verifies exact visible lifecycle state without depending on renderer order.
  */
-export function assertLinuxOmniLifecycleObservation(
-	phase: LinuxOmniLifecyclePhase,
-	observation: ILinuxOmniLifecycleObservation,
-	expectation: ILinuxOmniLifecycleExpectation
+export function assertDesktopOmniLifecycleObservation(
+	phase: DesktopOmniLifecyclePhase,
+	observation: IDesktopOmniLifecycleObservation,
+	expectation: IDesktopOmniLifecycleExpectation
 ): void {
 	const normalizeRows = (rows: readonly Pick<
-		ILinuxOmniWorkbenchRow,
+		IDesktopOmniWorkbenchRow,
 		'label' | 'state' | 'active'
 	>[]) =>
 		[...rows]
@@ -934,7 +934,7 @@ export function assertLinuxOmniLifecycleObservation(
 
 /** Returns how the accessible name of a row ends. */
 function getUnsavedEditsEnding(
-	unsavedEdits: ILinuxOmniExpectedWorkbenchRow['unsavedEdits']
+	unsavedEdits: IDesktopOmniExpectedWorkbenchRow['unsavedEdits']
 ): string {
 	switch (unsavedEdits) {
 		case 'reported': return ', unsaved edits';
@@ -946,8 +946,8 @@ function getUnsavedEditsEnding(
 /**
  * Formats an application exit with the lifecycle phase that observed it.
  */
-export function formatLinuxOmniUnexpectedExit(
-	phase: LinuxOmniLifecyclePhase,
+export function formatDesktopOmniUnexpectedExit(
+	phase: DesktopOmniLifecyclePhase,
 	exitCode: number | null,
 	signalCode: NodeJS.Signals | null
 ): string {
@@ -960,9 +960,9 @@ export function formatLinuxOmniUnexpectedExit(
 /**
  * Summarizes Hucode application renderer URLs exposed through CDP.
  */
-export function summarizeLinuxOmniRenderers(
+export function summarizeDesktopOmniRenderers(
 	rendererUrls: readonly string[]
-): ILinuxOmniRendererSummary {
+): IDesktopOmniRendererSummary {
 	const relevantRendererUrls = rendererUrls.filter(url =>
 		!/^(?:chrome-)?devtools:\/\//.test(url)
 	);
@@ -981,7 +981,7 @@ export function summarizeLinuxOmniRenderers(
 /**
  * Allocates a fair portion of the remaining timeout to one CDP bind attempt.
  */
-export function getLinuxOmniLaunchAttemptDeadline(
+export function getDesktopOmniLaunchAttemptDeadline(
 	deadline: number,
 	now: number,
 	attemptsRemaining: number
@@ -993,27 +993,27 @@ export function getLinuxOmniLaunchAttemptDeadline(
 }
 
 /**
- * Runs the packaged Linux Omni hosted-workbench lifecycle scenario.
+ * Runs the packaged Omni hosted-workbench lifecycle scenario.
  */
-export async function runLinuxOmniSmoke(
-	options: ILinuxOmniSmokeOptions
-): Promise<ILinuxOmniRendererSummary> {
+export async function runDesktopOmniSmoke(
+	options: IDesktopOmniSmokeOptions
+): Promise<IDesktopOmniRendererSummary> {
 	if (process.platform !== 'linux') {
 		throw new Error('The packaged Omni lifecycle smoke test requires Linux');
 	}
 
-	const executablePath = await resolveLinuxOmniExecutable(
+	const executablePath = await resolveDesktopOmniExecutable(
 		options.executablePath
 	);
 	const temporaryRoot = await fs.mkdtemp(
-		path.join(os.tmpdir(), 'hucode-linux-omni-smoke-')
+		path.join(os.tmpdir(), 'hucode-desktop-omni-smoke-')
 	);
 	const userDataDir = path.join(temporaryRoot, 'user-data');
 	const extensionsDir = path.join(temporaryRoot, 'extensions');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
 	const bridgeFileName = 'omni-bridge-smoke.txt';
-	const fixture = createLinuxOmniSmokeFixture(alphaPath, bravoPath);
+	const fixture = createDesktopOmniSmokeFixture(alphaPath, bravoPath);
 	await Promise.all([
 		fs.mkdir(path.join(userDataDir, 'User', 'globalStorage'), {
 			recursive: true,
@@ -1039,7 +1039,7 @@ export async function runLinuxOmniSmoke(
 	]);
 
 	const expectedPaths = [alphaPath, bravoPath];
-	const lifecycleExpectations = createLinuxOmniLifecycleExpectations(
+	const lifecycleExpectations = createDesktopOmniLifecycleExpectations(
 		alphaPath,
 		bravoPath
 	);
@@ -1047,14 +1047,14 @@ export async function runLinuxOmniSmoke(
 	const pageErrors: string[] = [];
 	const consoleErrors: string[] = [];
 	const attachedPages = new WeakSet<Page>();
-	let launch: ILinuxOmniLaunch | undefined;
+	let launch: IDesktopOmniLaunch | undefined;
 	let output = '';
 	const appendOutput = (chunk: Buffer): void => {
 		output = (output + chunk.toString()).slice(-maximumLogLength);
 	};
 	const serviceRegistrationScanner = new ServiceRegistrationOutputScanner();
 	let result:
-		| { readonly kind: 'passed'; readonly summary: ILinuxOmniRendererSummary }
+		| { readonly kind: 'passed'; readonly summary: IDesktopOmniRendererSummary }
 		| {
 			readonly kind: 'failed';
 			readonly failureDetail: string;
@@ -1063,7 +1063,7 @@ export async function runLinuxOmniSmoke(
 
 	try {
 		const deadline = Date.now() + options.timeoutMs;
-		launch = await launchLinuxOmni(
+		launch = await launchDesktopOmni(
 			executablePath,
 			userDataDir,
 			extensionsDir,
@@ -1072,14 +1072,14 @@ export async function runLinuxOmniSmoke(
 			appendOutput,
 			serviceRegistrationScanner
 		);
-		captureLinuxPageDiagnostics(
+		captureDesktopPageDiagnostics(
 			launch.browser,
 			attachedPages,
 			pageErrors,
 			consoleErrors
 		);
 
-		let runtime = await waitForLinuxOmniPhase(
+		let runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'initial restore',
@@ -1104,7 +1104,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'switch to Bravo'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'switch to Bravo',
@@ -1120,7 +1120,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'switch to Alpha'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'switch to Alpha',
@@ -1181,7 +1181,7 @@ export async function runLinuxOmniSmoke(
 			false,
 			getRemainingTimeout(deadline)
 		);
-		await waitForLinuxHostedWorkspaceSidebarLayout(
+		await waitForHostedWorkspaceSidebarLayout(
 			shellPage,
 			hostedPage,
 			false,
@@ -1198,7 +1198,7 @@ export async function runLinuxOmniSmoke(
 			true,
 			getRemainingTimeout(deadline)
 		);
-		await waitForLinuxHostedWorkspaceSidebarLayout(
+		await waitForHostedWorkspaceSidebarLayout(
 			shellPage,
 			hostedPage,
 			true,
@@ -1210,7 +1210,7 @@ export async function runLinuxOmniSmoke(
 			surface: hostedPage,
 			timeoutMs: getRemainingTimeout(deadline),
 		});
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			hostedPage,
 			deadline,
@@ -1236,7 +1236,7 @@ export async function runLinuxOmniSmoke(
 			),
 			reloadNavigation,
 		]);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted reload Alpha',
@@ -1280,7 +1280,7 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline),
 			{ selectionLabel: 'Bravo' }
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted full picker to Bravo',
@@ -1302,7 +1302,7 @@ export async function runLinuxOmniSmoke(
 			hostedWorkbenchSmokeCommands.previousLoaded,
 			getRemainingTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted previous loaded to Alpha',
@@ -1324,7 +1324,7 @@ export async function runLinuxOmniSmoke(
 			hostedWorkbenchSmokeCommands.nextLoaded,
 			getRemainingTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted next loaded to Bravo',
@@ -1346,7 +1346,7 @@ export async function runLinuxOmniSmoke(
 			hostedWorkbenchSmokeCommands.lastActive,
 			getRemainingTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted last active to Alpha',
@@ -1369,7 +1369,7 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline),
 			{ selectionLabel: 'Bravo' }
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted quick switch to Bravo',
@@ -1389,7 +1389,7 @@ export async function runLinuxOmniSmoke(
 			hostedWorkbenchSmokeCommands.unloadCurrent,
 			getRemainingTimeout(deadline)
 		);
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			hostedPage,
 			deadline,
@@ -1403,7 +1403,7 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline),
 			{ surfaceMayClose: true }
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'hosted unload Bravo',
@@ -1428,7 +1428,7 @@ export async function runLinuxOmniSmoke(
 			false,
 			getRemainingTimeout(deadline)
 		);
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			hostedPage,
 			deadline,
@@ -1442,7 +1442,7 @@ export async function runLinuxOmniSmoke(
 			getRemainingTimeout(deadline),
 			{ surfaceMayClose: true }
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'last unload',
@@ -1467,7 +1467,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'restore Alpha after last unload'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'restore Alpha after last unload',
@@ -1487,7 +1487,7 @@ export async function runLinuxOmniSmoke(
 
 		const alphaBeforeWindowReload = getWorkbenchTarget(runtime, alphaPath);
 		hostedPage = getTargetPage(runtime, alphaBeforeWindowReload);
-		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+		await settleDesktopOmniRuntimeServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			runtime,
 			deadline,
@@ -1509,7 +1509,7 @@ export async function runLinuxOmniSmoke(
 		);
 		// The old Alpha satisfies the phase until the window reloads.
 		await waitForPageClose(hostedPage, deadline, 'the window reload');
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'reload window with Alpha',
@@ -1540,7 +1540,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'restore Bravo after hosted unload'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'restore Bravo after hosted unload',
@@ -1558,7 +1558,7 @@ export async function runLinuxOmniSmoke(
 			commandRestoredBravo
 		);
 
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			getTargetPage(runtime, commandRestoredBravo),
 			deadline,
@@ -1571,7 +1571,7 @@ export async function runLinuxOmniSmoke(
 			commandRestoredBravo.hostedInstanceId,
 			deadline
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'suspend Bravo',
@@ -1587,7 +1587,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'restore Bravo'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'restore Bravo',
@@ -1603,7 +1603,7 @@ export async function runLinuxOmniSmoke(
 		);
 
 		const bravoPage = getTargetPage(runtime, restoredBravo);
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			bravoPage,
 			deadline,
@@ -1620,7 +1620,7 @@ export async function runLinuxOmniSmoke(
 			'bravo-edit-before-crash',
 			getUnsavedEditTimeout(deadline)
 		);
-		reportLinuxOmniPhaseProgress('crash Bravo', 'starting', deadline);
+		reportDesktopOmniPhaseProgress('crash Bravo', 'starting', deadline);
 		const crashShellPage = shellPage;
 		await crashWorkbenchThroughSmokeDriver(
 			crashShellPage,
@@ -1635,12 +1635,12 @@ export async function runLinuxOmniSmoke(
 					value => JSON.stringify(value),
 					error => `<rows failed: ${formatError(error)}>`
 				);
-				const processes = await describeLinuxOmniProcesses(executablePath);
+				const processes = await describeDesktopOmniProcesses(executablePath);
 				return `Projects rows: ${rows}\n${processes}`;
 			}
 		);
 		crashedPages.add(bravoPage);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'crash Bravo',
@@ -1661,7 +1661,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'recover Bravo'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'recover Bravo',
@@ -1684,14 +1684,14 @@ export async function runLinuxOmniSmoke(
 			getUnsavedEditTimeout(deadline)
 		);
 
-		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+		await settleDesktopOmniRuntimeServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			runtime,
 			deadline,
 			'before quit'
 		);
 		const quitPage = getTargetPage(runtime, recoveredBravo);
-		await quitLinuxOmniThroughKeyboard(
+		await quitDesktopOmniThroughKeyboard(
 			launch,
 			quitPage,
 			deadline,
@@ -1708,7 +1708,7 @@ export async function runLinuxOmniSmoke(
 				'files.hotExit': 'off',
 			}, null, 4)
 		);
-		launch = await launchLinuxOmni(
+		launch = await launchDesktopOmni(
 			executablePath,
 			userDataDir,
 			extensionsDir,
@@ -1717,13 +1717,13 @@ export async function runLinuxOmniSmoke(
 			appendOutput,
 			serviceRegistrationScanner
 		);
-		captureLinuxPageDiagnostics(
+		captureDesktopPageDiagnostics(
 			launch.browser,
 			attachedPages,
 			pageErrors,
 			consoleErrors
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'relaunch restore',
@@ -1731,7 +1731,7 @@ export async function runLinuxOmniSmoke(
 			new Set<Page>(),
 			getLifecycleExpectation(lifecycleExpectations, 'relaunch restore')
 		);
-		await settleLinuxOmniRuntimeServiceRegistrationOutput(
+		await settleDesktopOmniRuntimeServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			runtime,
 			deadline,
@@ -1750,7 +1750,7 @@ export async function runLinuxOmniSmoke(
 			deadline,
 			'restore Alpha after relaunch'
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'restore Alpha after relaunch',
@@ -1782,7 +1782,7 @@ export async function runLinuxOmniSmoke(
 			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'cancel hosted reload Alpha',
@@ -1815,7 +1815,7 @@ export async function runLinuxOmniSmoke(
 			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'cancel window reload with Alpha',
@@ -1847,7 +1847,7 @@ export async function runLinuxOmniSmoke(
 			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'cancel quit from Alpha',
@@ -1872,7 +1872,7 @@ export async function runLinuxOmniSmoke(
 			'Cancel',
 			getUnsavedEditTimeout(deadline)
 		);
-		runtime = await waitForLinuxOmniPhase(
+		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
 			'cancel quit from hidden Bravo',
@@ -1904,19 +1904,19 @@ export async function runLinuxOmniSmoke(
 
 		result = {
 			kind: 'passed',
-			summary: summarizeLinuxOmniRenderers(getRendererUrls(launch.browser)),
+			summary: summarizeDesktopOmniRenderers(getRendererUrls(launch.browser)),
 		};
 	} catch (error) {
 		// Collect what needs the live browser now; the failure is reported
 		// once cleanup has drained the scanned output.
 		const inventory = launch
-			? await formatLinuxBrowserInventory(launch.browser).catch(
+			? await formatDesktopBrowserInventory(launch.browser).catch(
 				inventoryError =>
 					`<inventory failed: ${formatError(inventoryError)}>`
 			)
 			: '<application not running>';
 		const screenshot = launch
-			? await captureLinuxSmokeScreenshot(launch.browser).catch(
+			? await captureDesktopSmokeScreenshot(launch.browser).catch(
 				screenshotError =>
 					`<screenshot failed: ${formatError(screenshotError)}>`
 			)
@@ -1943,12 +1943,12 @@ export async function runLinuxOmniSmoke(
 					await terminateProcessGroup(launch.child);
 				}
 			} finally {
-				registrationErrors = await finalizeLinuxOmniServiceRegistrationOutput(
+				registrationErrors = await finalizeDesktopOmniServiceRegistrationOutput(
 					serviceRegistrationScanner
 				);
 			}
 		} finally {
-			await removeLinuxOmniTemporaryRoot(temporaryRoot);
+			await removeDesktopOmniTemporaryRoot(temporaryRoot);
 		}
 	} catch (error) {
 		cleanupFailure = { error };
@@ -1959,7 +1959,7 @@ export async function runLinuxOmniSmoke(
 		(result.kind === 'failed' || registrationErrors.length > 0)
 	) {
 		console.error(
-			`Linux Omni smoke cleanup failed: ${formatError(cleanupFailure.error)}`
+			`Omni smoke cleanup failed: ${formatError(cleanupFailure.error)}`
 		);
 	}
 
@@ -1993,9 +1993,9 @@ export async function runLinuxOmniSmoke(
 }
 
 /** Removes a smoke profile, ignoring only exhausted late Chromium cache writes. */
-export async function removeLinuxOmniTemporaryRoot(
+export async function removeDesktopOmniTemporaryRoot(
 	temporaryRoot: string,
-	remove: LinuxOmniTemporaryRootRemover = fs.rm
+	remove: DesktopOmniTemporaryRootRemover = fs.rm
 ): Promise<void> {
 	try {
 		await remove(temporaryRoot, {
@@ -2014,7 +2014,7 @@ export async function removeLinuxOmniTemporaryRoot(
 /**
  * Resolves a packaged app directory or executable and verifies executability.
  */
-export async function resolveLinuxOmniExecutable(
+export async function resolveDesktopOmniExecutable(
 	inputPath: string
 ): Promise<string> {
 	const resolvedPath = path.resolve(inputPath);
@@ -2026,7 +2026,7 @@ export async function resolveLinuxOmniExecutable(
 	return executablePath;
 }
 
-async function launchLinuxOmni(
+async function launchDesktopOmni(
 	executablePath: string,
 	userDataDir: string,
 	extensionsDir: string,
@@ -2034,11 +2034,11 @@ async function launchLinuxOmni(
 	phase: 'initial restore' | 'relaunch restore',
 	appendOutput: (chunk: Buffer) => void,
 	serviceRegistrationScanner: ServiceRegistrationOutputScanner
-): Promise<ILinuxOmniLaunch> {
+): Promise<IDesktopOmniLaunch> {
 	// Mirrors every renderer's console, the shell and each hosted workbench,
 	// to stderr from the first line, before CDP can attach a listener.
 	const environment: NodeJS.ProcessEnv = {
-		...createLinuxOmniLaunchEnvironment(process.env),
+		...createDesktopOmniLaunchEnvironment(process.env),
 		ELECTRON_ENABLE_LOGGING: '1',
 	};
 	let connectionError: Error | undefined;
@@ -2050,7 +2050,7 @@ async function launchLinuxOmni(
 		const port = await getAvailablePort();
 		const child = spawn(
 			executablePath,
-			buildLinuxOmniSmokeArguments(userDataDir, extensionsDir, port),
+			buildDesktopOmniSmokeArguments(userDataDir, extensionsDir, port),
 			{
 				detached: true,
 				env: environment,
@@ -2068,7 +2068,7 @@ async function launchLinuxOmni(
 		}
 		child.once('error', error => spawnError = error);
 
-		const attemptDeadline = getLinuxOmniLaunchAttemptDeadline(
+		const attemptDeadline = getDesktopOmniLaunchAttemptDeadline(
 			deadline,
 			Date.now(),
 			maximumLaunchAttempts - attempt + 1
@@ -2093,14 +2093,14 @@ async function launchLinuxOmni(
 	throw connectionError ?? new Error('Timed out launching Hucode');
 }
 
-async function waitForLinuxOmniPhase(
-	launch: ILinuxOmniLaunch,
+async function waitForDesktopOmniPhase(
+	launch: IDesktopOmniLaunch,
 	deadline: number,
-	phase: LinuxOmniLifecyclePhase,
+	phase: DesktopOmniLifecyclePhase,
 	expectedWorktreePaths: readonly string[],
 	crashedPages: ReadonlySet<Page>,
-	expectation: ILinuxOmniLifecycleExpectation
-): Promise<ILinuxOmniRuntimeInventory> {
+	expectation: IDesktopOmniLifecycleExpectation
+): Promise<IDesktopOmniRuntimeInventory> {
 	let lastError: Error | undefined;
 	while (Date.now() < deadline) {
 		ensureChildIsRunning(
@@ -2109,7 +2109,7 @@ async function waitForLinuxOmniPhase(
 			phase
 		);
 		try {
-			const runtime = await readLinuxOmniRuntimeInventory(
+			const runtime = await readDesktopOmniRuntimeInventory(
 				launch.browser,
 				expectedWorktreePaths,
 				crashedPages,
@@ -2122,7 +2122,7 @@ async function waitForLinuxOmniPhase(
 				deadline,
 				phase
 			);
-			const shellResponsive = await runLinuxOmniBoundedProbe(
+			const shellResponsive = await runDesktopOmniBoundedProbe(
 				deadline,
 				`${phase} shell responsiveness probe`,
 				() => shellPage.evaluate(() => {
@@ -2138,7 +2138,7 @@ async function waitForLinuxOmniPhase(
 					);
 				})
 			);
-			assertLinuxOmniLifecycleObservation(
+			assertDesktopOmniLifecycleObservation(
 				phase,
 				{
 					rows,
@@ -2151,7 +2151,7 @@ async function waitForLinuxOmniPhase(
 				},
 				expectation
 			);
-			reportLinuxOmniPhaseProgress(phase, 'completed', deadline);
+			reportDesktopOmniPhaseProgress(phase, 'completed', deadline);
 			return runtime;
 		} catch (error) {
 			lastError = error instanceof Error
@@ -2170,15 +2170,15 @@ async function waitForLinuxOmniPhase(
 	);
 }
 
-async function readLinuxOmniRuntimeInventory(
+async function readDesktopOmniRuntimeInventory(
 	browser: Browser,
 	expectedWorktreePaths: readonly string[],
 	crashedPages: ReadonlySet<Page>,
 	deadline: number,
-	phase: LinuxOmniLifecyclePhase
-): Promise<ILinuxOmniRuntimeInventory> {
+	phase: DesktopOmniLifecyclePhase
+): Promise<IDesktopOmniRuntimeInventory> {
 	const pagesByTargetId = new Map<string, Page>();
-	const candidates: ILinuxOmniTargetCandidate[] = [];
+	const candidates: IDesktopOmniTargetCandidate[] = [];
 	let targetIndex = 0;
 
 	for (const context of browser.contexts()) {
@@ -2195,11 +2195,11 @@ async function readLinuxOmniRuntimeInventory(
 			}
 
 			try {
-				const configuration = await runLinuxOmniBoundedProbe(
+				const configuration = await runDesktopOmniBoundedProbe(
 					deadline,
 					`${phase} target configuration probe`,
 					() => page.evaluate(async (): Promise<
-						ILinuxOmniResolvedConfiguration
+						IDesktopOmniResolvedConfiguration
 					> => {
 						const targetWindow = globalThis as unknown as {
 							vscode?: {
@@ -2217,7 +2217,7 @@ async function readLinuxOmniRuntimeInventory(
 						}
 						const value = await resolveConfiguration.call(
 							targetWindow.vscode?.context
-						) as ILinuxOmniResolvedConfiguration;
+						) as IDesktopOmniResolvedConfiguration;
 						return {
 							isOmniWindow: value.isOmniWindow,
 							isHostedOmniWorkspace:
@@ -2252,7 +2252,7 @@ async function readLinuxOmniRuntimeInventory(
 	}
 
 	return {
-		inventory: classifyLinuxOmniTargets(
+		inventory: classifyDesktopOmniTargets(
 			candidates,
 			expectedWorktreePaths
 		),
@@ -2263,9 +2263,9 @@ async function readLinuxOmniRuntimeInventory(
 async function readWorkbenchRows(
 	shellPage: Page,
 	deadline: number,
-	phase: LinuxOmniLifecyclePhase
-): Promise<ILinuxOmniWorkbenchRow[]> {
-	return runLinuxOmniBoundedProbe(
+	phase: DesktopOmniLifecyclePhase
+): Promise<IDesktopOmniWorkbenchRow[]> {
+	return runDesktopOmniBoundedProbe(
 		deadline,
 		`${phase} Projects row probe`,
 		async () => {
@@ -2274,7 +2274,7 @@ async function readWorkbenchRows(
 				workbenchLabels
 			);
 			return rows.map(row => {
-				if (!isLinuxOmniWorkbenchState(row.state)) {
+				if (!isDesktopOmniWorkbenchState(row.state)) {
 					throw new Error(
 						`Unexpected Projects row state: ${row.state}`
 					);
@@ -2290,9 +2290,9 @@ async function readWorkbenchRows(
 
 async function clickWorkbenchRow(
 	shellPage: Page,
-	label: LinuxOmniWorkbenchLabel,
+	label: DesktopOmniWorkbenchLabel,
 	deadline: number,
-	phase: LinuxOmniLifecyclePhase
+	phase: DesktopOmniLifecyclePhase
 ): Promise<void> {
 	const row = await getUniqueWorkbenchRow(
 		shellPage,
@@ -2300,7 +2300,7 @@ async function clickWorkbenchRow(
 		deadline,
 		phase
 	);
-	await runLinuxOmniBoundedProbe(
+	await runDesktopOmniBoundedProbe(
 		deadline,
 		`${phase} ${label} row click`,
 		() => row.click({ timeout: getRemainingTimeout(deadline) })
@@ -2312,7 +2312,7 @@ async function suspendWorkbenchThroughSmokeDriver(
 	instanceId: string,
 	deadline: number
 ): Promise<void> {
-	await runLinuxOmniBoundedProbe(
+	await runDesktopOmniBoundedProbe(
 		deadline,
 		'suspend Bravo smoke-driver call',
 		() => shellPage.evaluate(async hostedInstanceId => {
@@ -2334,9 +2334,9 @@ async function suspendWorkbenchThroughSmokeDriver(
 
 async function getUniqueWorkbenchRow(
 	shellPage: Page,
-	label: LinuxOmniWorkbenchLabel,
+	label: DesktopOmniWorkbenchLabel,
 	deadline: number,
-	phase: LinuxOmniLifecyclePhase
+	phase: DesktopOmniLifecyclePhase
 ) {
 	const exactLabel = shellPage.locator(
 		'.hucode-project-switcher-workbench ' +
@@ -2347,7 +2347,7 @@ async function getUniqueWorkbenchRow(
 	const row = shellPage.locator(
 		'.monaco-list-row:has(.hucode-project-switcher-workbench)'
 	).filter({ has: exactLabel });
-	const count = await runLinuxOmniBoundedProbe(
+	const count = await runDesktopOmniBoundedProbe(
 		deadline,
 		`${phase} ${label} row lookup`,
 		() => row.count()
@@ -2361,7 +2361,7 @@ async function getUniqueWorkbenchRow(
 	return row;
 }
 
-function getShellPage(runtime: ILinuxOmniRuntimeInventory): Page {
+function getShellPage(runtime: IDesktopOmniRuntimeInventory): Page {
 	const targetId = runtime.inventory.shellTargetId;
 	const page = targetId === undefined
 		? undefined
@@ -2375,9 +2375,9 @@ function getShellPage(runtime: ILinuxOmniRuntimeInventory): Page {
 }
 
 function getWorkbenchTarget(
-	runtime: ILinuxOmniRuntimeInventory,
+	runtime: IDesktopOmniRuntimeInventory,
 	worktreePath: string
-): ILinuxOmniWorkbenchTarget {
+): IDesktopOmniWorkbenchTarget {
 	const normalizedPath = normalizeSmokePath(worktreePath);
 	const matching = runtime.inventory.workbenches.filter(
 		target => target.worktreePath === normalizedPath
@@ -2392,8 +2392,8 @@ function getWorkbenchTarget(
 }
 
 function getTargetPage(
-	runtime: ILinuxOmniRuntimeInventory,
-	target: ILinuxOmniWorkbenchTarget
+	runtime: IDesktopOmniRuntimeInventory,
+	target: IDesktopOmniWorkbenchTarget
 ): Page {
 	const page = target.targetId === undefined
 		? undefined
@@ -2412,7 +2412,7 @@ async function waitForPageClose(
 	reason: string
 ): Promise<void> {
 	if (!page.isClosed()) {
-		await runLinuxOmniBoundedProbe(
+		await runDesktopOmniBoundedProbe(
 			deadline,
 			`hosted page close after ${reason}`,
 			() => page.waitForEvent('close', {
@@ -2423,9 +2423,9 @@ async function waitForPageClose(
 }
 
 function assertSameInstance(
-	label: LinuxOmniWorkbenchLabel,
-	before: ILinuxOmniWorkbenchTarget,
-	after: ILinuxOmniWorkbenchTarget
+	label: DesktopOmniWorkbenchLabel,
+	before: IDesktopOmniWorkbenchTarget,
+	after: IDesktopOmniWorkbenchTarget
 ): void {
 	if (before.hostedInstanceId !== after.hostedInstanceId) {
 		throw new Error(
@@ -2437,8 +2437,8 @@ function assertSameInstance(
 
 function assertNewInstance(
 	operation: string,
-	before: ILinuxOmniWorkbenchTarget,
-	after: ILinuxOmniWorkbenchTarget
+	before: IDesktopOmniWorkbenchTarget,
+	after: IDesktopOmniWorkbenchTarget
 ): void {
 	if (before.hostedInstanceId === after.hostedInstanceId) {
 		throw new Error(
@@ -2451,21 +2451,21 @@ function assertNewInstance(
  * Describes the state the harness could still observe after a crash request
  * failed, so runner-only failures retain actionable process and UI evidence.
  */
-export type LinuxOmniCrashDiagnostics = () => Promise<string>;
+export type DesktopOmniCrashDiagnostics = () => Promise<string>;
 
 /** Requests an exact hosted renderer crash through the bounded smoke driver. */
 export async function crashWorkbenchThroughSmokeDriver(
 	shellPage: Page,
 	instanceId: string,
 	deadline: number,
-	diagnostics?: LinuxOmniCrashDiagnostics
+	diagnostics?: DesktopOmniCrashDiagnostics
 ): Promise<void> {
 	const crashDeadline = Math.min(
 		deadline,
 		Date.now() + maximumCrashWaitMs
 	);
 	try {
-		await runLinuxOmniBoundedProbe(
+		await runDesktopOmniBoundedProbe(
 			crashDeadline,
 			'crash Bravo smoke-driver call',
 			() => shellPage.evaluate(async hostedInstanceId => {
@@ -2499,7 +2499,7 @@ export async function crashWorkbenchThroughSmokeDriver(
  * Lists the packaged application's OS processes with their scheduler states,
  * so a renderer stuck in a signal handler shows up as alive after a crash.
  */
-export async function describeLinuxOmniProcesses(
+export async function describeDesktopOmniProcesses(
 	executablePath: string,
 	run: (
 		file: string,
@@ -2533,8 +2533,8 @@ function runProcessListing(
 	});
 }
 
-async function quitLinuxOmniThroughKeyboard(
-	launch: ILinuxOmniLaunch,
+async function quitDesktopOmniThroughKeyboard(
+	launch: IDesktopOmniLaunch,
 	page: Page,
 	deadline: number,
 	focusedTarget: string
@@ -2564,21 +2564,21 @@ async function quitLinuxOmniThroughKeyboard(
 	);
 	if (result.code !== 0 || result.signal !== null) {
 		throw new Error(
-			`${formatLinuxOmniUnexpectedExit(
+			`${formatDesktopOmniUnexpectedExit(
 				'quit',
 				result.code,
 				result.signal
 			)} after Ctrl+Q from ${focusedTarget}`
 		);
 	}
-	reportLinuxOmniPhaseProgress('quit', 'completed', deadline);
+	reportDesktopOmniPhaseProgress('quit', 'completed', deadline);
 }
 
 /**
  * Workbench contribution phases a settle can wait for, by lifecycle phase
  * number (`LifecyclePhase` in `src/vs/workbench/services/lifecycle`).
  */
-const linuxOmniContributionPhases = {
+const desktopOmniContributionPhases = {
 	Restored: 3,
 	Eventually: 4,
 } as const;
@@ -2587,16 +2587,16 @@ const linuxOmniContributionPhases = {
  * Waits until a renderer has attempted every contribution of one phase, so
  * any unregistered dependency among them has been logged.
  */
-async function waitForLinuxOmniContributions(
+async function waitForDesktopOmniContributions(
 	page: Page,
 	deadline: number,
 	description: string,
-	phase: keyof typeof linuxOmniContributionPhases
+	phase: keyof typeof desktopOmniContributionPhases
 ): Promise<void> {
 	const markName = 'code/didCreateWorkbenchContributions/' +
-		linuxOmniContributionPhases[phase];
+		desktopOmniContributionPhases[phase];
 	try {
-		await runLinuxOmniBoundedProbe(
+		await runDesktopOmniBoundedProbe(
 			deadline,
 			`${description} (${phase} contributions)`,
 			() => page.waitForFunction(
@@ -2629,7 +2629,7 @@ async function waitForLinuxOmniContributions(
  * per idle callback, which took minutes on a loaded host, so a settle waits
  * only for its Restored contributions; Eventually ones count if they ran.
  */
-async function settleLinuxOmniServiceRegistrationOutput(
+async function settleDesktopOmniServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner,
 	page: Page,
 	deadline: number,
@@ -2642,17 +2642,17 @@ async function settleLinuxOmniServiceRegistrationOutput(
 	const description = `${checkpoint} service registration settle for ` +
 		pageDescription;
 
-	await waitForLinuxOmniContributions(
+	await waitForDesktopOmniContributions(
 		page,
 		deadline,
 		description,
 		hostedInstanceId === undefined ? 'Eventually' : 'Restored'
 	);
 
-	const marker = `hucode-linux-omni-smoke-settle-${randomUUID()}`;
+	const marker = `hucode-desktop-omni-smoke-settle-${randomUUID()}`;
 	let disposeListener: (() => void) | undefined;
 	try {
-		await runLinuxOmniBoundedProbe(
+		await runDesktopOmniBoundedProbe(
 			deadline,
 			`${description} (console marker)`,
 			async () => {
@@ -2679,7 +2679,7 @@ async function settleLinuxOmniServiceRegistrationOutput(
 	}
 
 	console.log(
-		`Linux Omni service registration output settled: ${description} ` +
+		`Omni service registration output settled: ${description} ` +
 			`(${Math.max(0, deadline - Date.now())}ms remaining)`
 	);
 }
@@ -2687,20 +2687,20 @@ async function settleLinuxOmniServiceRegistrationOutput(
 /**
  * Settles the Omni shell and every live hosted workbench of one runtime.
  */
-async function settleLinuxOmniRuntimeServiceRegistrationOutput(
+async function settleDesktopOmniRuntimeServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner,
-	runtime: ILinuxOmniRuntimeInventory,
+	runtime: IDesktopOmniRuntimeInventory,
 	deadline: number,
 	checkpoint: string
 ): Promise<void> {
-	await settleLinuxOmniServiceRegistrationOutput(
+	await settleDesktopOmniServiceRegistrationOutput(
 		scanner,
 		getShellPage(runtime),
 		deadline,
 		checkpoint
 	);
 	for (const target of runtime.inventory.workbenches) {
-		await settleLinuxOmniServiceRegistrationOutput(
+		await settleDesktopOmniServiceRegistrationOutput(
 			scanner,
 			getTargetPage(runtime, target),
 			deadline,
@@ -2717,7 +2717,7 @@ async function settleLinuxOmniRuntimeServiceRegistrationOutput(
  * stream that is still open, so an incomplete drain only loses output that
  * never arrived.
  */
-async function finalizeLinuxOmniServiceRegistrationOutput(
+async function finalizeDesktopOmniServiceRegistrationOutput(
 	scanner: ServiceRegistrationOutputScanner
 ): Promise<readonly string[]> {
 	await waitForPromise(
@@ -2733,18 +2733,18 @@ async function finalizeLinuxOmniServiceRegistrationOutput(
 	return scanner.errors;
 }
 
-function reportLinuxOmniPhaseProgress(
-	phase: LinuxOmniLifecyclePhase,
+function reportDesktopOmniPhaseProgress(
+	phase: DesktopOmniLifecyclePhase,
 	status: 'starting' | 'completed',
 	deadline: number
 ): void {
 	console.log(
-		`Linux Omni lifecycle phase ${status}: ${phase} ` +
+		`Omni lifecycle phase ${status}: ${phase} ` +
 			`(${Math.max(0, deadline - Date.now())}ms remaining)`
 	);
 }
 
-async function waitForLinuxHostedWorkspaceSidebarLayout(
+async function waitForHostedWorkspaceSidebarLayout(
 	shellPage: Page,
 	hostedPage: Page,
 	visible: boolean,
@@ -2753,7 +2753,7 @@ async function waitForLinuxHostedWorkspaceSidebarLayout(
 	let lastObserved = '<not observed>';
 	while (Date.now() < deadline) {
 		const [shell, hostedWidth] = await Promise.all([
-			runLinuxOmniBoundedProbe(
+			runDesktopOmniBoundedProbe(
 				deadline,
 				'Projects sidebar layout probe',
 				() => shellPage.evaluate(() => {
@@ -2775,7 +2775,7 @@ async function waitForLinuxHostedWorkspaceSidebarLayout(
 					};
 				})
 			),
-			runLinuxOmniBoundedProbe(
+			runDesktopOmniBoundedProbe(
 				deadline,
 				'hosted workspace width probe',
 				() => hostedPage.evaluate(() => (
@@ -2809,7 +2809,7 @@ function getPageContext(page: Page): BrowserContext {
 /**
  * Bounds one renderer or locator probe by the lifecycle's remaining deadline.
  */
-export function runLinuxOmniBoundedProbe<T>(
+export function runDesktopOmniBoundedProbe<T>(
 	deadline: number,
 	description: string,
 	probe: () => Promise<T>
@@ -2884,11 +2884,11 @@ function normalizeSmokePath(value: string): string {
 
 function getLifecycleExpectation(
 	expectations: Readonly<Partial<Record<
-		LinuxOmniLifecyclePhase,
-		ILinuxOmniLifecycleExpectation
+		DesktopOmniLifecyclePhase,
+		IDesktopOmniLifecycleExpectation
 	>>>,
-	phase: LinuxOmniLifecyclePhase
-): ILinuxOmniLifecycleExpectation {
+	phase: DesktopOmniLifecyclePhase
+): IDesktopOmniLifecycleExpectation {
 	const expectation = expectations[phase];
 	if (!expectation) {
 		throw new Error(`Missing lifecycle expectation for ${phase}`);
@@ -2896,7 +2896,7 @@ function getLifecycleExpectation(
 	return expectation;
 }
 
-export function createLinuxOmniLaunchEnvironment(
+export function createDesktopOmniLaunchEnvironment(
 	environment: NodeJS.ProcessEnv
 ): NodeJS.ProcessEnv {
 	const result = { ...environment };
@@ -2967,7 +2967,7 @@ async function connectToCdp(
 	throw new Error(`Timed out connecting to CDP: ${lastError?.message}`);
 }
 
-function captureLinuxPageDiagnostics(
+function captureDesktopPageDiagnostics(
 	browser: Browser,
 	attachedPages: WeakSet<Page>,
 	pageErrors: string[],
@@ -2995,7 +2995,7 @@ function captureLinuxPageDiagnostics(
 	}
 }
 
-async function formatLinuxBrowserInventory(browser: Browser): Promise<string> {
+async function formatDesktopBrowserInventory(browser: Browser): Promise<string> {
 	return JSON.stringify(browser.contexts().map((context, contextIndex) => ({
 		contextIndex,
 		pages: context.pages().map((page, pageIndex) => ({
@@ -3006,7 +3006,7 @@ async function formatLinuxBrowserInventory(browser: Browser): Promise<string> {
 	})), undefined, 2);
 }
 
-async function captureLinuxSmokeScreenshot(browser: Browser): Promise<string> {
+async function captureDesktopSmokeScreenshot(browser: Browser): Promise<string> {
 	const pages = browser.contexts().flatMap(context => context.pages());
 	const page = pages.find(candidate => candidate.url().includes(
 		'/vs/hucode/electron-browser/omni.html'
@@ -3017,7 +3017,7 @@ async function captureLinuxSmokeScreenshot(browser: Browser): Promise<string> {
 	await fs.mkdir(smokeArtifactRoot, { recursive: true });
 	const screenshotPath = path.join(
 		smokeArtifactRoot,
-		'linux-desktop-hosted-command-smoke.png'
+		'desktop-hosted-command-smoke.png'
 	);
 	await page.screenshot({ path: screenshotPath, fullPage: true });
 	return screenshotPath;
@@ -3044,7 +3044,7 @@ function getRendererUrls(browser: Browser): string[] {
 function ensureChildIsRunning(
 	child: ChildProcess,
 	spawnError: Error | undefined,
-	phase: LinuxOmniLifecyclePhase
+	phase: DesktopOmniLifecyclePhase
 ): void {
 	if (spawnError) {
 		throw new Error(
@@ -3053,7 +3053,7 @@ function ensureChildIsRunning(
 	}
 	if (child.exitCode !== null || child.signalCode !== null) {
 		throw new Error(
-			formatLinuxOmniUnexpectedExit(
+			formatDesktopOmniUnexpectedExit(
 				phase,
 				child.exitCode,
 				child.signalCode
@@ -3117,10 +3117,10 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	runLinuxOmniSmoke(parseLinuxOmniSmokeOptions(process.argv.slice(2))).then(
+	runDesktopOmniSmoke(parseDesktopOmniSmokeOptions(process.argv.slice(2))).then(
 		summary => {
 			console.log(
-				'Packaged Linux Omni lifecycle smoke passed: ' +
+				'Packaged Omni lifecycle smoke passed: ' +
 				JSON.stringify(summary)
 			);
 		},

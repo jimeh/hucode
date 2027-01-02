@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'net';
 import { pathToFileURL } from 'url';
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { createLinuxOmniLaunchEnvironment } from './linux-omni-smoke.ts';
+import { createDesktopOmniLaunchEnvironment } from './desktop-omni-smoke.ts';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hucode-onboarding-smoke-'));
 const executable = process.argv[2] ?? './.build/electron/hucode';
@@ -65,7 +65,7 @@ async function launch(): Promise<void> {
 		'--password-store=basic', '--enable-smoke-test-driver',
 	];
 	const isolatedSourceArgs = installation === 'import' ? ['--bind', '/', '/', '--dev-bind', '/dev', '/dev', '--tmpfs', '/home', '--bind', process.cwd(), process.cwd(), '--dir', path.join(os.homedir(), '.vscode', 'extensions'), '--bind', path.join(root, 'source-extensions'), path.join(os.homedir(), '.vscode', 'extensions'), '--', executable] : [];
-	child = spawn(installation === 'import' ? 'bwrap' : executable, [...isolatedSourceArgs, ...applicationArgs], { detached: true, env: { ...createLinuxOmniLaunchEnvironment(process.env), XDG_CONFIG_HOME: path.join(root, 'source-config'), ...(process.argv[2] ? {} : { VSCODE_DEV: '1' }) }, stdio: ['ignore', 'pipe', 'pipe'] });
+	child = spawn(installation === 'import' ? 'bwrap' : executable, [...isolatedSourceArgs, ...applicationArgs], { detached: true, env: { ...createDesktopOmniLaunchEnvironment(process.env), XDG_CONFIG_HOME: path.join(root, 'source-config'), ...(process.argv[2] ? {} : { VSCODE_DEV: '1' }) }, stdio: ['ignore', 'pipe', 'pipe'] });
 	child.stdout?.on('data', chunk => output += String(chunk));
 	child.stderr?.on('data', chunk => output += String(chunk));
 	browser = await waitFor(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`), Boolean);
