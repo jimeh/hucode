@@ -137,22 +137,8 @@ export class OmniHostPart extends Part {
 		this.landingVisibleContext =
 			LandingVisibleContext.bindTo(contextKeyService);
 
-		this._register(this.shellService.onDidChangeState(state => {
-			this.didReceiveStateChange = true;
-			this.didHydrateShellState = true;
-			const previousState = this.state;
-			this.state = state;
-			if (!equalHostedWorkspaceStates(previousState, state) &&
-				equalHostedWorkspaceStates(
-					previousState,
-					state,
-					['hasUnsavedEdits']
-				)) {
-				return; // only the Projects tree shows unsaved edits
-			}
-			this.renderState();
-			this.scheduleHostedWorkspaceLayout();
-		}));
+		this._register(this.shellService.onDidChangeState(state =>
+			this.updateState(state)));
 		this._register(this.projectManagerService.onDidChangeProjects(projects => {
 			this.didReceiveProjectsChange = true;
 			this.projects = projects;
@@ -304,17 +290,37 @@ export class OmniHostPart extends Part {
 	}
 
 	private async initialize(): Promise<void> {
-		await this.shellService.setHostedWorkbenchRestorePolicy(
-			this.configurationService.getValue<
-				HucodeHostedWorkbenchRestorePolicy
-			>(HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING) ?? 'active'
-		);
-		const initialState = await this.shellService.getState();
-		if (this.didReceiveStateChange) {
-			return;
+		try {
+			await this.shellService.setHostedWorkbenchRestorePolicy(
+				this.configurationService.getValue<
+					HucodeHostedWorkbenchRestorePolicy
+				>(HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING) ?? 'active'
+			);
+			const initialState = await this.shellService.getState();
+			if (!this.didReceiveStateChange) {
+				this.state = initialState;
+			}
+		} finally {
+			// Only this request waits for the restore. A change event can come
+			// before it, while no workbench is listed yet.
+			this.didHydrateShellState = true;
+			this.renderState();
+			this.scheduleHostedWorkspaceLayout();
 		}
-		this.didHydrateShellState = true;
-		this.state = initialState;
+	}
+
+	private updateState(state: IHucodeHostedWorkspaceState): void {
+		this.didReceiveStateChange = true;
+		const previousState = this.state;
+		this.state = state;
+		if (!equalHostedWorkspaceStates(previousState, state) &&
+			equalHostedWorkspaceStates(
+				previousState,
+				state,
+				['hasUnsavedEdits']
+			)) {
+			return; // only the Projects tree shows unsaved edits
+		}
 		this.renderState();
 		this.scheduleHostedWorkspaceLayout();
 	}

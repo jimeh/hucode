@@ -707,23 +707,68 @@ suite('Omni Parts', () => {
 		assert.deepStrictEqual(landingContexts, [[true], [false], [true]]);
 	});
 
-	test('OmniHostPart publishes no landing view before the window state is known', () => {
-		const harness = createOmniHostRenderHarness({
+	test('OmniHostPart publishes no landing view before the restore has started', async () => {
+		const toState = (
+			...instances: IHucodeHostedWorkspaceState['instances']
+		): IHucodeHostedWorkspaceState => ({
+			activeInstanceId: instances[0]?.instanceId,
 			projectsSidebarVisible: true,
 			projectSwitcherCanGoBack: false,
 			projectSwitcherCanGoForward: false,
-			instances: [],
+			instances,
 		});
-		Reflect.set(harness.host, 'didHydrateShellState', false);
-		renderOmniHostState(harness.host);
-		const beforeHydration = [...harness.landingContexts];
-		Reflect.set(harness.host, 'didHydrateShellState', true);
-		renderOmniHostState(harness.host);
+		const start = async (
+			complete: (
+				restored: DeferredPromise<IHucodeHostedWorkspaceState>,
+				update: (state: IHucodeHostedWorkspaceState) => void
+			) => void
+		) => {
+			const restored = new DeferredPromise<IHucodeHostedWorkspaceState>();
+			const { host, landingContexts } =
+				createOmniHostRenderHarness(toState());
+			Object.assign(host, {
+				didHydrateShellState: false,
+				didReceiveStateChange: false,
+				configurationService: { getValue: () => 'active' },
+				scheduleHostedWorkspaceLayout: () => undefined,
+				shellService: {
+					supportsWorkspaceScreenshotOverlay: false,
+					setHostedWorkbenchRestorePolicy: async () => undefined,
+					getState: () => restored.p,
+					setWorkspaceOverlayOcclusion: async () => undefined,
+				},
+			});
+			const call = (name: string, ...args: unknown[]) =>
+				Reflect.apply(
+					Reflect.get(OmniHostPart.prototype, name),
+					host,
+					args
+				);
+			const initialization = call('initialize') as Promise<void>;
+			const update = (state: IHucodeHostedWorkspaceState) =>
+				call('updateState', state);
+			update({ ...toState(), projectSwitcherCanGoBack: true });
+			const beforeRestore = [...landingContexts];
+			complete(restored, update);
+			await initialization.catch(() => undefined);
+			return { beforeRestore, last: landingContexts.at(-1) };
+		};
 
-		assert.deepStrictEqual(
-			{ beforeHydration, afterHydration: harness.landingContexts },
-			{ beforeHydration: [], afterHydration: [true] }
-		);
+		assert.deepStrictEqual({
+			restoresWorkbench: await start((restored, update) => {
+				const state = toState(hostedInstance('one', 'restore-pending'));
+				update(state);
+				void restored.complete(state);
+			}),
+			restoresNothing: await start(restored =>
+				void restored.complete(toState())),
+			fails: await start(restored =>
+				void restored.error(new Error('No connection'))),
+		}, {
+			restoresWorkbench: { beforeRestore: [], last: false },
+			restoresNothing: { beforeRestore: [], last: true },
+			fails: { beforeRestore: [], last: true },
+		});
 	});
 
 	test('OmniHostPart rejects crashed active state and re-shows an empty sidebar', () => {
@@ -865,9 +910,8 @@ suite('Omni Parts', () => {
 				setHostedWorkbenchRestorePolicy: async () => undefined,
 				getState: () => snapshotReady.p,
 			},
-			renderState: () => assert.fail('late snapshot rendered'),
-			scheduleHostedWorkspaceLayout: () =>
-				assert.fail('late snapshot scheduled layout'),
+			renderState: () => undefined,
+			scheduleHostedWorkspaceLayout: () => undefined,
 		});
 		const initialize = Reflect.get(
 			OmniHostPart.prototype,
@@ -877,7 +921,6 @@ suite('Omni Parts', () => {
 		const initialization = initialize.call(host);
 		await Promise.resolve();
 		Reflect.set(host, 'didReceiveStateChange', true);
-		Reflect.set(host, 'didHydrateShellState', true);
 		Reflect.set(host, 'state', liveState);
 		snapshotReady.complete(snapshotState);
 		await initialization;

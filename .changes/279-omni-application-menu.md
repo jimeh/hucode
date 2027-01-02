@@ -12,5 +12,5 @@ On Windows, a project that is open in a regular window is now recognized as the
 current one in the project switcher.
 
 **Close Workspace**, **Open Recent** in a native menu bar, and `hucode -r` no
-longer replace an Omni window and its workbenches. They open a separate window
-instead.
+longer replace an Omni window and its workbenches. The last two open a separate
+window instead.
