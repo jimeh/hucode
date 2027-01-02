@@ -40,35 +40,55 @@ suite('ProjectFolderPathLabel', () => {
 				asCanonicalUri: uri => uri,
 			}
 		));
-		// As a browser on Windows registers it.
-		store.add(labelService.registerFormatter({
-			scheme: 'file',
-			formatting: {
-				label: '${authority}${path}',
-				separator: '\\',
-				tildify: false,
-				normalizeDriveLetter: true,
-			},
-		}));
-		// As any browser registers it for a server on Linux.
-		store.add(labelService.registerFormatter({
-			scheme: 'vscode-remote',
-			formatting: {
-				label: '${path}',
-				separator: '/',
-				tildify: true,
-			},
-		}));
+		// As a browser on that system registers it.
+		const registerBrowser = (isWindowsBrowser: boolean) =>
+			store.add(labelService.registerFormatter({
+				scheme: 'file',
+				formatting: {
+					label: '${authority}${path}',
+					separator: isWindowsBrowser ? '\\' : '/',
+					tildify: !isWindowsBrowser,
+					normalizeDriveLetter: isWindowsBrowser,
+				},
+			}));
+		// As any browser registers it for a server on that system.
+		const registerServer = (isWindowsServer: boolean) =>
+			store.add(labelService.registerFormatter({
+				scheme: 'vscode-remote',
+				formatting: {
+					label: '${path}',
+					separator: isWindowsServer ? '\\' : '/',
+					tildify: !isWindowsServer,
+					normalizeDriveLetter: isWindowsServer,
+				},
+			}));
 
-		const paths = ['/home/me/src/repo', '/srv/repo'];
+		const label = (
+			browserSystem: 'windows' | 'posix' | undefined,
+			...paths: string[]
+		) => paths.map(path =>
+			getProjectFolderPathLabel(labelService, path, browserSystem));
+		const posix = ['/home/me/src/repo', '/srv/repo'];
+		const windows = ['c:\\src\\repo', 'c:/src/repo'];
+
+		const windowsBrowser = registerBrowser(true);
+		const posixServer = registerServer(false);
+		const inWindowsBrowser = label('windows', ...posix);
+		windowsBrowser.dispose();
+		posixServer.dispose();
+
+		registerBrowser(false);
+		registerServer(true);
 		assert.deepStrictEqual({
-			windowsBrowser: paths.map(path =>
-				getProjectFolderPathLabel(labelService, path, true)),
-			elsewhere: paths.map(path =>
-				getProjectFolderPathLabel(labelService, path, false)),
+			inWindowsBrowser,
+			inPosixBrowser: label('posix', ...windows),
+			unc: label('windows', '//server/share/repo'),
+			desktop: label(undefined, ...posix),
 		}, {
-			windowsBrowser: ['~/src/repo', '/srv/repo'],
-			elsewhere: ['\\home\\me\\src\\repo', '\\srv\\repo'],
+			inWindowsBrowser: ['~/src/repo', '/srv/repo'],
+			inPosixBrowser: ['C:\\src\\repo', 'C:\\src\\repo'],
+			unc: ['server/share/repo'],
+			desktop: ['~/src/repo', '/srv/repo'],
 		});
 	});
 });

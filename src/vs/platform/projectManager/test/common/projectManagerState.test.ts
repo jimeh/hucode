@@ -188,6 +188,28 @@ suite('ProjectManagerState', () => {
 		);
 	});
 
+	test('ignores which separator a Windows path has', () => {
+		const compare = (pathA: string, pathB: string, isCaseSensitive = false) => [
+			projectManagerPathsEqual(pathA, pathB, isCaseSensitive),
+			getProjectManagerPathComparisonKey(pathA, isCaseSensitive) ===
+			getProjectManagerPathComparisonKey(pathB, isCaseSensitive),
+		];
+		assert.deepStrictEqual({
+			drive: compare('c:\\Users\\Me', 'C:/Users/me'),
+			unc: compare('\\\\server\\share', '//Server/share'),
+			other: compare('c:\\Users\\Me', 'C:/Users/you'),
+			// Elsewhere a backslash is part of a name.
+			linux: compare('/a\\b', '/a/b', true),
+			mac: compare('/a\\b', '/a/b'),
+		}, {
+			drive: [true, true],
+			unc: [true, true],
+			other: [false, false],
+			linux: [false, false],
+			mac: [false, false],
+		});
+	});
+
 	test('applies labels, order, visits, and pins', () => {
 		const stored = project({
 			worktreeLabels: [{ path: '/repo/feature', label: 'Feature' }],

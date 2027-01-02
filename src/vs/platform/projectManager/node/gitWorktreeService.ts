@@ -10,15 +10,16 @@ import {
 	CancellationToken,
 } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
+import { isEqual, toSlashes } from '../../../base/common/extpath.js';
 import {
 	basename,
 	dirname,
 	isAbsolute,
 	join,
+	normalize,
 	resolve,
 } from '../../../base/common/path.js';
-import { isEqual } from '../../../base/common/extpath.js';
-import { isLinux } from '../../../base/common/platform.js';
+import { isLinux, isWindows } from '../../../base/common/platform.js';
 import { killTree } from '../../../base/node/processes.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -476,7 +477,8 @@ export class GitWorktreeService {
 			token
 		);
 
-		return worktreePath;
+		// As Git reports it. Browsers on other systems cannot handle `\`.
+		return isWindows ? toSlashes(worktreePath) : worktreePath;
 	}
 
 	async isValidBranchName(
@@ -1209,8 +1211,21 @@ export class GitWorktreeService {
 	}
 
 	private static pathsEqual(pathA: string, pathB: string): boolean {
-		return isEqual(pathA, pathB, !isLinux);
+		return isEqual(
+			toFileSystemPath(pathA),
+			toFileSystemPath(pathB),
+			!isLinux
+		);
 	}
+}
+
+/**
+ * Returns a path with the separators of the file system, for comparisons. On
+ * Windows, Git reports paths with `/`. Other systems keep the path as it is,
+ * because `normalize()` resolves `..` without following symbolic links.
+ */
+export function toFileSystemPath(path: string): string {
+	return isWindows ? normalize(path) : path;
 }
 
 function normalizeTrackingStatus(

@@ -102,6 +102,22 @@ suite('getWebFoldersWithBackups', () => {
 		});
 	});
 
+	test('finds the backups of a folder on a Windows server', async () => {
+		const fileService = createFileService();
+		await fileService.writeFile(
+			joinPath(backupsOf('/c:/Users/me/repo'), Schemas.file, '1'),
+			VSBuffer.fromString('content')
+		);
+		const paths = [
+			'c:\\Users\\me\\repo', 'C:/Users/me/repo', 'c:\\Users\\me\\other',
+		];
+
+		assert.deepStrictEqual(
+			await getWebFoldersWithBackups(fileService, home, paths, authority),
+			{ found: new Set(paths.slice(0, 2)), unreadable: new Map() }
+		);
+	});
+
 	test('reads only the backup folders of the requested paths', async () => {
 		const fileService = createFileService();
 		for (let i = 0; i < 100; i++) {

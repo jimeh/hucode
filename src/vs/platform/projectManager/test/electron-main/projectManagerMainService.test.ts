@@ -19,7 +19,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter as BaseEmitter } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { basename } from '../../../../base/common/path.js';
-import { isLinux } from '../../../../base/common/platform.js';
+import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { dirname as resourceDirname } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
@@ -1983,6 +1983,24 @@ suite('GitWorktreeService', () => {
 				cwd: '/workspace/repo',
 			}],
 		});
+	});
+
+	(isWindows ? test.skip : test)('createWorktree keeps `..` in a custom path, which can follow a symbolic link', async () => {
+		const service = new GitWorktreeService(
+			new NullLogService(),
+			async () => ({ stdout: '', stderr: '' }),
+			async () => false,
+			async () => { },
+		);
+
+		assert.strictEqual(
+			await service.createWorktree(
+				'/repo',
+				{ path: '/base/link/../feature', startPoint: 'main' },
+				['/base/feature']
+			),
+			'/base/link/../feature'
+		);
 	});
 
 	test('isValidBranchName delegates to git check-ref-format', async () => {

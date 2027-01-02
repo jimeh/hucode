@@ -581,7 +581,7 @@ suite('WebHucodeShellService', () => {
 			}, {
 				scheme: 'vscode-remote',
 				authority: 'server-authority',
-				path: URI.file(windowsPath).path,
+				path: '/C:/Users/test/project',
 			});
 			assert.strictEqual(await createWebHucodeShellFolderAccess(
 				'server-authority',
@@ -1959,6 +1959,33 @@ suite('WebHucodeShellService', () => {
 			isHostedOmniWorkspace: 'true',
 			hostedInstanceId: state.instances[0].instanceId,
 		});
+	});
+
+	test('addresses a folder on a Windows server by its URI path', async () => {
+		const { service, surface, browser } = createService();
+		const folderOf = (url: string) => new URL(url).searchParams.get('folder');
+		const folders: { hosted: string | null; newWindow: string | null }[] = [];
+
+		for (const path of ['c:\\Users\\me\\repo', 'C:/Users/me/repo']) {
+			const state = await service.openWorkspace(
+				browser.windowId, path, 'project'
+			);
+			const { instanceId } = state.instances[0];
+			const hosted = folderOf(getIframe(surface, instanceId).src);
+			connectChild(browser, surface, instanceId);
+			await service.reopenWorkspaceInNormalWindow(
+				browser.windowId, instanceId
+			);
+			folders.push({
+				hosted,
+				newWindow: folderOf(browser.openedUrls.at(-1) ?? ''),
+			});
+		}
+
+		assert.deepStrictEqual(folders, [
+			{ hosted: '/c:/Users/me/repo', newWindow: '/c:/Users/me/repo' },
+			{ hosted: '/C:/Users/me/repo', newWindow: '/C:/Users/me/repo' },
+		]);
 	});
 
 	test('serves the hosted capability over the transferred message port', async () => {
@@ -9042,8 +9069,9 @@ suite('WebHucodeShellService', () => {
 			}]);
 
 			await service.openWorkspace(browser.windowId, 'c:/repo');
+			await service.openWorkspace(browser.windowId, 'c:\\repo');
 
-			assert.deepStrictEqual(hostedFolders(surface), [exactPath]);
+			assert.deepStrictEqual(hostedFolders(surface), ['/C:/Repo']);
 		});
 
 		test('two spellings are two folders where letter case matters', async () => {

@@ -5,6 +5,7 @@
 
 import { mainWindow } from '../../../base/browser/window.js';
 import { IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Schemas } from '../../../base/common/network.js';
 import { URI, UriDto } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { readHucodeWebUserDataResponseError, readHucodeWebUserDataStore, runHucodeWebUserDataUploadWithLeaseRenewal } from '../../../platform/environment/browser/hucodeWebUserDataClient.js';
@@ -448,7 +449,17 @@ export function toHucodeRemoteUserDataProfile(profile: UriDto<IUserDataProfile>,
 		languageModelsResource: remote(profile.languageModelsResource),
 		cacheHome: remote(profile.cacheHome),
 		agentPluginsHome: remote(profile.agentPluginsHome),
-		workspaces: profile.workspaces?.map(remote),
+		// Folders on the server get its current address. That includes those that
+		// a browser saved while the server had another one. An association can
+		// also hold an address that cannot have an authority: Omni used to open
+		// `c:\repo` as one with the scheme `c`.
+		workspaces: profile.workspaces
+			?.map(workspace => URI.revive(workspace))
+			.map(workspace =>
+				workspace.scheme === Schemas.file ||
+					workspace.scheme === Schemas.vscodeRemote
+					? remote(workspace)
+					: workspace),
 	};
 }
 

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isEqual } from '../../../base/common/extpath.js';
+import { hasDriveLetter, isEqual } from '../../../base/common/extpath.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
 import { isLinux, isWeb, isWindows } from '../../../base/common/platform.js';
@@ -16,6 +16,8 @@ import { getHucodeServerPathCaseSensitive } from
 import { ILabelService } from '../../../platform/label/common/label.js';
 import { WorktreeRecord } from
 	'../../../platform/projectManager/common/projectManager.js';
+import { isWindowsFolderPath, toServerFolderUriPath } from
+	'../../../platform/projectManager/common/projectFolderPath.js';
 import { projectManagerPathsEqual } from
 	'../../../platform/projectManager/common/projectManagerState.js';
 import type { IBrowserWorkbenchEnvironmentService } from
@@ -115,17 +117,25 @@ export function createFolderPathComparer(
  *
  * Labels of `file` folders follow the browser's system: on Windows they have
  * backslashes and no `~`. Labels of remote folders follow the server's system,
- * once the server has reported it. Until then only the separator is known.
+ * once the server has reported it. Until then only the separator is known. They
+ * are used where the two systems differ.
  */
 export function getProjectFolderPathLabel(
 	labelService: ILabelService,
 	path: string,
-	isWindowsBrowser = isWeb && isWindows
+	browserSystem = isWeb ? (isWindows ? 'windows' : 'posix') : undefined
 ): string {
-	return isWindowsBrowser && path.startsWith('/')
+	const hasDrive = hasDriveLetter(path, true);
+	const serverSystem = hasDrive ? 'windows' : 'posix';
+	// The label of a remote folder leaves out the host of a UNC path.
+	const isUncPath = !hasDrive && isWindowsFolderPath(path);
+	return browserSystem && browserSystem !== serverSystem && !isUncPath
 		? labelService.getUriLabel(
-			URI.from({ scheme: Schemas.vscodeRemote, path }),
-			{ separator: '/' }
+			URI.from({
+				scheme: Schemas.vscodeRemote,
+				path: toServerFolderUriPath(path),
+			}),
+			{ separator: serverSystem === 'windows' ? '\\' : '/' }
 		)
 		: labelService.getUriLabel(URI.file(path));
 }

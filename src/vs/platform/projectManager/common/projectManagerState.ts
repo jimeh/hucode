@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { toSlashes } from '../../../base/common/extpath.js';
+import { isWindowsFolderPath } from './projectFolderPath.js';
 import {
 	PROJECT_MANAGER_STORAGE_VERSION,
 	StoredArbitraryWorkbenchRecord,
@@ -141,13 +143,18 @@ export function projectManagerPathsEqual(
 }
 
 /**
- * Returns the map/set key used for project-manager path comparisons.
+ * Returns the map/set key used for project-manager path comparisons. On Windows,
+ * Git reports paths with `/` and the file system with `\`.
  */
 export function getProjectManagerPathComparisonKey(
 	path: string,
 	isCaseSensitive: boolean
 ): string {
-	return isCaseSensitive ? path : path.toLowerCase();
+	if (isCaseSensitive) {
+		return path;
+	}
+	return (isWindowsFolderPath(path) ? toSlashes(path) : path)
+		.toLowerCase();
 }
 
 /**

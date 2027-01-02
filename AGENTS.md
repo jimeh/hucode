@@ -304,6 +304,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `getProjectFolderPath()` from `platform/projectManager/common/`. Unit suites
   cannot detect a slip on Linux, where both give the same path. The serve-web
   smoke covers it in a browser context with a Windows user agent.
+- The path of a folder on a Windows server is `c:\repo` or `C:/repo`, depending
+  on the browser and on whether Git reported it. Neither is the path of its URI,
+  and `URI.parse()` reads the drive letter as a scheme. Turn such a path into an
+  address with `toServerFolderUriPath()`, and compare it through
+  `getProjectManagerPathComparisonKey()`, which ignores the separator. CI runs
+  no Windows server, so check changes to this on one.
 - The letter-case rule for those paths is the server's too. In code that web Omni
   runs, compare folder paths with the comparer from
   `createFolderPathComparer(environmentService)`, or index them with a

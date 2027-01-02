@@ -32,7 +32,7 @@ import {
 } from '../common/projectManager.js';
 import { getProjectManagerPathComparisonKey } from
 	'../common/projectManagerState.js';
-import { GitCommandError, GitWorktreeService } from './gitWorktreeService.js';
+import { GitCommandError, GitWorktreeService, toFileSystemPath } from './gitWorktreeService.js';
 
 const GIT_MONITOR_DEBOUNCE_MS = 1000;
 const GIT_MONITOR_RETRY_DELAYS_MS = [1000, 2000, 5000, 10_000, 30_000] as const;
@@ -700,7 +700,7 @@ export class GitWorktreeMonitor extends Disposable {
 				this.targetConcurrency,
 				token,
 				async (targetPath, operationToken) => {
-					addProbe(targetPath);
+					addProbe(toFileSystemPath(targetPath));
 					addProbe(join(targetPath, '.git'));
 					try {
 						const projectRoot = await this.gitWorktreeService
@@ -860,10 +860,14 @@ export class GitWorktreeMonitor extends Disposable {
 		worktreeRoot: string,
 		addProbe: (path: string) => void
 	): void {
-		if (!isEqualOrParent(targetPath, worktreeRoot, !isLinux)) {
+		let current = toFileSystemPath(targetPath);
+		if (!isEqualOrParent(
+			current,
+			toFileSystemPath(worktreeRoot),
+			!isLinux
+		)) {
 			return;
 		}
-		let current = targetPath;
 		while (true) {
 			addProbe(join(current, '.git'));
 			if (this.pathKey(current) === this.pathKey(worktreeRoot)) {
@@ -984,10 +988,11 @@ export class GitWorktreeMonitor extends Disposable {
 		targetPath: string,
 		worktrees: readonly WorktreeRecord[]
 	): WorktreeRecord | undefined {
+		const target = toFileSystemPath(targetPath);
 		return worktrees
 			.filter(worktree => isEqualOrParent(
-				targetPath,
-				worktree.path,
+				target,
+				toFileSystemPath(worktree.path),
 				!isLinux
 			))
 			.toSorted((a, b) => b.path.length - a.path.length)[0];
