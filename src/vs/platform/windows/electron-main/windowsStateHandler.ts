@@ -7,12 +7,12 @@ import electron from 'electron';
 import { Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { isLinux, isMacintosh } from '../../../base/common/platform.js';
-import { isEqual } from '../../../base/common/extpath.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../log/common/log.js';
+import { projectManagerPathsEqual } from '../../projectManager/common/projectManagerState.js';
 import { IStateService } from '../../state/node/state.js';
 import {
 	INativeWindowConfiguration,
@@ -193,7 +193,11 @@ export function applyHucodeOmniWorkbenchMigrationToWindowState(
 			continue;
 		}
 		const index = residents.findIndex(resident =>
-			isEqual(resident.worktreePath, worktreePath, !isLinux)
+			projectManagerPathsEqual(
+				resident.worktreePath,
+				worktreePath,
+				isLinux
+			)
 		);
 		const existing = index < 0 ? undefined : residents[index];
 		const migrated: IOmniWorkspaceRestoreEntry = {
@@ -768,6 +772,6 @@ function findMigrationPathValue(
 	worktreePath: string
 ): string | undefined {
 	return Object.entries(record).find(([candidate]) =>
-		isEqual(candidate, worktreePath, !isLinux)
+		projectManagerPathsEqual(candidate, worktreePath, isLinux)
 	)?.[1];
 }

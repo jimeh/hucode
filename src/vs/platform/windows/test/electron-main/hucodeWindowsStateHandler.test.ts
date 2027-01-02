@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { tmpdir } from 'os';
 import { join } from '../../../../base/common/path.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import {
@@ -212,6 +213,40 @@ suite('HucodeWindowsStateHandler', () => {
 			state: 'loaded',
 			lastActiveAt: 88,
 		}]);
+	});
+
+	// The file system reports `c:\\repo` and Git `C:/repo`.
+	(isLinux ? test.skip : test)('migrates a worktree that is stored in another spelling', () => {
+		const migrate = (omniResidentWorkspaces: { worktreePath: string }[]) => {
+			const state: Parameters<
+				typeof applyHucodeOmniWorkbenchMigrationToWindowState
+			>[0] = {
+				omniResidentWorkspaces,
+				omniRetainedWorkbenches: [{
+					id: 'legacy-project',
+					folderUri: URI.file('C:/repo').toJSON(),
+					desiredState: 'loaded',
+					order: 0,
+				}],
+			};
+			applyHucodeOmniWorkbenchMigrationToWindowState(state, {
+				sourceId: 'live:1',
+				workbenchIdsByLegacyId: {},
+				workbenchIdsByPath: {},
+				projectIdsByPath: { 'C:/repo': 'project' },
+			});
+			return state.omniResidentWorkspaces?.map(
+				({ projectId, state }) => [projectId, state]
+			);
+		};
+
+		assert.deepStrictEqual({
+			alreadyResident: migrate([{ worktreePath: 'c:\\repo' }]),
+			fromRetained: migrate([]),
+		}, {
+			alreadyResident: [['project', 'loaded']],
+			fromRetained: [['project', 'loaded']],
+		});
 	});
 
 	test('migrates a resident-only arbitrary workbench into a loaded overlay',
