@@ -1271,9 +1271,11 @@ export class ResidentHostedWorkspacesController extends Disposable {
 
 	/** Cuts off an instance whose renderer ended or is about to. */
 	private untrustView(instance: IHostedWorkbenchInstance): void {
-		this.window.hucodeOmniWindowControls?.remove(instance.instanceId);
 		this.invalidateHostedShellBinding(instance);
 		if (typeof instance.trustedWebContentsId === 'number') {
+			// Once per renderer: its late end must not affect a newer instance
+			// that took over the ID.
+			this.window.hucodeOmniWindowControls?.remove(instance.instanceId);
 			this.untrustHostedWorkspaceWebContents(
 				instance.trustedWebContentsId,
 				instance.instanceId

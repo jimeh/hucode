@@ -137,7 +137,7 @@ class TestWebContents extends EventEmitter {
 	sendHook: ((channel: string, request: unknown) => boolean) | undefined;
 	closeHook: (() => void) | undefined;
 	reloadHook: (() => void) | undefined;
-	deferDestroyedEvent = false;
+	deferDestroyedEvent: boolean | Promise<void> = false;
 
 	constructor(
 		id: number,
@@ -273,7 +273,9 @@ class TestWebContents extends EventEmitter {
 		this.closeCalls.push(options);
 		this.closeHook?.();
 		this.destroyed = true;
-		if (this.deferDestroyedEvent) {
+		if (this.deferDestroyedEvent instanceof Promise) {
+			void this.deferDestroyedEvent.then(() => this.emit('destroyed'));
+		} else if (this.deferDestroyedEvent) {
 			setTimeout(() => this.emit('destroyed'), 0);
 		} else {
 			this.emit('destroyed');
@@ -387,13 +389,14 @@ class TestHostedWorkbenchView {
 
 class TestHostedWorkbenchViewFactory implements IHostedWorkbenchViewFactory {
 	readonly views: TestHostedWorkbenchView[] = [];
+	createViewHook: (() => void) | undefined;
 	private nextWebContentsId = 1;
 
 	constructor(
 		private readonly ipcMain: TestHostedWorkspaceIpcMain,
 		private readonly loadUrlErrors: Error[] = [],
 		private readonly loadUrlPromises: Promise<void>[] = [],
-		private readonly deferDestroyedEvents: boolean[] = []
+		private readonly deferDestroyedEvents: Array<boolean | Promise<void>> = []
 	) { }
 
 	createView(): IHostedWorkbenchView {
@@ -405,6 +408,7 @@ class TestHostedWorkbenchViewFactory implements IHostedWorkbenchViewFactory {
 		view.rawWebContents.deferDestroyedEvent =
 			this.deferDestroyedEvents.shift() ?? false;
 		this.views.push(view);
+		this.createViewHook?.();
 		return view as unknown as IHostedWorkbenchView;
 	}
 }
@@ -663,7 +667,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly ipcMain?: TestHostedWorkspaceIpcMain;
 		readonly loadUrlErrors?: Error[];
 		readonly loadUrlPromises?: Promise<void>[];
-		readonly deferDestroyedEvents?: boolean[];
+		readonly deferDestroyedEvents?: Array<boolean | Promise<void>>;
 		readonly beforeUnloadTimeoutMs?: number;
 		readonly readyTimeoutMs?: number;
 		readonly overlayCaptureSettleTimeoutMs?: number;
@@ -7257,6 +7261,66 @@ suite('ResidentHostedWorkspacesController', () => {
 				'loaded'
 			);
 		});
+
+	test('a superseded renderer that ends late keeps the window controls of the next one',
+		async () => {
+			const target = createWorktree('late-target');
+			const caller = createWorktree('late-caller');
+			const heldLoad = new DeferredPromise<void>();
+			const rendererEnd = new DeferredPromise<void>();
+			const { appliedWindowControls, controller, viewFactory, window } =
+				createController({
+					loadUrlPromises: [
+						Promise.resolve(),
+						Promise.resolve(),
+						heldLoad.p,
+					],
+					deferDestroyedEvents: [false, false, rendererEnd.p],
+				});
+			await controller.openAdmittedWorkspace(target, 'project-target');
+			const targetInstanceId = controller.getState().activeInstanceId!;
+			controller.notifyHostedWorkspaceReady(targetInstanceId);
+			await controller.openAdmittedWorkspace(caller, 'project-caller');
+			controller.notifyHostedWorkspaceReady(
+				controller.getState().activeInstanceId!
+			);
+			await controller.suspendWorkspace(targetInstanceId);
+			const dormant = controller.getState().instances.find(instance =>
+				instance.worktreePath === target);
+
+			// The caller navigates away while the dormant workbench loads.
+			const viewCreated = new DeferredPromise<void>();
+			viewFactory.createViewHook = () => void viewCreated.complete();
+			const navigation = controller.navigateHostedShellToFolder(
+				controller.acquireHostedShellBinding(2)!,
+				{ folderUri: URI.file(target).toJSON() },
+				{ isCurrentAndActiveVisible: async () => true }
+			);
+			await viewCreated.p;
+			viewFactory.views[1].rawWebContents.startNavigation(false, true);
+			await heldLoad.complete();
+			assert.strictEqual(
+				await navigation,
+				HucodeHostedShellOperationOutcome.Superseded
+			);
+
+			await controller.openAdmittedWorkspace(target, 'project-target');
+			viewFactory.views[3].rawWebContents.commitNavigation();
+			await rendererEnd.complete();
+			window.hucodeOmniWindowControls!.update(
+				dormant!.instanceId,
+				{ backgroundColor: 'reopened' }
+			);
+
+			assert.deepStrictEqual({
+				activeInstanceId: controller.getState().activeInstanceId,
+				windowControls: appliedWindowControls.at(-1),
+			}, {
+				activeInstanceId: dormant!.instanceId,
+				windowControls: 'reopened',
+			});
+		});
+
 	suite('asynchronous folder stats', () => {
 		function retainedRecord(id: string, path: string) {
 			return {
