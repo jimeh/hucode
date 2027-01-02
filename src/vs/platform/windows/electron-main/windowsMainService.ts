@@ -1106,6 +1106,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			if (contextWindow?.config?.isSessionsWindow) {
 				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the agents window
 			}
+			if (contextWindow?.isOmniWindow) {
+				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the Hucode Omni shell and its workbenches
+			}
 			return { windowToUse: contextWindow, forceNewWindow };
 		}
 		return { windowToUse: undefined, forceNewWindow };
