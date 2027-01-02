@@ -35,13 +35,11 @@ class WorkbenchNativeHostService implements INativeHostService {
 
 	constructor(
 		@INativeWorkbenchEnvironmentService environmentService: INativeWorkbenchEnvironmentService,
-		@IMainProcessService mainProcessService: IMainProcessService,
-		@IHucodeHostedShellService hucodeHostedShellService: IHucodeHostedShellService
+		@IMainProcessService mainProcessService: IMainProcessService
 	) {
 		return createHucodeWorkbenchNativeHostService(
 			environmentService,
-			mainProcessService,
-			hucodeHostedShellService
+			mainProcessService
 		) as unknown as WorkbenchNativeHostService;
 	}
 }

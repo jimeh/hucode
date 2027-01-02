@@ -63,7 +63,6 @@ export const OMNI_CONFIGURATION_OVERRIDES: OmniConfigurationOverrides = {
 	},
 	'update.showReleaseNotes': { default: false, readOnly: true },
 	'window.commandCenter': { default: false, readOnly: true },
-	'window.customMenuBarAltFocus': { default: false, readOnly: true },
 	'window.dialogStyle': { default: 'native' },
 	'window.menuStyle': { default: 'custom' },
 	'window.title': { default: '${appName}', readOnly: true },

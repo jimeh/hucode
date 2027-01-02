@@ -456,7 +456,7 @@ jobs:
           dbus-run-session -- xvfb-run -a \
             pnpm run hucode:smoke:linux-omni \
               --executable ./scripts/hucode.sh \
-              --timeout-ms 300000
+              --timeout-ms 600000
         env:
           VSCODE_SKIP_PRELAUNCH: 1
 

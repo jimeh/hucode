@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { isEqual } from '../../../../base/common/extpath.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
@@ -12,6 +11,8 @@ import { INativeHostService } from
 	'../../../../platform/native/common/native.js';
 import { IProjectManagerService } from
 	'../../../../platform/projectManager/common/projectManager.js';
+import { projectManagerPathsEqual } from
+	'../../../../platform/projectManager/common/projectManagerState.js';
 import {
 	IOpenWindowOptions,
 	IWindowOpenable,
@@ -166,7 +167,7 @@ async function getProjectWorktreeTarget(
 	try {
 		for (const project of await projectManagerService.getProjects()) {
 			const worktree = project.worktrees.find(candidate =>
-				isEqual(candidate.path, path, !isLinux)
+				projectManagerPathsEqual(candidate.path, path, isLinux)
 			);
 			if (worktree) {
 				return {

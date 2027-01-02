@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { isEqual } from '../../../../base/common/extpath.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
@@ -57,24 +56,28 @@ suite('FolderPathCase', () => {
 				['/repo/foo', '/repo/foo'],
 				['/repo/foo', '/repo/Foo'],
 				['/repo/foo', '/repo/bar'],
-				// `toLowerCase()` treats these unlike `isEqual()`.
+				// The project manager compares lowercased paths.
 				['/A\u03a3', '/A\u03c3'],
 				['/A\u03a3', '/A\u03c2'],
 				['/\u0130', '/i\u0307'],
+				// A workbench reports the first form on Windows, and Git the second.
+				['c:\\repo\\foo', 'C:/repo/foo'],
 			];
 			const compare = (environment: IWorkbenchEnvironmentService) => {
 				const pathsEqual = createFolderPathComparer(environment);
 				return pairs.map(([a, b]) => pathsEqual(a, b));
 			};
 
+			const caseSensitive = [true, false, false, false, false, false, false];
+			const caseIgnoring = [true, true, false, false, true, true, true];
 			assert.deepStrictEqual({
 				caseSensitiveServer: compare(webEnvironment(true)),
 				caseIgnoringServer: compare(webEnvironment(false)),
 				desktop: compare({} as IWorkbenchEnvironmentService),
 			}, {
-				caseSensitiveServer: [true, false, false, false, false, false],
-				caseIgnoringServer: [true, true, false, false, true, true],
-				desktop: pairs.map(([a, b]) => isEqual(a, b, !isLinux)),
+				caseSensitiveServer: caseSensitive,
+				caseIgnoringServer: caseIgnoring,
+				desktop: isLinux ? caseSensitive : caseIgnoring,
 			});
 		});
 

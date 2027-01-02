@@ -14,6 +14,7 @@ import { FocusMode, IApplicationBadge } from '../../native/common/native.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { DEFAULT_AUX_WINDOW_SIZE, DEFAULT_EMPTY_WINDOW_SIZE, DEFAULT_WORKSPACE_WINDOW_SIZE, INativeWindowConfiguration } from '../common/window.js';
+import { HucodeOmniWindowControls } from './hucodeOmniWindowControls.js';
 
 export interface IBaseWindow extends IDisposable {
 
@@ -44,7 +45,7 @@ export interface IBaseWindow extends IDisposable {
 	/** Does what a double-click on the title bar of the window does, as the system settings say. */
 	handleTitleDoubleClick(): void;
 
-	updateWindowControls(options: { height?: number; horizontalInset?: number; backgroundColor?: string; foregroundColor?: string; dimmed?: boolean }): void;
+	updateWindowControls(options: { height?: number; horizontalInset?: number; backgroundColor?: string; foregroundColor?: string; dimmed?: boolean; hostedInstanceId?: string }): void;
 
 	matches(webContents: electron.WebContents): boolean;
 }
@@ -72,6 +73,8 @@ export interface ICodeWindow extends IBaseWindow {
 	readonly isExtensionDevelopmentHost: boolean;
 	readonly isExtensionTestHost: boolean;
 	readonly isOmniWindow: boolean;
+	/** Shares the native window controls of an Omni window. Absent on macOS. */
+	readonly hucodeOmniWindowControls?: HucodeOmniWindowControls;
 
 	readonly isReady: boolean;
 	ready(): Promise<ICodeWindow>;

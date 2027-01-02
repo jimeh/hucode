@@ -65,7 +65,7 @@ import { NotificationsToasts } from '../../workbench/browser/parts/notifications
 import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNotificationRowHeight } from '../../workbench/browser/parts/notifications/notificationsViewer.js';
 import { IMarkdownRendererService } from '../../platform/markdown/browser/markdownRenderer.js';
 import { EditorMarkdownCodeBlockRenderer } from '../../editor/browser/widget/markdownRenderer/browser/editorMarkdownCodeBlockRenderer.js';
-import { registerHucodeOmniTitleService } from './parts/titlebarPart.js';
+import { registerHucodeOmniTitleService, TitleService } from './parts/titlebarPart.js';
 import { OmniHostPart } from './parts/omniHostPart.js';
 import { ProjectsPart } from './parts/projectsPart.js';
 import { createOmniGridDescriptor } from './omniLayoutModel.js';
@@ -82,6 +82,11 @@ export interface IWorkbenchOptions {
 	 * Whether this workbench is running as the browser serve-web Omni shell.
 	 */
 	isWebOmniShell?: boolean;
+
+	/**
+	 * The title service to use instead of the browser one.
+	 */
+	titleService?: typeof TitleService;
 }
 
 //#endregion
@@ -420,7 +425,10 @@ export class Workbench extends Disposable implements IWorkbenchLayoutService {
 		}
 
 		// Override the platform title service after contributed services install.
-		registerHucodeOmniTitleService(serviceCollection);
+		registerHucodeOmniTitleService(
+			serviceCollection,
+			this.options?.titleService
+		);
 
 		const instantiationService = new InstantiationService(serviceCollection, true);
 

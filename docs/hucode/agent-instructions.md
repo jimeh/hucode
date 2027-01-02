@@ -867,10 +867,14 @@ human-facing guides rather than replacing them.
   in the hosted state as `ownerWindowFocused`. Do not derive it from
   `nativeHostService.getActiveWindowId()`, which falls back to the last active
   window while the application is in the background.
-  Hidden workbenches repaint too, but share one set of native window controls,
-  so `HucodeHostedWindowControls` holds back their colors until they are shown.
-  Height and dimming pass through; replaying them on show can apply a stale
-  value.
+- On Windows and Linux, the shell and all workbenches of an Omni window share
+  one set of native window controls. Each surface reports its colors, height,
+  and dimming whenever they change, also while hidden. Only
+  `HucodeOmniWindowControls` in the main process decides what shows, and
+  `ResidentHostedWorkspacesController` tells it which workbench is at the top
+  right. Do not hold back or replay values in a renderer: the connections of
+  the surfaces have no order between them, so a renderer cannot know which
+  value is the newest.
 - On the web, a page gets no focus or blur event while a webview nested in a
   hosted workbench holds the keyboard. The shell therefore also checks
   `document.hasFocus()` at an interval. Removing the focused iframe leaves the

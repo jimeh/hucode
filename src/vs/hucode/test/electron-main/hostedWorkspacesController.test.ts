@@ -23,6 +23,7 @@ import {
 } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfilesMainService } from
 	'../../../platform/userDataProfile/electron-main/userDataProfile.js';
+import { HucodeOmniWindowControls } from '../../../platform/window/electron-main/hucodeOmniWindowControls.js';
 import { UnloadReason, ICodeWindow } from '../../../platform/window/electron-main/window.js';
 import { INativeWindowConfiguration, IRectangle } from '../../../platform/window/common/window.js';
 import {
@@ -136,7 +137,7 @@ class TestWebContents extends EventEmitter {
 	sendHook: ((channel: string, request: unknown) => boolean) | undefined;
 	closeHook: (() => void) | undefined;
 	reloadHook: (() => void) | undefined;
-	deferDestroyedEvent = false;
+	deferDestroyedEvent: boolean | Promise<void> = false;
 
 	constructor(
 		id: number,
@@ -162,6 +163,11 @@ class TestWebContents extends EventEmitter {
 			isMainFrame,
 			frame: null,
 		} as Electron.Event<Electron.WebContentsDidStartNavigationEventParams>);
+	}
+
+	/** Replaces the document, as a load or a reload does. */
+	commitNavigation(): void {
+		this.emit('did-navigate');
 	}
 
 	isDestroyed(): boolean {
@@ -267,7 +273,9 @@ class TestWebContents extends EventEmitter {
 		this.closeCalls.push(options);
 		this.closeHook?.();
 		this.destroyed = true;
-		if (this.deferDestroyedEvent) {
+		if (this.deferDestroyedEvent instanceof Promise) {
+			void this.deferDestroyedEvent.then(() => this.emit('destroyed'));
+		} else if (this.deferDestroyedEvent) {
 			setTimeout(() => this.emit('destroyed'), 0);
 		} else {
 			this.emit('destroyed');
@@ -381,13 +389,14 @@ class TestHostedWorkbenchView {
 
 class TestHostedWorkbenchViewFactory implements IHostedWorkbenchViewFactory {
 	readonly views: TestHostedWorkbenchView[] = [];
+	createViewHook: (() => void) | undefined;
 	private nextWebContentsId = 1;
 
 	constructor(
 		private readonly ipcMain: TestHostedWorkspaceIpcMain,
 		private readonly loadUrlErrors: Error[] = [],
 		private readonly loadUrlPromises: Promise<void>[] = [],
-		private readonly deferDestroyedEvents: boolean[] = []
+		private readonly deferDestroyedEvents: Array<boolean | Promise<void>> = []
 	) { }
 
 	createView(): IHostedWorkbenchView {
@@ -399,6 +408,7 @@ class TestHostedWorkbenchViewFactory implements IHostedWorkbenchViewFactory {
 		view.rawWebContents.deferDestroyedEvent =
 			this.deferDestroyedEvents.shift() ?? false;
 		this.views.push(view);
+		this.createViewHook?.();
 		return view as unknown as IHostedWorkbenchView;
 	}
 }
@@ -657,7 +667,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		readonly ipcMain?: TestHostedWorkspaceIpcMain;
 		readonly loadUrlErrors?: Error[];
 		readonly loadUrlPromises?: Promise<void>[];
-		readonly deferDestroyedEvents?: boolean[];
+		readonly deferDestroyedEvents?: Array<boolean | Promise<void>>;
 		readonly beforeUnloadTimeoutMs?: number;
 		readonly readyTimeoutMs?: number;
 		readonly overlayCaptureSettleTimeoutMs?: number;
@@ -742,8 +752,15 @@ suite('ResidentHostedWorkspacesController', () => {
 					));
 			},
 		} as unknown as IUserDataProfilesMainService;
+		// Shared by the window controls of the shell and every workbench.
+		const appliedWindowControls: unknown[] = [];
 		const window = {
 			id: options.windowId ?? 1,
+			hucodeOmniWindowControls: new HucodeOmniWindowControls(
+				({ backgroundColor, dimmed }) => appliedWindowControls.push(
+					dimmed ? `${backgroundColor} dimmed` : backgroundColor
+				)
+			),
 			win: new TestBrowserWindow() as unknown as Electron.BrowserWindow,
 			config: {
 				windowId: options.windowId ?? 1,
@@ -844,6 +861,7 @@ suite('ResidentHostedWorkspacesController', () => {
 		));
 
 		return {
+			appliedWindowControls,
 			browserViewMainService,
 			controller,
 			focusHostedWorkspaceByPathCalls,
@@ -6292,6 +6310,92 @@ suite('ResidentHostedWorkspacesController', () => {
 		);
 	});
 
+	test('window controls follow the surface at the top right of the window',
+		async () => {
+			const {
+				appliedWindowControls,
+				controller,
+				viewFactory,
+				window,
+			} = createController();
+			const controls = window.hucodeOmniWindowControls!;
+			const shell = window.win!.webContents as unknown as TestWebContents;
+			/** A document commits, and later reports the state of its title bar. */
+			const load = (view: number, color: string) => {
+				viewFactory.views[view].rawWebContents.commitNavigation();
+				controls.update(`instance-${view + 1}`, { backgroundColor: color });
+			};
+			const open = async (name: string, view: number, color: string) => {
+				await controller.openAdmittedWorkspace(
+					createWorktree(name),
+					`project-${name}`
+				);
+				load(view, color);
+				controller.notifyHostedWorkspaceReady(`instance-${view + 1}`);
+			};
+			const steps: unknown[] = [];
+			const step = async (name: string, run: () => unknown) => {
+				appliedWindowControls.length = 0;
+				await run();
+				steps.push([name, ...appliedWindowControls]);
+			};
+
+			await step('shell loads', () => {
+				shell.commitNavigation();
+				controls.update(undefined, { backgroundColor: 'shell' });
+			});
+			await step('opens Alpha', () => open('alpha', 0, 'alpha'));
+			await step('a dialog opens in Alpha', () =>
+				controls.update('instance-1', { dimmed: true }));
+			await step('opens Bravo', () => open('bravo', 1, 'bravo'));
+			await step('hidden Alpha closes its dialog', () =>
+				controls.update('instance-1', { dimmed: false }));
+			await step('a shell dialog covers Bravo', async () => {
+				controls.update(undefined, { dimmed: true });
+				await controller.setWorkspaceOverlayOcclusion(true);
+			});
+			await step('the shell dialog closes', async () => {
+				controls.update(undefined, { dimmed: false });
+				await controller.setWorkspaceOverlayOcclusion(false);
+			});
+			await step('a dialog opens in Bravo', () =>
+				controls.update('instance-2', { dimmed: true }));
+			await step('Bravo reloads', () => load(1, 'bravo'));
+			await step('a dialog opens again', () =>
+				controls.update('instance-2', { dimmed: true }));
+			await step('Bravo crashes', () => {
+				viewFactory.views[1].rawWebContents.emit('render-process-gone');
+				controls.update('instance-2', { backgroundColor: 'late' });
+			});
+			await step('Bravo reopens', () => open('bravo', 2, 'bravo again'));
+			await step('suspends Bravo', () =>
+				controller.suspendWorkspace('instance-3'));
+			await step('unloads Alpha', () =>
+				controller.closeWorkspace('instance-1'));
+			await step('a late message of Alpha', () =>
+				controls.update('instance-1', { backgroundColor: 'late' }));
+
+			assert.deepStrictEqual(steps, [
+				['shell loads', 'shell'],
+				['opens Alpha', 'alpha'],
+				['a dialog opens in Alpha', 'alpha dimmed'],
+				// The shell shows until Bravo has painted.
+				['opens Bravo', 'shell', 'bravo'],
+				['hidden Alpha closes its dialog'],
+				['a shell dialog covers Bravo', 'bravo dimmed'],
+				['the shell dialog closes', 'bravo'],
+				['a dialog opens in Bravo', 'bravo dimmed'],
+				['Bravo reloads', 'shell', 'bravo'],
+				['a dialog opens again', 'bravo dimmed'],
+				['Bravo crashes', 'shell'],
+				['Bravo reopens', 'bravo again'],
+				// Both within one synchronous step, so the window never paints it.
+				['suspends Bravo', 'shell', 'alpha'],
+				['unloads Alpha', 'shell'],
+				['a late message of Alpha'],
+			]);
+		});
+
 	test('an unsaved-edits report lasts as long as the document it came from',
 		async () => {
 			const alpha = createWorktree('unsaved-alpha');
@@ -7157,6 +7261,66 @@ suite('ResidentHostedWorkspacesController', () => {
 				'loaded'
 			);
 		});
+
+	test('a superseded renderer that ends late keeps the window controls of the next one',
+		async () => {
+			const target = createWorktree('late-target');
+			const caller = createWorktree('late-caller');
+			const heldLoad = new DeferredPromise<void>();
+			const rendererEnd = new DeferredPromise<void>();
+			const { appliedWindowControls, controller, viewFactory, window } =
+				createController({
+					loadUrlPromises: [
+						Promise.resolve(),
+						Promise.resolve(),
+						heldLoad.p,
+					],
+					deferDestroyedEvents: [false, false, rendererEnd.p],
+				});
+			await controller.openAdmittedWorkspace(target, 'project-target');
+			const targetInstanceId = controller.getState().activeInstanceId!;
+			controller.notifyHostedWorkspaceReady(targetInstanceId);
+			await controller.openAdmittedWorkspace(caller, 'project-caller');
+			controller.notifyHostedWorkspaceReady(
+				controller.getState().activeInstanceId!
+			);
+			await controller.suspendWorkspace(targetInstanceId);
+			const dormant = controller.getState().instances.find(instance =>
+				instance.worktreePath === target);
+
+			// The caller navigates away while the dormant workbench loads.
+			const viewCreated = new DeferredPromise<void>();
+			viewFactory.createViewHook = () => void viewCreated.complete();
+			const navigation = controller.navigateHostedShellToFolder(
+				controller.acquireHostedShellBinding(2)!,
+				{ folderUri: URI.file(target).toJSON() },
+				{ isCurrentAndActiveVisible: async () => true }
+			);
+			await viewCreated.p;
+			viewFactory.views[1].rawWebContents.startNavigation(false, true);
+			await heldLoad.complete();
+			assert.strictEqual(
+				await navigation,
+				HucodeHostedShellOperationOutcome.Superseded
+			);
+
+			await controller.openAdmittedWorkspace(target, 'project-target');
+			viewFactory.views[3].rawWebContents.commitNavigation();
+			await rendererEnd.complete();
+			window.hucodeOmniWindowControls!.update(
+				dormant!.instanceId,
+				{ backgroundColor: 'reopened' }
+			);
+
+			assert.deepStrictEqual({
+				activeInstanceId: controller.getState().activeInstanceId,
+				windowControls: appliedWindowControls.at(-1),
+			}, {
+				activeInstanceId: dormant!.instanceId,
+				windowControls: 'reopened',
+			});
+		});
+
 	suite('asynchronous folder stats', () => {
 		function retainedRecord(id: string, path: string) {
 			return {

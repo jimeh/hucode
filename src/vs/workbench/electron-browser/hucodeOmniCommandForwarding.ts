@@ -18,7 +18,7 @@ import {
 	HUCODE_OMNI_PROJECTS_SELECTOR,
 	IHucodeOmniCommandForwardingScope,
 	isHucodeForwardedFromOmniShell,
-	isHucodeHostedWorkbenchProfileAction,
+	isHucodeHostedWorkbenchAction,
 	isHucodeOmniShellAction,
 	isHucodeOmniShellLayoutAction,
 } from '../../platform/window/common/hucodeOmniCommandRouting.js';
@@ -197,12 +197,12 @@ export class HucodeOmniCommandForwarding {
 	async forwardActionToWorkspace(
 		request: INativeRunActionInWindowRequest
 	): Promise<boolean> {
-		const hostedProfileAction =
-			isHucodeHostedWorkbenchProfileAction(request.id);
+		const hostedWorkbenchAction =
+			isHucodeHostedWorkbenchAction(request.id);
 		if (
 			!this.nativeEnvironmentService.isOmniWindow ||
 			isHucodeForwardedFromOmniShell(request) ||
-			(this.isShellLocalInputFocused() && !hostedProfileAction)
+			(this.isShellLocalInputFocused() && !hostedWorkbenchAction)
 		) {
 			return false;
 		}
@@ -212,7 +212,7 @@ export class HucodeOmniCommandForwarding {
 		}
 
 		const forwarded = await this.tryForwardActionToWorkspace(request);
-		return forwarded || hostedProfileAction ||
+		return forwarded || hostedWorkbenchAction ||
 			isHucodeOmniShellLayoutAction(request.id);
 	}
 

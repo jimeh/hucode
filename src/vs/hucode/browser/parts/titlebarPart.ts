@@ -32,6 +32,8 @@ import { IConfigurationService } from
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { IColorTheme, IThemeService } from
 	'../../../platform/theme/common/themeService.js';
+import { foreground } from
+	'../../../platform/theme/common/colors/baseColors.js';
 import {
 	TITLE_BAR_ACTIVE_BACKGROUND,
 	TITLE_BAR_INACTIVE_BACKGROUND,
@@ -91,6 +93,10 @@ import {
 } from '../../../workbench/browser/parts/titlebar/titlebarPart.js';
 import { WindowTitle } from
 	'../../../workbench/browser/parts/titlebar/windowTitle.js';
+import {
+	canShowOmniApplicationMenu,
+	OmniApplicationMenu,
+} from './omniApplicationMenu.js';
 import { createOmniWindowTitleServices } from './omniWindowTitleServices.js';
 import { Menus } from '../menus.js';
 import {
@@ -257,6 +263,13 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 
 		this.createWindowControlsSpacer();
 		this.createLeftToolbar();
+		if (this.showsApplicationMenu) {
+			this._register(this.instantiationService.createInstance(
+				OmniApplicationMenu,
+				this.leftContent,
+				this.leftToolbarContainer
+			));
+		}
 
 		this._register(addDisposableListener(
 			this.rootContainer,
@@ -431,13 +444,21 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 				: projectedAppearance?.colors['titleBar.activeForeground']
 			: projectedAppearance?.colors['hucodeOmniTitle.foreground'] ??
 			projectedAppearance?.colors['titleBar.activeForeground'];
+		// Not every theme defines the title color. The native window controls
+		// need the one that the title bar would otherwise inherit.
 		const titleForeground = projectedTitleForeground ??
-			this.getColor(hucodeOmniTitleForeground);
+			this.getColor(hucodeOmniTitleForeground) ??
+			this.getColor(foreground);
 		this.element.style.color = titleForeground || '';
 	}
 
-	get hasZoomableElements(): boolean {
+	/** Whether the application menu can show in this title bar. */
+	protected get showsApplicationMenu(): boolean {
 		return false;
+	}
+
+	get hasZoomableElements(): boolean {
+		return this.showsApplicationMenu;
 	}
 
 	get preventZoom(): boolean {
@@ -491,6 +512,9 @@ export class TitlebarPart extends Part implements ITitlebarPart {
  */
 export class MainTitlebarPart extends TitlebarPart {
 
+	// The styles this depends on only change with a restart.
+	private readonly canShowApplicationMenu: boolean;
+
 	constructor(
 		@IContextMenuService contextMenuService: IContextMenuService,
 		@IConfigurationService configurationService: IConfigurationService,
@@ -513,6 +537,12 @@ export class MainTitlebarPart extends TitlebarPart {
 			contextKeyService,
 			hostService
 		);
+		this.canShowApplicationMenu =
+			canShowOmniApplicationMenu(configurationService);
+	}
+
+	protected override get showsApplicationMenu(): boolean {
+		return this.canShowApplicationMenu;
 	}
 }
 
@@ -634,10 +664,11 @@ export class TitleService extends MultiWindowParts<TitlebarPart>
 
 /** Replaces the platform title service with Omni's projected-aware titlebar. */
 export function registerHucodeOmniTitleService(
-	serviceCollection: ServiceCollection
+	serviceCollection: ServiceCollection,
+	titleService: typeof TitleService = TitleService
 ): void {
 	serviceCollection.set(
 		ITitleService,
-		new SyncDescriptor(TitleService, [])
+		new SyncDescriptor(titleService, [])
 	);
 }

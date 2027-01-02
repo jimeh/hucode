@@ -4,94 +4,61 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { isLinux, isMacintosh } from
-	'../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../base/test/common/utils.js';
-import { ContextKeyValue } from
+import { isIMenuItem, MenuId, MenuRegistry, registerAction2 } from
+	'../../../platform/actions/common/actions.js';
+import { ContextKeyExpression, ContextKeyValue } from
 	'../../../platform/contextkey/common/contextkey.js';
-import {
-	createNewHucodeOmniWindowContext,
-	isNewHucodeOmniWindowAvailable,
-	NewHucodeOmniWindowContext,
-} from
-	'../../electron-browser/actions/hucodeOmniWindowAction.js';
+import { NewOmniWindowAction } from
+	'../../electron-browser/actions/windowActions.js';
 
-/** Runtime context values used to exercise the production action predicate. */
-interface IActionRuntimeContext {
-	readonly isSessionsWindow?: boolean;
-	readonly isOmniWindow?: boolean;
-	readonly isHostedOmniWorkspace?: boolean;
-}
+const commandId = 'workbench.action.newOmniWindow';
 
 suite('HucodeOmniWindowAction', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('supports only macOS and Linux desktop platforms', () => {
-		assert.deepStrictEqual(
-			[
-				{ platform: 'mac' as const },
-				{ platform: 'linux' as const },
-				{ platform: 'windows' as const },
-				{ platform: 'linux' as const, isWeb: true },
-			].map(isNewHucodeOmniWindowAvailable),
-			[true, true, false, false]
-		);
-	});
-
-	test('evaluates regular, Omni, hosted, and Sessions contexts', () => {
-		const contexts: IActionRuntimeContext[] = [
-			{},
-			{ isOmniWindow: true },
-			{ isHostedOmniWorkspace: true },
-			{ isOmniWindow: true, isHostedOmniWorkspace: true },
-			{ isSessionsWindow: true },
-			{ isOmniWindow: true, isSessionsWindow: true },
-			{ isHostedOmniWorkspace: true, isSessionsWindow: true },
+	test('is offered in every window but the Agents window', () => {
+		disposables.add(registerAction2(NewOmniWindowAction));
+		const findItem = (menu: MenuId) => MenuRegistry.getMenuItems(menu)
+			.filter(isIMenuItem)
+			.find(item => item.command.id === commandId);
+		const conditions = {
+			enabled: MenuRegistry.getCommand(commandId)?.precondition,
+			palette: findItem(MenuId.CommandPalette)?.when,
+			fileMenu: findItem(MenuId.MenubarFileMenu)?.when,
+		};
+		const isOffered = (context: Record<string, ContextKeyValue>) =>
+			Object.entries(conditions).map(([name, condition]) =>
+				[name, evaluate(condition, context)]);
+		const everywhere = [
+			['enabled', true], ['palette', true], ['fileMenu', true],
 		];
-		const supportedDesktop = isMacintosh || isLinux;
+		const nowhere = [
+			['enabled', false], ['palette', false], ['fileMenu', false],
+		];
 
-		assert.deepStrictEqual(
-			contexts.map(evaluateProductionContext),
-			[
-				supportedDesktop,
-				supportedDesktop,
-				supportedDesktop,
-				supportedDesktop,
-				false,
-				false,
-				false,
-			]
-		);
-	});
-
-	test('builds the production context from the static policy', () => {
-		assert.deepStrictEqual(
-			[
-				createNewHucodeOmniWindowContext({
-					platform: 'mac'
-				}).serialize(),
-				createNewHucodeOmniWindowContext({
-					platform: 'linux'
-				}).serialize(),
-				createNewHucodeOmniWindowContext({
-					platform: 'linux',
-					isWeb: true
-				}).serialize(),
-				createNewHucodeOmniWindowContext({
-					platform: 'windows'
-				}).serialize(),
-			],
-			['!isSessionsWindow', '!isSessionsWindow', 'false', 'false']
-		);
+		assert.deepStrictEqual({
+			regular: isOffered({}),
+			omni: isOffered({ isOmniWindow: true }),
+			hosted: isOffered({ isHostedOmniWorkspace: true }),
+			agents: isOffered({ isSessionsWindow: true }),
+		}, {
+			regular: everywhere,
+			omni: everywhere,
+			hosted: everywhere,
+			agents: nowhere,
+		});
 	});
 });
 
-/** Evaluates the production context expression against explicit test values. */
-function evaluateProductionContext(context: IActionRuntimeContext): boolean {
-	return NewHucodeOmniWindowContext.evaluate({
-		getValue<T extends ContextKeyValue>(key: string): T | undefined {
-			return context[key as keyof IActionRuntimeContext] as T | undefined;
-		}
+/** Returns `undefined` for a condition that is not registered. */
+function evaluate(
+	condition: ContextKeyExpression | undefined,
+	context: Record<string, ContextKeyValue>
+): boolean | undefined {
+	return condition?.evaluate({
+		getValue: <T extends ContextKeyValue>(key: string) =>
+			context[key] as T | undefined,
 	});
 }

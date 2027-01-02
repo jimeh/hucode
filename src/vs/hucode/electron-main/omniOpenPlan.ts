@@ -118,6 +118,20 @@ export function getHucodeNewWindowDefaultProfile<TProfile>(options: {
 }
 
 /**
+ * Whether opening something has to leave a window as it is, rather than load it
+ * there. This is true of the Agents window and of an Omni window, which would
+ * lose its shell and every workbench in it.
+ */
+export function isHucodeWindowKeptOnOpen(
+	window: {
+		readonly isOmniWindow?: boolean;
+		readonly config?: { readonly isSessionsWindow?: boolean };
+	} | undefined
+): boolean {
+	return !!window?.isOmniWindow || !!window?.config?.isSessionsWindow;
+}
+
+/**
  * Identifies Hucode Omni paths in the main-process open plan.
  */
 export function isHucodeOmniPathToOpen(

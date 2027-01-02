@@ -41,7 +41,10 @@ import {
 	equalHostedWorkspaceStates,
 	isHostedWorkspaceAvailable,
 } from '../../common/hostedWorkspaceState.js';
-import { HasLoadedWorkbenchContext } from '../omniProjectsSidebarActions.js';
+import {
+	HasLoadedWorkbenchContext,
+	LandingVisibleContext,
+} from '../omniProjectsSidebarActions.js';
 import { IHucodeWebOmniHostSurfaceService } from
 	'../webOmniHostSurfaceService.js';
 import { ICommandService } from
@@ -101,6 +104,7 @@ export class OmniHostPart extends Part {
 	private activeInstanceId: string | undefined;
 	private renderedCrashedInstanceId: string | undefined;
 	private readonly hasLoadedWorkbenchContext: IContextKey<boolean>;
+	private readonly landingVisibleContext: IContextKey<boolean>;
 	private readonly overlayManager =
 		this._register(new BrowserOverlayManager(mainWindow));
 
@@ -130,23 +134,11 @@ export class OmniHostPart extends Part {
 
 		this.hasLoadedWorkbenchContext =
 			HasLoadedWorkbenchContext.bindTo(contextKeyService);
+		this.landingVisibleContext =
+			LandingVisibleContext.bindTo(contextKeyService);
 
-		this._register(this.shellService.onDidChangeState(state => {
-			this.didReceiveStateChange = true;
-			this.didHydrateShellState = true;
-			const previousState = this.state;
-			this.state = state;
-			if (!equalHostedWorkspaceStates(previousState, state) &&
-				equalHostedWorkspaceStates(
-					previousState,
-					state,
-					['hasUnsavedEdits']
-				)) {
-				return; // only the Projects tree shows unsaved edits
-			}
-			this.renderState();
-			this.scheduleHostedWorkspaceLayout();
-		}));
+		this._register(this.shellService.onDidChangeState(state =>
+			this.updateState(state)));
 		this._register(this.projectManagerService.onDidChangeProjects(projects => {
 			this.didReceiveProjectsChange = true;
 			this.projects = projects;
@@ -298,17 +290,37 @@ export class OmniHostPart extends Part {
 	}
 
 	private async initialize(): Promise<void> {
-		await this.shellService.setHostedWorkbenchRestorePolicy(
-			this.configurationService.getValue<
-				HucodeHostedWorkbenchRestorePolicy
-			>(HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING) ?? 'active'
-		);
-		const initialState = await this.shellService.getState();
-		if (this.didReceiveStateChange) {
-			return;
+		try {
+			await this.shellService.setHostedWorkbenchRestorePolicy(
+				this.configurationService.getValue<
+					HucodeHostedWorkbenchRestorePolicy
+				>(HUCODE_OMNI_RESTORE_HOSTED_WORKBENCHES_SETTING) ?? 'active'
+			);
+			const initialState = await this.shellService.getState();
+			if (!this.didReceiveStateChange) {
+				this.state = initialState;
+			}
+		} finally {
+			// Only this request waits for the restore. A change event can come
+			// before it, while no workbench is listed yet.
+			this.didHydrateShellState = true;
+			this.renderState();
+			this.scheduleHostedWorkspaceLayout();
 		}
-		this.didHydrateShellState = true;
-		this.state = initialState;
+	}
+
+	private updateState(state: IHucodeHostedWorkspaceState): void {
+		this.didReceiveStateChange = true;
+		const previousState = this.state;
+		this.state = state;
+		if (!equalHostedWorkspaceStates(previousState, state) &&
+			equalHostedWorkspaceStates(
+				previousState,
+				state,
+				['hasUnsavedEdits']
+			)) {
+			return; // only the Projects tree shows unsaved edits
+		}
 		this.renderState();
 		this.scheduleHostedWorkspaceLayout();
 	}
@@ -338,6 +350,10 @@ export class OmniHostPart extends Part {
 		}
 
 		const activeInstance = this.getAvailableActiveInstance();
+		if (this.didHydrateShellState) {
+			// Until then, a workbench may be about to show.
+			this.landingVisibleContext.set(!activeInstance);
+		}
 		const activeInstanceId = activeInstance?.instanceId;
 		const activeInstanceChanged = this.activeInstanceId !== activeInstanceId;
 		this.activeInstanceId = activeInstanceId;

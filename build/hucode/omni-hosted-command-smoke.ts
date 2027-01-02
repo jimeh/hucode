@@ -18,6 +18,10 @@ export const hostedWorkbenchSmokeCommands = Object.freeze({
 	webHostedFocusWorkbench: 'Omni-Window: Focus Workbench',
 	reloadDesktop: 'Reload Hosted Workbench',
 	reloadWindow: 'Reload Window',
+	newOmniWindow: 'New Omni Window',
+	closeWorkspace: 'Close Workspace',
+	reopenInRegularWindow:
+		'Omni-Window: Re-open Current Worktree In New Window',
 	reloadWeb: 'Omni-Window: Reload Workbench',
 });
 
@@ -29,6 +33,8 @@ export interface IHostedWorkbenchSmokeCommandOptions {
 	readonly selectionLabel?: string;
 	readonly focusSurface?: boolean;
 	readonly surfaceMayClose?: boolean;
+	/** The command opens a picker that the caller handles. */
+	readonly opensPicker?: boolean;
 }
 
 /** Transport-neutral Projects row shape used by both runtime smokes. */
@@ -118,7 +124,7 @@ export async function runHostedWorkbenchSmokeCommand(
 			.first()
 			.waitFor({ state: 'hidden', timeout: timeoutMs });
 		await selection.click({ timeout: timeoutMs });
-	} else {
+	} else if (!options.opensPicker) {
 		await waitForHostedWorkbenchSmokeCommandCompletion(
 			widget,
 			surface,
@@ -126,6 +132,39 @@ export async function runHostedWorkbenchSmokeCommand(
 			options.surfaceMayClose === true
 		);
 	}
+}
+
+/**
+ * Asserts that the workbench switcher recognizes the workbench it runs in, which
+ * it lists under Current.
+ */
+export async function assertCurrentWorkbenchInSmokeSwitcher(
+	page: Page,
+	label: string,
+	timeoutMs: number
+): Promise<void> {
+	await runHostedWorkbenchSmokeCommand(
+		page,
+		page,
+		hostedWorkbenchSmokeCommands.switchWorkbench,
+		timeoutMs,
+		{ opensPicker: true }
+	);
+	const widget = page.locator('.quick-input-widget').last();
+	await widget.getByPlaceholder('Select a workbench')
+		.waitFor({ state: 'visible', timeout: timeoutMs });
+	const row = getQuickInputRow(widget, label);
+	await row.waitFor({ state: 'visible', timeout: timeoutMs });
+	const section = await row.locator('.quick-input-list-separator')
+		.textContent({ timeout: timeoutMs });
+	if (section !== 'Current') {
+		throw new Error(
+			`Expected the switcher to list ${label} under Current, observed ` +
+				JSON.stringify(section)
+		);
+	}
+	await page.keyboard.press('Escape');
+	await widget.waitFor({ state: 'hidden', timeout: timeoutMs });
 }
 
 /**

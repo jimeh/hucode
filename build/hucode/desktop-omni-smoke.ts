@@ -17,10 +17,14 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+	chooseApplicationMenuEntry,
+	getApplicationMenuEntry,
 	getDesktopOmniSmokePlatform,
 	type IDesktopOmniSmokePlatform,
+	runProcess,
 } from './desktop-omni-smoke-platform.ts';
 import {
+	assertCurrentWorkbenchInSmokeSwitcher,
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
 	openHostedWorkbenchSmokeFile,
@@ -31,7 +35,10 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 	withHostedWorkbenchSmokeCommandPalette,
 } from './omni-hosted-command-smoke.ts';
-import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import {
+	assertOmniLandingSmokeState,
+	type OmniLandingSmokeState,
+} from './omni-landing-smoke.ts';
 import { assertHostedSurfacesKeepWindowCenter } from
 	'./omni-window-center-smoke.ts';
 import {
@@ -62,6 +69,8 @@ const commandPaletteWaitMs = 20_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
+// Bounds one page, so that a hung one cannot use up the wait for a new window.
+const windowProbeWaitMs = 5_000;
 // Bounds the wait for stdio to close after the process group is gone; output
 // that arrived before then is still checked.
 const outputStreamEndWaitMs = 5_000;
@@ -202,6 +211,7 @@ export interface IDesktopOmniLifecycleExpectation {
 export interface IDesktopOmniSmokeFixture {
 	readonly storage: {
 		readonly windowsState: object;
+		readonly 'hucode.projectManager.projects': object;
 	};
 	readonly settings: Readonly<Record<string, string>>;
 }
@@ -219,6 +229,14 @@ export const desktopOmniLifecyclePhases = [
 	'hosted next loaded to Bravo',
 	'hosted last active to Alpha',
 	'hosted quick switch to Bravo',
+	'hosted full picker to Charlie',
+	'hosted last active from Charlie',
+	'hosted quick switch to Charlie',
+	'reopen Charlie in regular window',
+	'close regular Charlie window',
+	'close workspace in Bravo',
+	'open second Omni window',
+	'close second Omni window',
 	'hosted unload Bravo',
 	'last unload',
 	'restore Alpha after last unload',
@@ -244,7 +262,8 @@ type DesktopOmniLifecyclePhase = typeof desktopOmniLifecyclePhases[number];
  */
 export function createDesktopOmniLifecycleExpectations(
 	alphaPath: string,
-	bravoPath: string
+	bravoPath: string,
+	charliePath: string
 ): Readonly<Partial<Record<
 	DesktopOmniLifecyclePhase,
 	IDesktopOmniLifecycleExpectation
@@ -286,7 +305,45 @@ export function createDesktopOmniLifecycleExpectations(
 		targetPaths: [alphaPath],
 		crashedRendererCount: 0,
 	});
+	const createBravoActive = (
+		targetPaths: readonly string[]
+	): IDesktopOmniLifecycleExpectation => ({
+		rows: [
+			{
+				label: 'Alpha', state: 'loaded', active: false,
+				ariaDescription: alphaPath,
+			},
+			{
+				label: 'Bravo', state: 'active', active: true,
+				ariaDescription: bravoPath,
+			},
+		],
+		targetPaths,
+		crashedRendererCount: 0,
+	});
+	// Charlie is a project, so it has no row under Workbenches.
+	const charlieActive: IDesktopOmniLifecycleExpectation = {
+		rows: [
+			{
+				label: 'Alpha', state: 'loaded', active: false,
+				ariaDescription: alphaPath,
+			},
+			{
+				label: 'Bravo', state: 'loaded', active: false,
+				ariaDescription: bravoPath,
+			},
+		],
+		targetPaths: [alphaPath, bravoPath, charliePath],
+		crashedRendererCount: 0,
+	};
 	return {
+		'hosted full picker to Charlie': charlieActive,
+		'hosted last active from Charlie':
+			createBravoActive([alphaPath, bravoPath, charliePath]),
+		'hosted quick switch to Charlie': charlieActive,
+		'close regular Charlie window': createBravoActive([alphaPath, bravoPath]),
+		'close workspace in Bravo': createBravoActive([alphaPath, bravoPath]),
+		'close second Omni window': createBravoActive([alphaPath, bravoPath]),
 		'initial restore': {
 			rows: [
 				{
@@ -702,11 +759,12 @@ export function buildDesktopOmniSmokeArguments(
 
 /**
  * Creates the direct FileStorage payload and user settings for two retained
- * arbitrary-folder workbenches.
+ * arbitrary-folder workbenches and one project.
  */
 export function createDesktopOmniSmokeFixture(
 	alphaPath: string,
-	bravoPath: string
+	bravoPath: string,
+	charliePath: string
 ): IDesktopOmniSmokeFixture {
 	const createRetainedWorkbench = (
 		id: string,
@@ -755,6 +813,16 @@ export function createDesktopOmniSmokeFixture(
 					},
 				},
 				openedWindows: [],
+			},
+			'hucode.projectManager.projects': {
+				version: 1,
+				projects: [{
+					id: 'smoke-charlie',
+					label: 'Charlie',
+					rootPath: charliePath,
+					pinned: false,
+					order: 0,
+				}],
 			},
 		},
 		settings: {
@@ -1022,7 +1090,12 @@ export async function runDesktopOmniSmoke(
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
 	const bridgeFileName = 'omni-bridge-smoke.txt';
-	const fixture = createDesktopOmniSmokeFixture(alphaPath, bravoPath);
+	const charliePath = path.join(temporaryRoot, 'Charlie');
+	const fixture = createDesktopOmniSmokeFixture(
+		alphaPath,
+		bravoPath,
+		charliePath
+	);
 	await Promise.all([
 		fs.mkdir(path.join(userDataDir, 'User', 'globalStorage'), {
 			recursive: true,
@@ -1030,6 +1103,9 @@ export async function runDesktopOmniSmoke(
 		fs.mkdir(extensionsDir, { recursive: true }),
 		fs.mkdir(alphaPath, { recursive: true }),
 		fs.mkdir(bravoPath, { recursive: true }),
+		// Git reports the path of a project, and spells it differently from the
+		// application on Windows.
+		runProcess('git', ['init', '--quiet', charliePath]),
 	]);
 	await Promise.all([
 		fs.writeFile(path.join(alphaPath, bridgeFileName), ''),
@@ -1047,10 +1123,11 @@ export async function runDesktopOmniSmoke(
 		),
 	]);
 
-	const expectedPaths = [alphaPath, bravoPath];
+	const expectedPaths = [alphaPath, bravoPath, charliePath];
 	const lifecycleExpectations = createDesktopOmniLifecycleExpectations(
 		alphaPath,
-		bravoPath
+		bravoPath,
+		charliePath
 	);
 	const crashedPages = new Set<Page>();
 	const pageErrors: string[] = [];
@@ -1119,7 +1196,7 @@ export async function runDesktopOmniSmoke(
 			getLifecycleExpectation(lifecycleExpectations, 'initial restore')
 		);
 		let shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'hidden',
 			getRemainingTimeout(deadline)
@@ -1422,6 +1499,276 @@ export async function runDesktopOmniSmoke(
 			)
 		);
 
+		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
+			runtime,
+			bravoPath
+		));
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.switchWorkbench,
+			getRemainingTimeout(deadline),
+			{ selectionLabel: 'Charlie' }
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'hosted full picker to Charlie',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'hosted full picker to Charlie'
+			)
+		);
+
+		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
+			runtime,
+			charliePath
+		));
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.lastActive,
+			getRemainingTimeout(deadline)
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'hosted last active from Charlie',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'hosted last active from Charlie'
+			)
+		);
+
+		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
+			runtime,
+			bravoPath
+		));
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.quickSwitchLoaded,
+			getRemainingTimeout(deadline),
+			{ selectionLabel: 'Charlie' }
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'hosted quick switch to Charlie',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'hosted quick switch to Charlie'
+			)
+		);
+
+		const charlieBeforeReopen = getWorkbenchTarget(runtime, charliePath);
+		hostedPage = getTargetPage(runtime, charlieBeforeReopen);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			hostedPage,
+			deadline,
+			'before reopening Charlie in a regular window',
+			charlieBeforeReopen.hostedInstanceId
+		);
+		reportDesktopOmniPhaseProgress(
+			'reopen Charlie in regular window',
+			'starting',
+			deadline
+		);
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.reopenInRegularWindow,
+			getRemainingTimeout(deadline),
+			{ surfaceMayClose: true }
+		);
+		const regularCharliePage = await waitForDesktopWindow(
+			launch,
+			deadline,
+			'reopen Charlie in regular window',
+			({ isOmniWindow, isHostedOmniWorkspace, workspace }) =>
+				!isOmniWindow && !isHostedOmniWorkspace &&
+				workspace?.uri?.path !== undefined &&
+				normalizeSmokePath(fromSmokeUriPath(workspace.uri.path)) ===
+					normalizeSmokePath(charliePath)
+		);
+		await assertCurrentWorkbenchInSmokeSwitcher(
+			regularCharliePage,
+			'Charlie',
+			getRemainingTimeout(deadline)
+		);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			regularCharliePage,
+			deadline,
+			'regular Charlie window'
+		);
+		reportDesktopOmniPhaseProgress(
+			'reopen Charlie in regular window',
+			'completed',
+			deadline
+		);
+		await closeDesktopWindow(
+			regularCharliePage,
+			deadline,
+			'closing the regular Charlie window'
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'close regular Charlie window',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'close regular Charlie window'
+			)
+		);
+
+		// Opens an empty window and leaves the Omni window as it is.
+		const alphaBeforeCloseWorkspace = getWorkbenchTarget(runtime, alphaPath);
+		const bravoBeforeCloseWorkspace = getWorkbenchTarget(runtime, bravoPath);
+		hostedPage = getTargetPage(runtime, bravoBeforeCloseWorkspace);
+		reportDesktopOmniPhaseProgress(
+			'close workspace in Bravo',
+			'starting',
+			deadline
+		);
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.closeWorkspace,
+			getRemainingTimeout(deadline),
+			{ surfaceMayClose: true }
+		);
+		const emptyWindowPage = await waitForDesktopWindow(
+			launch,
+			deadline,
+			'close workspace in Bravo',
+			({ isOmniWindow, isHostedOmniWorkspace, workspace }) =>
+				!isOmniWindow && !isHostedOmniWorkspace && !workspace
+		);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			emptyWindowPage,
+			deadline,
+			'empty window'
+		);
+		await closeDesktopWindow(
+			emptyWindowPage,
+			deadline,
+			'closing the empty window'
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'close workspace in Bravo',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'close workspace in Bravo'
+			)
+		);
+		assertSameInstance(
+			'Alpha',
+			alphaBeforeCloseWorkspace,
+			getWorkbenchTarget(runtime, alphaPath)
+		);
+		assertSameInstance(
+			'Bravo',
+			bravoBeforeCloseWorkspace,
+			getWorkbenchTarget(runtime, bravoPath)
+		);
+
+		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
+			runtime,
+			bravoPath
+		));
+		reportDesktopOmniPhaseProgress(
+			'open second Omni window',
+			'starting',
+			deadline
+		);
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.newOmniWindow,
+			getRemainingTimeout(deadline)
+		);
+		const firstShellPage = getShellPage(runtime);
+		const secondShellPage = await waitForDesktopWindow(
+			launch,
+			deadline,
+			'open second Omni window',
+			({ isOmniWindow, isHostedOmniWorkspace }, page) =>
+				page !== firstShellPage &&
+				!!isOmniWindow && !isHostedOmniWorkspace
+		);
+		await assertDesktopOmniLanding(
+			secondShellPage,
+			'catalog',
+			getRemainingTimeout(deadline)
+		);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			secondShellPage,
+			deadline,
+			'second Omni window'
+		);
+		reportDesktopOmniPhaseProgress(
+			'open second Omni window',
+			'completed',
+			deadline
+		);
+		await captureWindow('second-omni-window');
+		await chooseApplicationMenuEntry(
+			secondShellPage,
+			[/^File/],
+			getRemainingTimeout(deadline)
+		);
+		await assertMenuBelowItsButton(secondShellPage);
+		await assertLandingFileMenu(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
+		await captureWindow('application-menu');
+		await closeApplicationMenu(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
+		await assertLandingSubmenus(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
+		await closeDesktopWindow(
+			secondShellPage,
+			deadline,
+			'closing the second Omni window',
+			() => chooseApplicationMenuEntry(
+				secondShellPage,
+				[/^File/, /^Close Window/],
+				getRemainingTimeout(deadline)
+			)
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'close second Omni window',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'close second Omni window'
+			)
+		);
+
 		const bravoBeforeUnload = getWorkbenchTarget(runtime, bravoPath);
 		hostedPage = getTargetPage(runtime, bravoBeforeUnload);
 		await assertHostedWorkbenchSmokeCommandVisible(
@@ -1497,7 +1844,7 @@ export async function runDesktopOmniSmoke(
 			true,
 			getRemainingTimeout(deadline)
 		);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'catalog',
 			getRemainingTimeout(deadline)
@@ -1521,7 +1868,7 @@ export async function runDesktopOmniSmoke(
 			)
 		);
 		shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'hidden',
 			getRemainingTimeout(deadline)
@@ -1692,7 +2039,7 @@ export async function runDesktopOmniSmoke(
 			getLifecycleExpectation(lifecycleExpectations, 'crash Bravo')
 		);
 		shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'crashed',
 			getRemainingTimeout(deadline)
@@ -2255,41 +2602,7 @@ async function readDesktopOmniRuntimeInventory(
 				const configuration = await runDesktopOmniBoundedProbe(
 					deadline,
 					`${phase} target configuration probe`,
-					() => page.evaluate(async (): Promise<
-						IDesktopOmniResolvedConfiguration
-					> => {
-						const targetWindow = globalThis as unknown as {
-							vscode?: {
-								context?: {
-									resolveConfiguration?: () => Promise<unknown>;
-								};
-							};
-						};
-						const resolveConfiguration =
-							targetWindow.vscode?.context?.resolveConfiguration;
-						if (!resolveConfiguration) {
-							throw new Error(
-								'window.vscode.context.resolveConfiguration unavailable'
-							);
-						}
-						const value = await resolveConfiguration.call(
-							targetWindow.vscode?.context
-						) as IDesktopOmniResolvedConfiguration;
-						return {
-							isOmniWindow: value.isOmniWindow,
-							isHostedOmniWorkspace:
-								value.isHostedOmniWorkspace,
-							hostedInstanceId: value.hostedInstanceId,
-							workspace: value.workspace?.uri
-								? {
-									uri: {
-										scheme: value.workspace.uri.scheme,
-										path: value.workspace.uri.path,
-									},
-								}
-								: undefined,
-						};
-					})
+					() => resolveDesktopOmniConfiguration(page)
 				);
 				candidates.push({
 					targetId,
@@ -2317,6 +2630,204 @@ async function readDesktopOmniRuntimeInventory(
 	};
 }
 
+/** Reads which kind of Hucode renderer a page is, from its configuration. */
+function resolveDesktopOmniConfiguration(
+	page: Page
+): Promise<IDesktopOmniResolvedConfiguration> {
+	return page.evaluate(async (): Promise<
+		IDesktopOmniResolvedConfiguration
+	> => {
+		const targetWindow = globalThis as unknown as {
+			vscode?: {
+				context?: {
+					resolveConfiguration?: () => Promise<unknown>;
+				};
+			};
+		};
+		const resolveConfiguration =
+			targetWindow.vscode?.context?.resolveConfiguration;
+		if (!resolveConfiguration) {
+			throw new Error(
+				'window.vscode.context.resolveConfiguration unavailable'
+			);
+		}
+		const value = await resolveConfiguration.call(
+			targetWindow.vscode?.context
+		) as IDesktopOmniResolvedConfiguration;
+		return {
+			isOmniWindow: value.isOmniWindow,
+			isHostedOmniWorkspace:
+				value.isHostedOmniWorkspace,
+			hostedInstanceId: value.hostedInstanceId,
+			workspace: value.workspace?.uri
+				? {
+					uri: {
+						scheme: value.workspace.uri.scheme,
+						path: value.workspace.uri.path,
+					},
+				}
+				: undefined,
+		};
+	});
+}
+
+/** Waits for the page of a window that the lifecycle phases do not expect. */
+async function waitForDesktopWindow(
+	launch: IDesktopOmniLaunch,
+	deadline: number,
+	phase: DesktopOmniLifecyclePhase,
+	matches: (
+		configuration: IDesktopOmniResolvedConfiguration,
+		page: Page
+	) => boolean
+): Promise<Page> {
+	let lastError: unknown = 'no matching window';
+	while (Date.now() < deadline) {
+		ensureChildIsRunning(launch.child, launch.getSpawnError(), phase);
+		for (const page of launch.browser.contexts()
+			.flatMap(context => context.pages())) {
+			try {
+				const configuration = await runDesktopOmniBoundedProbe(
+					Math.min(deadline, Date.now() + windowProbeWaitMs),
+					`${phase} configuration probe`,
+					() => resolveDesktopOmniConfiguration(page)
+				);
+				if (matches(configuration, page)) {
+					return page;
+				}
+			} catch (error) {
+				// A page that still loads or already closes has no configuration.
+				lastError = error;
+			}
+		}
+		await delay(pollIntervalMs);
+	}
+	throw new Error(`Timed out during ${phase}: ${formatError(lastError)}`);
+}
+
+/**
+ * Asserts the landing view, which has the application menu that a workbench
+ * otherwise brings along.
+ */
+async function assertDesktopOmniLanding(
+	shellPage: Page,
+	state: OmniLandingSmokeState,
+	timeoutMs: number
+): Promise<void> {
+	await assertOmniLandingSmokeState(shellPage, state, timeoutMs);
+	await shellPage.locator('.part.titlebar')
+		.getByRole('menuitem', { name: 'Application Menu', exact: true })
+		.waitFor({
+			state: state === 'hidden' ? 'detached' : 'visible',
+			timeout: timeoutMs,
+		});
+}
+
+/** Asserts that the open application menu starts where its button ends. */
+async function assertMenuBelowItsButton(shellPage: Page): Promise<void> {
+	const button = await shellPage.locator('.menubar .menubar-menu-title')
+		.first().boundingBox();
+	const menu = await shellPage.locator('.menubar .menubar-menu-items-holder')
+		.first().boundingBox();
+	if (
+		!button || !menu
+		|| Math.abs(menu.x - button.x) > 1
+		|| Math.abs(menu.y - (button.y + button.height)) > 1
+	) {
+		throw new Error(
+			'The application menu is not below its button: ' +
+			JSON.stringify({ button, menu })
+		);
+	}
+}
+
+/** Asserts that only the entries that work without a workbench are enabled. */
+async function assertLandingFileMenu(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	const enabled: { [label: string]: boolean } = {};
+	for (const label of ['Close Workspace', 'Close Window', 'Exit']) {
+		enabled[label] = await isApplicationMenuEntryEnabled(
+			shellPage,
+			new RegExp(`^${label}`),
+			timeoutMs
+		);
+	}
+	if (
+		enabled['Close Workspace']
+		|| !enabled['Close Window']
+		|| !enabled.Exit
+	) {
+		throw new Error(
+			`Unexpected File menu without a workbench: ${JSON.stringify(enabled)}`
+		);
+	}
+}
+
+/**
+ * Asserts that entries of submenus are disabled that would change the hidden
+ * workbench of the shell. Unit tests cannot load what registers these.
+ */
+async function assertLandingSubmenus(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	for (const [path, label] of [
+		[[/^File/, /^Preferences/], /^Extensions/],
+		[[/^Go/, /^Switch Group/], /^Group 2/],
+	] as const) {
+		await chooseApplicationMenuEntry(shellPage, path, timeoutMs);
+		if (await isApplicationMenuEntryEnabled(shellPage, label, timeoutMs)) {
+			throw new Error(
+				`${path.join(' > ')} > ${label} is enabled without a workbench`
+			);
+		}
+		await closeApplicationMenu(shellPage, timeoutMs);
+	}
+}
+
+async function isApplicationMenuEntryEnabled(
+	shellPage: Page,
+	label: RegExp,
+	timeoutMs: number
+): Promise<boolean> {
+	const entry = getApplicationMenuEntry(shellPage, label);
+	await entry.waitFor({ state: 'visible', timeout: timeoutMs });
+	return entry.evaluate(element => !element.classList.contains('disabled'));
+}
+
+/** Closes the menu, unless taking its picture already did. */
+async function closeApplicationMenu(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	const menus = shellPage.locator('.menubar .monaco-menu');
+	const deadline = Date.now() + timeoutMs;
+	// Each press closes one menu, and the pointer can open a submenu again.
+	while (await menus.count()) {
+		if (Date.now() >= deadline) {
+			throw new Error('Timed out closing the application menu');
+		}
+		await shellPage.keyboard.press('Escape');
+		await delay(pollIntervalMs);
+	}
+}
+
+async function closeDesktopWindow(
+	page: Page,
+	deadline: number,
+	reason: string,
+	close = () => page.keyboard.press('Control+Shift+W')
+): Promise<void> {
+	await close().catch(error => {
+		if (!page.isClosed()) {
+			throw error;
+		}
+	});
+	await waitForPageClose(page, deadline, reason);
+}
+
 async function readWorkbenchRows(
 	shellPage: Page,
 	deadline: number,
@@ -2326,9 +2837,10 @@ async function readWorkbenchRows(
 		deadline,
 		`${phase} Projects row probe`,
 		async () => {
+			// A project listed as a workbench too is a second entry for its folder.
 			const rows = await readOmniWorkbenchSmokeRows(
 				shellPage,
-				workbenchLabels
+				[...workbenchLabels, 'Charlie']
 			);
 			return rows.map(row => {
 				if (!isDesktopOmniWorkbenchState(row.state)) {
@@ -2486,7 +2998,7 @@ function assertSameInstance(
 ): void {
 	if (before.hostedInstanceId !== after.hostedInstanceId) {
 		throw new Error(
-			`${label} was recreated while switching: ` +
+			`${label} was recreated: ` +
 				`${before.hostedInstanceId} -> ${after.hostedInstanceId}`
 		);
 	}

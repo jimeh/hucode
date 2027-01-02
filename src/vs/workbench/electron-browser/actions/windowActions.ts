@@ -29,10 +29,9 @@ import { KeybindingWeight } from '../../../platform/keybinding/common/keybinding
 import { isMacintosh } from '../../../base/common/platform.js';
 import { getActiveWindow } from '../../../base/browser/dom.js';
 import { IOpenedAuxiliaryWindow, IOpenedMainWindow, isOpenedAuxiliaryWindow } from '../../../platform/window/common/window.js';
-import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext } from '../../common/contextkeys.js';
+import { IsAuxiliaryWindowContext, IsSessionsWindowContext, IsWindowAlwaysOnTopContext } from '../../common/contextkeys.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
-import { NewHucodeOmniWindowContext } from './hucodeOmniWindowAction.js';
 
 export class CloseWindowAction extends Action2 {
 
@@ -106,12 +105,12 @@ export class NewOmniWindowAction extends Action2 {
 				),
 			},
 			f1: true,
-			precondition: NewHucodeOmniWindowContext,
+			precondition: IsSessionsWindowContext.negate(),
 			menu: {
 				id: MenuId.MenubarFileMenu,
 				group: '1_new',
 				order: 5,
-				when: NewHucodeOmniWindowContext
+				when: IsSessionsWindowContext.negate()
 			}
 		});
 	}

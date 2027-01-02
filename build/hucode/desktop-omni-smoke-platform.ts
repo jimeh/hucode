@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See LICENSE.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { execFile, type ChildProcess } from 'child_process';
 import { once } from 'events';
 
@@ -59,15 +59,8 @@ const windowsPlatform: IDesktopOmniSmokePlatform = {
 	detached: false,
 	quitAction: 'File > Exit',
 	// Ctrl+Q has no binding on Windows.
-	requestQuit: async (page, timeoutMs) => {
-		await page.locator('.menubar .menubar-menu-button').first()
-			.click({ timeout: timeoutMs });
-		for (const label of [/^File/, /^Exit/]) {
-			await page.locator('.monaco-menu .action-item')
-				.filter({ hasText: label }).first()
-				.click({ delay: menuReleaseDelayMs, timeout: timeoutMs });
-		}
-	},
+	requestQuit: (page, timeoutMs) =>
+		chooseApplicationMenuEntry(page, [/^File/, /^Exit/], timeoutMs),
 	stop: stopWindowsProcessTree,
 	describeProcesses: () => runProcess('tasklist', [
 		'/v', '/fi', 'IMAGENAME eq Hucode.exe',
@@ -87,6 +80,29 @@ export function getDesktopOmniSmokePlatform(
 				`not ${platform}`
 		);
 	}
+}
+
+/**
+ * Opens the application menu of a page that shows it as one button, and clicks
+ * through its entries. Ending at a submenu leaves the menu open there.
+ */
+export async function chooseApplicationMenuEntry(
+	page: Page,
+	labels: readonly RegExp[],
+	timeoutMs: number
+): Promise<void> {
+	await page.locator('.menubar .menubar-menu-button').first()
+		.click({ timeout: timeoutMs });
+	for (const label of labels) {
+		await getApplicationMenuEntry(page, label)
+			.click({ delay: menuReleaseDelayMs, timeout: timeoutMs });
+	}
+}
+
+/** Finds an entry of the open application menu. */
+export function getApplicationMenuEntry(page: Page, label: RegExp): Locator {
+	return page.locator('.monaco-menu .action-item')
+		.filter({ hasText: label }).first();
 }
 
 /**

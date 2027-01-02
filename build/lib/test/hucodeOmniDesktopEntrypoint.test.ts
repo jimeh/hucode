@@ -235,6 +235,14 @@ const addedByOmniBootstrap = new Map([
 		'The Omni workbench shell.',
 	],
 	[
+		'src/vs/hucode/electron-browser/parts/titlebarPart.js',
+		'The Omni titlebar that updates the native window controls.',
+	],
+	[
+		'src/vs/hucode/browser/parts/omniApplicationMenu.js',
+		'The rule for when the Omni shell fills the native application menu.',
+	],
+	[
 		'src/vs/workbench/electron-browser/parts/titlebar/menubarControl.js',
 		'Omni creates the native menubar control for its titlebar.',
 	],
