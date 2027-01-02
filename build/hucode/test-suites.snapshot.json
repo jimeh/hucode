@@ -35,6 +35,7 @@
 		"src/vs/hucode/test/browser/onboardingSetupPresenter.test.ts",
 		"src/vs/hucode/test/browser/onboardingStartupPolicy.test.ts",
 		"src/vs/hucode/test/browser/onboardingStateStore.test.ts",
+		"src/vs/hucode/test/browser/parts/omniApplicationMenu.test.ts",
 		"src/vs/hucode/test/browser/parts/omniParts.test.ts",
 		"src/vs/hucode/test/browser/projectManager/webProjectManagerService.test.ts",
 		"src/vs/hucode/test/browser/projectSwitcher/createProjectWorktreeRouting.test.ts",

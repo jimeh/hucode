@@ -17,6 +17,8 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+	chooseApplicationMenuEntry,
+	getApplicationMenuEntry,
 	getDesktopOmniSmokePlatform,
 	type IDesktopOmniSmokePlatform,
 	runProcess,
@@ -33,7 +35,10 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 	withHostedWorkbenchSmokeCommandPalette,
 } from './omni-hosted-command-smoke.ts';
-import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import {
+	assertOmniLandingSmokeState,
+	type OmniLandingSmokeState,
+} from './omni-landing-smoke.ts';
 import { assertHostedSurfacesKeepWindowCenter } from
 	'./omni-window-center-smoke.ts';
 import {
@@ -1187,7 +1192,7 @@ export async function runDesktopOmniSmoke(
 			getLifecycleExpectation(lifecycleExpectations, 'initial restore')
 		);
 		let shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'hidden',
 			getRemainingTimeout(deadline)
@@ -1646,7 +1651,7 @@ export async function runDesktopOmniSmoke(
 				page !== firstShellPage &&
 				!!isOmniWindow && !isHostedOmniWorkspace
 		);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			secondShellPage,
 			'catalog',
 			getRemainingTimeout(deadline)
@@ -1663,10 +1668,29 @@ export async function runDesktopOmniSmoke(
 			deadline
 		);
 		await captureWindow('second-omni-window');
+		await chooseApplicationMenuEntry(
+			secondShellPage,
+			[/^File/],
+			getRemainingTimeout(deadline)
+		);
+		await assertLandingFileMenu(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
+		await captureWindow('application-menu');
+		await closeApplicationMenu(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
 		await closeDesktopWindow(
 			secondShellPage,
 			deadline,
-			'closing the second Omni window'
+			'closing the second Omni window',
+			() => chooseApplicationMenuEntry(
+				secondShellPage,
+				[/^File/, /^Close Window/],
+				getRemainingTimeout(deadline)
+			)
 		);
 		runtime = await waitForDesktopOmniPhase(
 			launch,
@@ -1755,7 +1779,7 @@ export async function runDesktopOmniSmoke(
 			true,
 			getRemainingTimeout(deadline)
 		);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'catalog',
 			getRemainingTimeout(deadline)
@@ -1779,7 +1803,7 @@ export async function runDesktopOmniSmoke(
 			)
 		);
 		shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'hidden',
 			getRemainingTimeout(deadline)
@@ -1950,7 +1974,7 @@ export async function runDesktopOmniSmoke(
 			getLifecycleExpectation(lifecycleExpectations, 'crash Bravo')
 		);
 		shellPage = getShellPage(runtime);
-		await assertOmniLandingSmokeState(
+		await assertDesktopOmniLanding(
 			shellPage,
 			'crashed',
 			getRemainingTimeout(deadline)
@@ -2616,12 +2640,69 @@ async function waitForDesktopWindow(
 	throw new Error(`Timed out during ${phase}: ${formatError(lastError)}`);
 }
 
+/**
+ * Asserts the landing view, which has the application menu that a workbench
+ * otherwise brings along.
+ */
+async function assertDesktopOmniLanding(
+	shellPage: Page,
+	state: OmniLandingSmokeState,
+	timeoutMs: number
+): Promise<void> {
+	await assertOmniLandingSmokeState(shellPage, state, timeoutMs);
+	await shellPage.locator('.part.titlebar')
+		.getByRole('menuitem', { name: 'Application Menu', exact: true })
+		.waitFor({
+			state: state === 'hidden' ? 'detached' : 'visible',
+			timeout: timeoutMs,
+		});
+}
+
+/** Asserts that only the entries that work without a workbench are enabled. */
+async function assertLandingFileMenu(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	const enabled: { [label: string]: boolean } = {};
+	for (const label of ['Close Workspace', 'Close Window', 'Exit']) {
+		const entry = getApplicationMenuEntry(
+			shellPage,
+			new RegExp(`^${label}`)
+		);
+		await entry.waitFor({ state: 'visible', timeout: timeoutMs });
+		enabled[label] = await entry.evaluate(element =>
+			!element.classList.contains('disabled'));
+	}
+	if (
+		enabled['Close Workspace']
+		|| !enabled['Close Window']
+		|| !enabled.Exit
+	) {
+		throw new Error(
+			`Unexpected File menu without a workbench: ${JSON.stringify(enabled)}`
+		);
+	}
+}
+
+/** Closes the menu, unless taking its picture already did. */
+async function closeApplicationMenu(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	// Once for the submenu and once for the menu.
+	await shellPage.keyboard.press('Escape');
+	await shellPage.keyboard.press('Escape');
+	await shellPage.locator('.menubar .monaco-menu').first()
+		.waitFor({ state: 'detached', timeout: timeoutMs });
+}
+
 async function closeDesktopWindow(
 	page: Page,
 	deadline: number,
-	reason: string
+	reason: string,
+	close = () => page.keyboard.press('Control+Shift+W')
 ): Promise<void> {
-	await page.keyboard.press('Control+Shift+W').catch(error => {
+	await close().catch(error => {
 		if (!page.isClosed()) {
 			throw error;
 		}

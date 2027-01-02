@@ -159,6 +159,26 @@ stops responding after it agreed to close or reload, because it may already have
 shut down. The same goes for a reload when a workbench that still runs an older
 Hucode version does not respond.
 
+## Without an Open Workbench
+
+While no workbench is open, or when the active one crashed, the Omni window
+shows a landing view in place of the workbench. It offers **Add Project** and
+**Open Folder as Workbench**, or says how to reopen the crashed workbench.
+
+On Windows and Linux, the title bar then starts with a button for the
+application menu, where a workbench otherwise has its own. Click it, press
+`Alt`, or open a menu directly with its mnemonic such as `Alt+F`. It contains
+the full VS Code menus. Entries that need a workbench are greyed out: the
+workspace entries of **File**, the **Run** and **Terminal** menus, searching and
+replacing in files, profiles, and everything that opens, moves, or arranges
+views, panels, and editors. Opening a workbench removes the button.
+
+Set `window.menuBarVisibility` to `hidden` to hide the button. With
+`window.titleBarStyle` set to `native`, the window has its native menu bar
+instead, unless `window.menuStyle` is `custom`. On the very first launch, that
+native menu bar appears once a workbench has opened. macOS always uses its own
+menu bar, and the browser has no application menu here.
+
 ## Profiles and Appearance
 
 Each hosted workbench uses normal VS Code profile behavior. On startup it uses

@@ -80,9 +80,48 @@
 	.left-toolbar-container,
 .monaco-workbench.hucode-omni-workbench.hucode-omni-window
 	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
-	.action-label {
+	.action-label,
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar {
 	pointer-events: auto;
 	-webkit-app-region: no-drag;
+}
+
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window.hucode-omni-host-empty
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .window-appicon {
+	-webkit-app-region: drag;
+}
+
+/* VS Code highlights a compact menu's whole button. Highlight its title, as the
+ * workbench's own menu button does. */
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar > .menubar-menu-button:is(.open, :focus) {
+	background-color: transparent;
+}
+
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar
+	> .menubar-menu-button:is(.open, :focus, :hover) > .menubar-menu-title {
+	background-color: var(--vscode-menubar-selectionBackground);
+	outline-offset: -1px !important;
+}
+
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar > .menubar-menu-button:focus > .menubar-menu-title {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+/* The menu has to cover Quick Input, as it does in a workbench, but the title
+ * bar's left section limits how high the menu bar can raise it. */
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container
+	> .titlebar-left:has(> .menubar.menu-open) {
+	z-index: 2575;
 }
 
 .monaco-workbench.hucode-omni-workbench.hucode-omni-window

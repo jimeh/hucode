@@ -91,6 +91,10 @@ import {
 } from '../../../workbench/browser/parts/titlebar/titlebarPart.js';
 import { WindowTitle } from
 	'../../../workbench/browser/parts/titlebar/windowTitle.js';
+import {
+	canShowOmniApplicationMenu,
+	OmniApplicationMenu,
+} from './omniApplicationMenu.js';
 import { createOmniWindowTitleServices } from './omniWindowTitleServices.js';
 import { Menus } from '../menus.js';
 import {
@@ -257,6 +261,13 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 
 		this.createWindowControlsSpacer();
 		this.createLeftToolbar();
+		if (this.showsApplicationMenu) {
+			this._register(this.instantiationService.createInstance(
+				OmniApplicationMenu,
+				this.leftContent,
+				this.leftToolbarContainer
+			));
+		}
 
 		this._register(addDisposableListener(
 			this.rootContainer,
@@ -436,8 +447,13 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 		this.element.style.color = titleForeground || '';
 	}
 
-	get hasZoomableElements(): boolean {
+	/** Whether the application menu can show in this title bar. */
+	protected get showsApplicationMenu(): boolean {
 		return false;
+	}
+
+	get hasZoomableElements(): boolean {
+		return this.showsApplicationMenu;
 	}
 
 	get preventZoom(): boolean {
@@ -491,6 +507,9 @@ export class TitlebarPart extends Part implements ITitlebarPart {
  */
 export class MainTitlebarPart extends TitlebarPart {
 
+	// The styles this depends on only change with a restart.
+	private readonly canShowApplicationMenu: boolean;
+
 	constructor(
 		@IContextMenuService contextMenuService: IContextMenuService,
 		@IConfigurationService configurationService: IConfigurationService,
@@ -513,6 +532,12 @@ export class MainTitlebarPart extends TitlebarPart {
 			contextKeyService,
 			hostService
 		);
+		this.canShowApplicationMenu =
+			canShowOmniApplicationMenu(configurationService);
+	}
+
+	protected override get showsApplicationMenu(): boolean {
+		return this.canShowApplicationMenu;
 	}
 }
 

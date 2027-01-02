@@ -684,6 +684,29 @@ suite('Omni Parts', () => {
 		}, true, false), ['landing']);
 	});
 
+	test('OmniHostPart publishes whether the landing view is showing', () => {
+		const landingContexts = [
+			[],
+			[hostedInstance('active', 'active')],
+			[
+				hostedInstance('active', 'crashed'),
+				hostedInstance('other', 'loaded'),
+			],
+		].map(instances => {
+			const harness = createOmniHostRenderHarness({
+				activeInstanceId: instances.length ? 'active' : undefined,
+				projectsSidebarVisible: true,
+				projectSwitcherCanGoBack: false,
+				projectSwitcherCanGoForward: false,
+				instances,
+			});
+			renderOmniHostState(harness.host);
+			return harness.landingContexts;
+		});
+
+		assert.deepStrictEqual(landingContexts, [[true], [false], [true]]);
+	});
+
 	test('OmniHostPart rejects crashed active state and re-shows an empty sidebar', () => {
 		const harness = createOmniHostLandingHarness({
 			activeInstanceId: 'active',
@@ -1397,6 +1420,7 @@ function createOmniHostRenderHarness(
 	const surface = mainWindow.document.createElement('div');
 	const mainContainer = mainWindow.document.createElement('div');
 	const loadedContexts: boolean[] = [];
+	const landingContexts: boolean[] = [];
 	const sidebarRequests: Array<{ hidden: boolean; part: Parts }> = [];
 	let currentSidebarVisible = sidebarVisible;
 	const host = prototypeHost(OmniHostPart.prototype, {
@@ -1411,6 +1435,9 @@ function createOmniHostRenderHarness(
 		didHydrateShellState: true,
 		hasLoadedWorkbenchContext: {
 			set: (loaded: boolean) => loadedContexts.push(loaded),
+		},
+		landingVisibleContext: {
+			set: (visible: boolean) => landingContexts.push(visible),
 		},
 		layoutService: {
 			isVisible: (part: Parts) =>
@@ -1430,6 +1457,7 @@ function createOmniHostRenderHarness(
 		surface,
 		mainContainer,
 		loadedContexts,
+		landingContexts,
 		sidebarRequests,
 		setSidebarVisible: (visible: boolean) =>
 			currentSidebarVisible = visible,

@@ -63,6 +63,16 @@ export const HasLoadedWorkbenchContext = new RawContextKey<boolean>(
 	false
 );
 
+/**
+ * Whether the shell shows its landing view in place of a hosted workbench.
+ * This differs from {@link HasLoadedWorkbenchContext} when the active workbench
+ * crashed or none is active while another one stays loaded.
+ */
+export const LandingVisibleContext = new RawContextKey<boolean>(
+	'hucode.omniLandingVisible',
+	false
+);
+
 const hostedShellCapabilityUnavailable = localize(
 	'hostedShellCapabilityUnavailable',
 	'Hosted shell capability is unavailable.'
