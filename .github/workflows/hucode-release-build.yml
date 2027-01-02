@@ -951,6 +951,115 @@ jobs:
           path: .build/hucode-smoke-artifacts/
           if-no-files-found: ignore
 
+  windows-omni-lifecycle-smoke:
+    name: Smoke Windows Omni lifecycle (x64)
+    # Windows desktop builds are not published, so this job only reports.
+    # `continue-on-error` keeps the run green when it fails, and no job needs
+    # it. To make it fail the run, remove `continue-on-error`. To make it hold
+    # back a release, also add it to `needs` of publish-release and require its
+    # `result == 'success'` there.
+    continue-on-error: true
+    # See the note on linux-omni-lifecycle-smoke about `always()`.
+    if: >-
+      always() &&
+      needs.app-build.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || inputs.win32_x64)
+    needs:
+      - app-build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      # The smoke needs only Playwright. Without install scripts nothing is
+      # compiled, which would take most of the job.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Download release app artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: hucode-app-*-win32-x64
+          merge-multiple: true
+          path: .build/hucode/app
+
+      - name: Restore release app
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf .build/hucode/app/VSCode-win32-x64.tar -C ..
+          rm -rf .build/hucode/app
+          test -f ../VSCode-win32-x64/Hucode.exe
+
+      # The runner's screen is smaller than the window that the smoke restores.
+      - name: Enlarge the screen
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Run packaged Omni lifecycle smoke
+        id: smoke
+        shell: bash
+        # Ends a hang while the steps that report it can still run.
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          pnpm run hucode:smoke:windows-omni \
+            --app ../VSCode-win32-x64 \
+            --timeout-ms 600000 2>&1 | tee "$RUNNER_TEMP/omni-smoke.log"
+
+      - name: Report the result
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/omni-smoke.log"
+          touch "$log"
+          failure="$(sed -n \
+            's/^Packaged Omni lifecycle smoke failed: //p' "$log" | head -n 1)"
+          {
+            echo "## Windows Omni lifecycle smoke: $OUTCOME"
+            echo
+            if [ "$OUTCOME" != "success" ]; then
+              echo "This does not fail the run. The job log has the details."
+              echo
+              echo '```text'
+              echo "${failure:-The smoke did not report a reason.}"
+              echo '```'
+              echo
+            fi
+            echo "Completed phases:"
+            echo
+            sed -n 's/^Omni lifecycle phase completed: \(.*\) (.*/- \1/p' "$log"
+            echo
+            echo "The artifact \`windows-omni-smoke-screenshots\` shows the app."
+            # Pictures are not assertions, so the smoke passes without them.
+            sed -n 's/^Could not save the application window: .*/\n&/p' "$log"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$OUTCOME" != "success" ]; then
+            echo "::error title=Windows Omni smoke: $OUTCOME::${failure:-See the job log.}"
+          fi
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-omni-smoke-screenshots
+          path: .build/hucode-smoke-artifacts/
+          if-no-files-found: warn
+
   package:
     name: Package (${{ matrix.platform }}-${{ matrix.arch }})
     if: always() && needs.app-build.result != 'cancelled'

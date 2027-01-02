@@ -5,11 +5,15 @@
 
 import assert from 'assert';
 import { suite, test } from 'node:test';
-import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { load } from 'js-yaml';
+import os from 'os';
 import path from 'path';
+import { desktopOmniSmokeLogPrefixes } from '../../hucode/desktop-omni-smoke.ts';
 
 interface IWorkflowStep {
+	readonly id?: string;
 	readonly name?: string;
 	readonly if?: string;
 	readonly shell?: string;
@@ -19,6 +23,9 @@ interface IWorkflowStep {
 
 interface IWorkflow {
 	readonly jobs?: Record<string, {
+		readonly if?: string;
+		readonly needs?: string | readonly string[];
+		readonly 'continue-on-error'?: boolean;
 		readonly steps?: readonly IWorkflowStep[];
 	}>;
 }
@@ -304,10 +311,95 @@ suite('Hucode release workflow contract', () => {
 		});
 	});
 
+	test('reports the Windows Omni smoke without blocking a release', () => {
+		const jobs = parsedWorkflow.jobs!;
+		const { steps, ...job } = jobs['windows-omni-lifecycle-smoke'];
+		const waitingJobs = Object.entries(jobs).filter(([, { needs }]) =>
+			[needs].flat().includes('windows-omni-lifecycle-smoke'));
+		assert.deepStrictEqual({
+			needs: job.needs,
+			continueOnError: job['continue-on-error'],
+			waitingJobs,
+		}, {
+			needs: ['app-build'],
+			continueOnError: true,
+			waitingJobs: [],
+		});
+		// Without always(), a dispatch that skips another job skips this one.
+		assert.match(job.if!, /^always\(\) &&[\s\S]* inputs\.win32_x64\)$/);
+
+		const findStep = (name: string) => steps?.find(step => step.name === name);
+		const smoke = findStep('Run packaged Omni lifecycle smoke')!;
+		assert.match(
+			smoke.run!,
+			/^set -euo pipefail\n.*hucode:smoke:windows-omni \\\n\s*--app \.\.\/VSCode-win32-x64 \\\n.* 2>&1 \| tee "\$RUNNER_TEMP\/omni-smoke\.log"\n$/
+		);
+		assert.strictEqual(
+			findStep('Report the result')?.env?.OUTCOME,
+			`\${{ steps.${smoke.id}.outcome }}`
+		);
+		assert.deepStrictEqual(
+			['Report the result', 'Upload screenshots'].map(name =>
+				findStep(name)?.if),
+			['always()', 'always()']
+		);
+	});
+
+	test('summarizes what the Windows Omni smoke logs', t => {
+		const script = parsedWorkflow.jobs!['windows-omni-lifecycle-smoke'].steps!
+			.find(step => step.name === 'Report the result')!.run!;
+		const folder = mkdtempSync(path.join(os.tmpdir(), 'hucode-report-'));
+		t.after(() => rmSync(folder, { recursive: true }));
+		const report = (outcome: string, log?: string) => {
+			const summaryPath = path.join(folder, 'summary.md');
+			writeFileSync(summaryPath, '');
+			if (log !== undefined) {
+				writeFileSync(path.join(folder, 'omni-smoke.log'), log);
+			}
+			const output = execFileSync('bash', ['-c', script], {
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					OUTCOME: outcome,
+					RUNNER_TEMP: folder,
+					GITHUB_STEP_SUMMARY: summaryPath,
+				},
+			});
+			return { output, summary: readFileSync(summaryPath, 'utf8') };
+		};
+		const { completed, failed, windowNotSaved } = desktopOmniSmokeLogPrefixes;
+
+		const skipped = report('skipped');
+		assert.strictEqual(
+			skipped.output,
+			'::error title=Windows Omni smoke: skipped::See the job log.\n'
+		);
+		assert.match(skipped.summary, /did not report a reason/);
+
+		const failure = report('failure', [
+			`${completed}initial restore (5ms remaining)`,
+			`${windowNotSaved}failure: Error: no window`,
+			`${failed}Timed out`,
+			'Diagnostics',
+		].join('\n'));
+		assert.strictEqual(
+			failure.output,
+			'::error title=Windows Omni smoke: failure::Timed out\n'
+		);
+		assert.match(
+			failure.summary,
+			/```text\nTimed out\n```[^]*\n- initial restore\n[^]*failure: Error: no window/
+		);
+
+		const success = report('success', `${completed}quit (5ms remaining)\n`);
+		assert.strictEqual(success.output, '');
+		assert.match(success.summary, /smoke: success\n[^]*\n- quit\n/);
+	});
+
 	suite('packaged Omni lifecycle smoke', () => {
 		const job = workflow.slice(
 			workflow.indexOf('  linux-omni-lifecycle-smoke:'),
-			workflow.indexOf('  package:')
+			workflow.indexOf('  windows-omni-lifecycle-smoke:')
 		);
 
 		test('consumes the built app instead of rebuilding one', () => {

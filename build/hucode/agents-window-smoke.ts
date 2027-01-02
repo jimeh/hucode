@@ -10,15 +10,15 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { terminateProcessGroup } from './desktop-omni-smoke-platform.ts';
 import {
-	createLinuxOmniLaunchEnvironment,
+	createDesktopOmniLaunchEnvironment,
 	getAvailablePort,
-	type ILinuxOmniSmokeOptions,
-	parseLinuxOmniSmokeOptions,
-	removeLinuxOmniTemporaryRoot,
-	resolveLinuxOmniExecutable,
-	terminateProcessGroup,
-} from './linux-omni-smoke.ts';
+	type IDesktopOmniSmokeOptions,
+	parseDesktopOmniSmokeOptions,
+	removeDesktopOmniTemporaryRoot,
+	resolveDesktopOmniExecutable,
+} from './desktop-omni-smoke.ts';
 import { findServiceRegistrationErrors } from './service-registration-smoke.ts';
 
 const maximumLogLength = 64 * 1024;
@@ -63,13 +63,13 @@ export function buildAgentsWindowSmokeArguments(
  * window blank.
  */
 export async function runAgentsWindowSmoke(
-	options: ILinuxOmniSmokeOptions
+	options: IDesktopOmniSmokeOptions
 ): Promise<void> {
 	if (process.platform !== 'linux') {
 		throw new Error('The Agents window smoke test requires Linux');
 	}
 
-	const executablePath = await resolveLinuxOmniExecutable(
+	const executablePath = await resolveDesktopOmniExecutable(
 		options.executablePath
 	);
 	const temporaryRoot = await fs.mkdtemp(
@@ -96,7 +96,7 @@ export async function runAgentsWindowSmoke(
 			{
 				detached: true,
 				env: {
-					...createLinuxOmniLaunchEnvironment(process.env),
+					...createDesktopOmniLaunchEnvironment(process.env),
 					// Mirrors renderer console messages to stderr from the first
 					// line, before CDP can attach a listener.
 					ELECTRON_ENABLE_LOGGING: '1',
@@ -192,7 +192,7 @@ export async function runAgentsWindowSmoke(
 		if (child) {
 			await terminateProcessGroup(child);
 		}
-		await removeLinuxOmniTemporaryRoot(temporaryRoot);
+		await removeDesktopOmniTemporaryRoot(temporaryRoot);
 	}
 }
 
@@ -300,7 +300,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	runAgentsWindowSmoke(parseLinuxOmniSmokeOptions(process.argv.slice(2))).then(
+	runAgentsWindowSmoke(parseDesktopOmniSmokeOptions(process.argv.slice(2))).then(
 		() => console.log('Agents window smoke passed'),
 		error => {
 			console.error(error instanceof Error ? error.message : error);

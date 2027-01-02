@@ -8,24 +8,30 @@ import { spawn } from 'child_process';
 import { once } from 'events';
 import { suite, test, type TestContext } from 'node:test';
 import {
-	assertLinuxOmniLifecycleObservation,
-	buildLinuxOmniSmokeArguments,
-	classifyLinuxOmniTargets,
-	crashWorkbenchThroughSmokeDriver,
-	createLinuxOmniLifecycleExpectations,
-	describeLinuxOmniProcesses,
-	createLinuxOmniLaunchEnvironment,
-	createLinuxOmniSmokeFixture,
-	formatLinuxOmniUnexpectedExit,
-	getLinuxOmniLaunchAttemptDeadline,
-	linuxOmniLifecyclePhases,
-	parseLinuxOmniSmokeOptions,
-	removeLinuxOmniTemporaryRoot,
-	resolveLinuxOmniExecutable,
-	runLinuxOmniBoundedProbe,
-	summarizeLinuxOmniRenderers,
+	describeDesktopOmniProcesses,
+	getDesktopOmniSmokePlatform,
+	runProcess,
 	terminateProcessGroup,
-} from '../../hucode/linux-omni-smoke.ts';
+} from '../../hucode/desktop-omni-smoke-platform.ts';
+import {
+	assertDesktopOmniLifecycleObservation,
+	buildDesktopOmniSmokeArguments,
+	classifyDesktopOmniTargets,
+	crashWorkbenchThroughSmokeDriver,
+	createDesktopOmniLifecycleExpectations,
+	createDesktopOmniLaunchEnvironment,
+	createDesktopOmniSmokeFixture,
+	formatDesktopOmniUnexpectedExit,
+	fromSmokeUriPath,
+	getDesktopOmniLaunchAttemptDeadline,
+	desktopOmniLifecyclePhases,
+	normalizeSmokePath,
+	parseDesktopOmniSmokeOptions,
+	removeDesktopOmniTemporaryRoot,
+	resolveDesktopOmniExecutable,
+	runDesktopOmniBoundedProbe,
+	summarizeDesktopOmniRenderers,
+} from '../../hucode/desktop-omni-smoke.ts';
 import {
 	hostedWorkbenchSmokeCommands,
 	waitForHostedWorkbenchSmokeCommandCompletion,
@@ -56,7 +62,7 @@ async function startProcessGroup(t: TestContext, ...descendant: string[]) {
 	return { leader, stdoutClosed, getOutput: () => output };
 }
 
-suite('Hucode Linux Omni lifecycle smoke', () => {
+suite('Hucode desktop Omni lifecycle smoke', () => {
 	test('shares the hosted command contract with the serve-web smoke', () => {
 		assert.deepStrictEqual(hostedWorkbenchSmokeCommands, {
 			switchWorkbench: 'Switch Workbench...',
@@ -178,7 +184,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			});
 
 			await assert.doesNotReject(
-				removeLinuxOmniTemporaryRoot('/tmp/hucode-smoke',
+				removeDesktopOmniTemporaryRoot('/tmp/hucode-smoke',
 					async (_temporaryRoot, options) => {
 						observedOptions = options;
 						throw cleanupError;
@@ -200,7 +206,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		});
 
 		await assert.rejects(
-			removeLinuxOmniTemporaryRoot('/tmp/hucode-smoke', async () => {
+			removeDesktopOmniTemporaryRoot('/tmp/hucode-smoke', async () => {
 				throw cleanupError;
 			}),
 			cleanupError
@@ -209,7 +215,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('parses a caller-supplied packaged application path', () => {
 		assert.deepStrictEqual(
-			parseLinuxOmniSmokeOptions([
+			parseDesktopOmniSmokeOptions([
 				'--app',
 				'/tmp/VSCode-linux-x64',
 				'--timeout-ms',
@@ -221,7 +227,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			}
 		);
 		assert.deepStrictEqual(
-			parseLinuxOmniSmokeOptions(['--executable', '/tmp/hucode']),
+			parseDesktopOmniSmokeOptions(['--executable', '/tmp/hucode']),
 			{
 				executablePath: '/tmp/hucode',
 				timeoutMs: 300_000,
@@ -231,37 +237,37 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('rejects missing and malformed command-line options', () => {
 		assert.throws(
-			() => parseLinuxOmniSmokeOptions([]),
+			() => parseDesktopOmniSmokeOptions([]),
 			/Pass --executable/
 		);
 		assert.throws(
-			() => parseLinuxOmniSmokeOptions(['--app']),
+			() => parseDesktopOmniSmokeOptions(['--app']),
 			/--app requires a path/
 		);
 		assert.throws(
-			() => parseLinuxOmniSmokeOptions(['--app', '/tmp/app', '--timeout-ms', '0']),
+			() => parseDesktopOmniSmokeOptions(['--app', '/tmp/app', '--timeout-ms', '0']),
 			/Invalid --timeout-ms value: 0/
 		);
 		assert.throws(
-			() => parseLinuxOmniSmokeOptions(['--app', '/tmp/app', '--timeout-ms', 'soon']),
+			() => parseDesktopOmniSmokeOptions(['--app', '/tmp/app', '--timeout-ms', 'soon']),
 			/Invalid --timeout-ms value: soon/
 		);
 		assert.throws(
-			() => parseLinuxOmniSmokeOptions(['--wat']),
+			() => parseDesktopOmniSmokeOptions(['--wat']),
 			/Unknown argument: --wat/
 		);
 	});
 
 	test('reports a missing packaged executable', async () => {
 		await assert.rejects(
-			resolveLinuxOmniExecutable('/definitely/missing/hucode'),
+			resolveDesktopOmniExecutable('/definitely/missing/hucode'),
 			/ENOENT/
 		);
 	});
 
 	test('builds an isolated profile launch with CDP enabled', () => {
 		assert.deepStrictEqual(
-			buildLinuxOmniSmokeArguments('/tmp/user-data', '/tmp/extensions', 9222),
+			buildDesktopOmniSmokeArguments('/tmp/user-data', '/tmp/extensions', 9222),
 			[
 				'--user-data-dir=/tmp/user-data',
 				'--shared-data-dir=/tmp/user-data/shared',
@@ -278,7 +284,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	});
 
 	test('sanitizes inherited launch state without rerunning prelaunch', () => {
-		assert.deepStrictEqual(createLinuxOmniLaunchEnvironment({
+		assert.deepStrictEqual(createDesktopOmniLaunchEnvironment({
 			ELECTRON_LOG_FILE: '/tmp/electron.log',
 			ELECTRON_RUN_AS_NODE: '1',
 			PATH: '/usr/bin',
@@ -338,7 +344,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	);
 
 	test('formats the deterministic two-workbench lifecycle fixture', () => {
-		const fixture = createLinuxOmniSmokeFixture(
+		const fixture = createDesktopOmniSmokeFixture(
 			'/tmp/smoke/Alpha',
 			'/tmp/smoke/Bravo'
 		);
@@ -389,9 +395,80 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		});
 	});
 
+	test('runs only where it has a platform part', () => {
+		assert.deepStrictEqual(
+			(['linux', 'win32'] as const).map(platform =>
+				getDesktopOmniSmokePlatform(platform).executableName),
+			['hucode', 'Hucode.exe']
+		);
+		assert.throws(
+			() => getDesktopOmniSmokePlatform('darwin'),
+			/requires Linux or Windows, not darwin/
+		);
+	});
+
+	test('ends a stuck helper program and gives its reason on one line', async () => {
+		const run = (script: string, timeoutMs: number) =>
+			runProcess(process.execPath, ['-e', script], undefined, timeoutMs);
+		await assert.rejects(
+			run('setInterval(() => { }, 1000)', 200),
+			{ message: `${process.execPath} was stopped after 200ms:` }
+		);
+		await assert.rejects(
+			run('console.error("No window\\nframe"); process.exit(3)', 30_000),
+			{ message: `${process.execPath} failed with 3: No window frame` }
+		);
+	});
+
+	test('recognizes every spelling of a Windows folder', () => {
+		const folder = 'c:\\Users\\me\\Alpha';
+		assert.deepStrictEqual([
+			'c:\\Users\\me\\Alpha',
+			'C:\\Users\\me\\Alpha',
+		].map(normalizeSmokePath), Array(2).fill(folder));
+		assert.deepStrictEqual([
+			'/c:/Users/me/Alpha',
+			'/C:/Users/me/Alpha',
+		].map(fromSmokeUriPath), Array(2).fill(folder));
+		// The path of a URI is wrong where the application shows a folder, and
+		// a percent sign is part of a folder's name.
+		const otherPaths = [
+			'/c:/Users/me/Alpha',
+			'C:/Users/me/Alpha',
+			'/tmp/a%20b/Alpha',
+		];
+		assert.deepStrictEqual(otherPaths.map(normalizeSmokePath), otherPaths);
+
+		const { storage } = createDesktopOmniSmokeFixture(
+			folder,
+			'c:\\Users\\me\\Bravo'
+		);
+		const { omniActiveWorktreePath, omniRetainedWorkbenches } = (
+			storage.windowsState as {
+				readonly lastActiveWindow: {
+					readonly omniActiveWorktreePath: string;
+					readonly omniRetainedWorkbenches: readonly {
+						readonly folderUri: object;
+					}[];
+				};
+			}
+		).lastActiveWindow;
+		assert.deepStrictEqual(
+			[
+				omniActiveWorktreePath,
+				...omniRetainedWorkbenches.map(({ folderUri }) => folderUri),
+			],
+			[
+				folder,
+				{ scheme: 'file', path: '/c:/Users/me/Alpha' },
+				{ scheme: 'file', path: '/c:/Users/me/Bravo' },
+			]
+		);
+	});
+
 	test('classifies shell and hosted targets by resolved configuration', () => {
 		assert.deepStrictEqual(
-			classifyLinuxOmniTargets([
+			classifyDesktopOmniTargets([
 				{
 					url: 'devtools://devtools/bundled/inspector.html',
 				},
@@ -447,14 +524,14 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 		};
 
 		assert.throws(
-			() => classifyLinuxOmniTargets(
+			() => classifyDesktopOmniTargets(
 				[shell, { ...shell, url: `${shell.url}?duplicate` }],
 				['/tmp/smoke/Alpha']
 			),
 			/Expected exactly one Omni shell target, observed 2/
 		);
 		assert.throws(
-			() => classifyLinuxOmniTargets(
+			() => classifyDesktopOmniTargets(
 				[
 					shell,
 					alpha,
@@ -472,7 +549,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			/Expected at most one live hosted target/
 		);
 		assert.throws(
-			() => classifyLinuxOmniTargets(
+			() => classifyDesktopOmniTargets(
 				[alpha, {
 					...alpha,
 					url: `${alpha.url}?duplicate`,
@@ -486,7 +563,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			/Expected exactly one Omni shell target, observed 0/
 		);
 		assert.throws(
-			() => classifyLinuxOmniTargets([
+			() => classifyDesktopOmniTargets([
 				shell,
 				{
 					url: alpha.url,
@@ -499,7 +576,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			/invalid hosted target/
 		);
 		assert.throws(
-			() => classifyLinuxOmniTargets([
+			() => classifyDesktopOmniTargets([
 				shell,
 				{
 					url: 'about:blank',
@@ -515,7 +592,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			url: 'vscode-file://vscode-app/vs/hucode/electron-browser/omni.html',
 			configuration: { isOmniWindow: true },
 		};
-		const result = classifyLinuxOmniTargets([
+		const result = classifyDesktopOmniTargets([
 			shell,
 			{
 				url: 'vscode-file://vscode-app/vs/code/electron-browser/workbench/workbench.html',
@@ -541,7 +618,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	});
 
 	test('validates every named lifecycle phase with exact rows and targets', () => {
-		assert.deepStrictEqual(linuxOmniLifecyclePhases, [
+		assert.deepStrictEqual(desktopOmniLifecyclePhases, [
 			'initial restore',
 			'switch to Bravo',
 			'switch to Alpha',
@@ -568,7 +645,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			'cancel quit from Alpha',
 			'cancel quit from hidden Bravo',
 		]);
-		const expectations = createLinuxOmniLifecycleExpectations(
+		const expectations = createDesktopOmniLifecycleExpectations(
 			'/tmp/smoke/Alpha',
 			'/tmp/smoke/Bravo'
 		);
@@ -767,7 +844,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			crashedRendererCount: 0,
 		};
 
-		assert.doesNotThrow(() => assertLinuxOmniLifecycleObservation(
+		assert.doesNotThrow(() => assertDesktopOmniLifecycleObservation(
 			'initial restore',
 			valid,
 			expected
@@ -822,7 +899,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			}],
 		] as const) {
 			assert.throws(
-				() => assertLinuxOmniLifecycleObservation(
+				() => assertDesktopOmniLifecycleObservation(
 					'initial restore',
 					observation,
 					expected
@@ -844,7 +921,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 				active: true,
 			};
 			try {
-				assertLinuxOmniLifecycleObservation('initial restore', {
+				assertDesktopOmniLifecycleObservation('initial restore', {
 					rows: [{
 						...row,
 						ariaLabel: `Alpha, /tmp/smoke/Alpha, Active${ending}`,
@@ -885,7 +962,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	test('bounds a never-resolving renderer probe by the phase deadline',
 		async () => {
 			await assert.rejects(
-				runLinuxOmniBoundedProbe(
+				runDesktopOmniBoundedProbe(
 					Date.now() + 10,
 					'initial restore configuration probe',
 					() => new Promise<never>(() => undefined)
@@ -914,7 +991,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 				() => clockReads++ === 0 ? deadline - 1 : deadline
 			);
 			let probeSettled!: Promise<never>;
-			const result = runLinuxOmniBoundedProbe(
+			const result = runDesktopOmniBoundedProbe(
 				deadline,
 				'late probe',
 				() => probeSettled = Promise.reject(new Error('probe failed'))
@@ -1022,7 +1099,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 	});
 
 	test('lists only the packaged application processes', async () => {
-		const listing = await describeLinuxOmniProcesses(
+		const listing = await describeDesktopOmniProcesses(
 			'/opt/VSCode-linux-x64/hucode',
 			async (file, args) => {
 				assert.strictEqual(file, 'ps');
@@ -1045,26 +1122,26 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 			].join('\n')
 		);
 		assert.strictEqual(
-			await describeLinuxOmniProcesses('/opt/other', async () => 'PID\n'),
+			await describeDesktopOmniProcesses('/opt/other', async () => 'PID\n'),
 			'Application processes:\n<none>'
 		);
 	});
 
 	test('formats phase-specific unexpected-exit diagnostics', () => {
 		assert.strictEqual(
-			formatLinuxOmniUnexpectedExit('relaunch restore', 7, null),
+			formatDesktopOmniUnexpectedExit('relaunch restore', 7, null),
 			'Packaged application exited during relaunch restore ' +
 				'(code=7, signal=null)'
 		);
 		assert.strictEqual(
-			formatLinuxOmniUnexpectedExit('quit', 0, null),
+			formatDesktopOmniUnexpectedExit('quit', 0, null),
 			'Packaged application exited during quit (code=0, signal=null)'
 		);
 	});
 
 	test('distinguishes Omni from regular application renderers', () => {
 		assert.deepStrictEqual(
-			summarizeLinuxOmniRenderers([
+			summarizeDesktopOmniRenderers([
 				'devtools://devtools/bundled/inspector.html',
 				'chrome-devtools://devtools/bundled/inspector.html',
 				'vscode-file://vscode-app/vs/hucode/electron-browser/omni.html',
@@ -1087,7 +1164,7 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('counts blank and error pages as fallback renderers', () => {
 		assert.deepStrictEqual(
-			summarizeLinuxOmniRenderers([
+			summarizeDesktopOmniRenderers([
 				'devtools://devtools/bundled/inspector.html',
 				'vscode-file://vscode-app/vs/hucode/electron-browser/omni.html',
 				'about:blank',
@@ -1108,11 +1185,11 @@ suite('Hucode Linux Omni lifecycle smoke', () => {
 
 	test('shares the remaining timeout across CDP launch attempts', () => {
 		assert.strictEqual(
-			getLinuxOmniLaunchAttemptDeadline(46_000, 1_000, 3),
+			getDesktopOmniLaunchAttemptDeadline(46_000, 1_000, 3),
 			16_000
 		);
 		assert.strictEqual(
-			getLinuxOmniLaunchAttemptDeadline(46_000, 31_000, 1),
+			getDesktopOmniLaunchAttemptDeadline(46_000, 31_000, 1),
 			46_000
 		);
 	});

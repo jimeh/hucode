@@ -60,6 +60,12 @@ the Linux packages before publication. App
 assembly and packaging are separate phases so signing happens only after the
 payload is final.
 
+The workflow also runs the Omni lifecycle smoke against the packaged Linux x64
+and Windows x64 apps. The Windows job only reports: a failure shows in the run's
+summary and annotations but does not fail the run. Its artifact
+`windows-omni-smoke-screenshots` has pictures of the app's window from every
+run. Comments in the workflow say how to make the job blocking.
+
 Every published tag release must contain:
 
 | Product | Public targets |
