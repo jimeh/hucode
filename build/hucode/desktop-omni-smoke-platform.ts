@@ -223,6 +223,9 @@ async function stopWindowsProcessTree(child: ChildProcess): Promise<void> {
 // invisible resize borders, which would show what is behind the window.
 const captureWindowScript = `
 $ErrorActionPreference = 'Stop'
+# PowerShell would write progress and errors as XML.
+$ProgressPreference = 'SilentlyContinue'
+trap { [Console]::Error.WriteLine($_); exit 1 }
 Add-Type -AssemblyName System.Drawing
 Add-Type -Namespace Hucode -Name Dwm -MemberDefinition @'
 public struct Rect { public int Left, Top, Right, Bottom; }
@@ -245,9 +248,7 @@ async function captureWindowsWindow(
 	filePath: string
 ): Promise<void> {
 	await runProcess('powershell.exe', [
-		// Errors are XML by default when nothing shows them.
-		'-NoProfile', '-NonInteractive', '-OutputFormat', 'Text',
-		'-EncodedCommand',
+		'-NoProfile', '-NonInteractive', '-EncodedCommand',
 		Buffer.from(captureWindowScript, 'utf16le').toString('base64'),
 	], {
 		...process.env,
