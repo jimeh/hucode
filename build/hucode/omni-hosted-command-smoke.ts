@@ -512,6 +512,23 @@ async function waitForClipboardText(
 	);
 }
 
+/** Runs an action while the command palette of a hosted workbench is open. */
+export async function withHostedWorkbenchSmokeCommandPalette(
+	keyboardPage: Page,
+	surface: HostedWorkbenchCommandSurface,
+	timeoutMs: number,
+	action: () => Promise<void>
+): Promise<void> {
+	await focusCommandSurface(surface, timeoutMs);
+	await keyboardPage.keyboard.press('Control+Shift+P');
+	const widget = surface.locator('.quick-input-widget').last();
+	await widget.locator('.quick-input-list .monaco-list-row').first()
+		.waitFor({ state: 'visible', timeout: timeoutMs });
+	await action();
+	await keyboardPage.keyboard.press('Escape');
+	await widget.waitFor({ state: 'hidden', timeout: timeoutMs });
+}
+
 /** Proves a command is present in the hosted workbench command palette. */
 export async function assertHostedWorkbenchSmokeCommandVisible(
 	keyboardPage: Page,

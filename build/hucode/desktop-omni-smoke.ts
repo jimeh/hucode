@@ -9,13 +9,17 @@ import {
 	chromium,
 	type Page,
 } from '@playwright/test';
-import { execFile, spawn, type ChildProcess } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
 import { constants, promises as fs } from 'fs';
 import { createServer } from 'net';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+	getDesktopOmniSmokePlatform,
+	type IDesktopOmniSmokePlatform,
+} from './desktop-omni-smoke-platform.ts';
 import {
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
@@ -25,6 +29,7 @@ import {
 	runHostedWorkbenchSmokeCommand,
 	waitForHostedWorkbenchSmokeEditorContents,
 	waitForOmniProjectsSidebarVisibility,
+	withHostedWorkbenchSmokeCommandPalette,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
 import { assertHostedSurfacesKeepWindowCenter } from
@@ -52,10 +57,6 @@ const pollIntervalMs = 100;
 // Bounds the wait for stdio to close after the process group is gone; output
 // that arrived before then is still checked.
 const outputStreamEndWaitMs = 5_000;
-// Launched through `scripts/hucode.sh`, the group includes the wrapper that
-// restores the product overlay, so SIGKILL must leave it time to finish.
-const processGroupGraceMs = 10_000;
-const processGroupKillWaitMs = 1_000;
 const workbenchLabels = ['Alpha', 'Bravo'] as const;
 const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -709,7 +710,7 @@ export function createDesktopOmniSmokeFixture(
 		id,
 		folderUri: {
 			scheme: 'file',
-			path: worktreePath,
+			path: toSmokeUriPath(worktreePath),
 		},
 		label,
 		desiredState: 'loaded',
@@ -998,16 +999,16 @@ export function getDesktopOmniLaunchAttemptDeadline(
 export async function runDesktopOmniSmoke(
 	options: IDesktopOmniSmokeOptions
 ): Promise<IDesktopOmniRendererSummary> {
-	if (process.platform !== 'linux') {
-		throw new Error('The packaged Omni lifecycle smoke test requires Linux');
-	}
-
+	const platform = getDesktopOmniSmokePlatform(process.platform);
 	const executablePath = await resolveDesktopOmniExecutable(
-		options.executablePath
+		options.executablePath,
+		platform.executableName
 	);
-	const temporaryRoot = await fs.mkdtemp(
-		path.join(os.tmpdir(), 'hucode-desktop-omni-smoke-')
-	);
+	// The temporary folder of Windows can have a short name, such as RUNNER~1,
+	// that the application replaces with the real one.
+	const temporaryRoot = normalizeSmokePath(await fs.realpath(
+		await fs.mkdtemp(path.join(os.tmpdir(), 'hucode-desktop-omni-smoke-'))
+	));
 	const userDataDir = path.join(temporaryRoot, 'user-data');
 	const extensionsDir = path.join(temporaryRoot, 'extensions');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
@@ -1053,6 +1054,24 @@ export async function runDesktopOmniSmoke(
 		output = (output + chunk.toString()).slice(-maximumLogLength);
 	};
 	const serviceRegistrationScanner = new ServiceRegistrationOutputScanner();
+	// The pictures show how the application looks. They assert nothing, so a
+	// failure to take one must not fail the smoke.
+	const captureWindow = async (name: string): Promise<void> => {
+		if (!launch || !platform.captureWindow) {
+			return;
+		}
+		const filePath = path.join(smokeArtifactRoot, `${name}.png`);
+		try {
+			await fs.mkdir(smokeArtifactRoot, { recursive: true });
+			await platform.captureWindow(launch.child, filePath);
+			console.log(`Saved the application window to ${filePath}`);
+		} catch (error) {
+			console.warn(
+				`Could not save the application window to ${filePath}: ` +
+					formatError(error)
+			);
+		}
+	};
 	let result:
 		| { readonly kind: 'passed'; readonly summary: IDesktopOmniRendererSummary }
 		| {
@@ -1064,6 +1083,7 @@ export async function runDesktopOmniSmoke(
 	try {
 		const deadline = Date.now() + options.timeoutMs;
 		launch = await launchDesktopOmni(
+			platform,
 			executablePath,
 			userDataDir,
 			extensionsDir,
@@ -1187,6 +1207,7 @@ export async function runDesktopOmniSmoke(
 			false,
 			deadline
 		);
+		await captureWindow('two-workbenches-projects-hidden');
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
 			hostedPage,
@@ -1204,6 +1225,15 @@ export async function runDesktopOmniSmoke(
 			true,
 			deadline
 		);
+		await captureWindow('two-workbenches-projects-visible');
+		if (platform.captureWindow) {
+			await withHostedWorkbenchSmokeCommandPalette(
+				hostedPage,
+				hostedPage,
+				getRemainingTimeout(deadline),
+				() => captureWindow('command-palette')
+			);
+		}
 		await assertHostedSurfacesKeepWindowCenter({
 			shellPage,
 			keyboardPage: hostedPage,
@@ -1461,6 +1491,7 @@ export async function runDesktopOmniSmoke(
 			'catalog',
 			getRemainingTimeout(deadline)
 		);
+		await captureWindow('no-open-workbench');
 		await clickWorkbenchRow(
 			shellPage,
 			'Alpha',
@@ -1635,7 +1666,8 @@ export async function runDesktopOmniSmoke(
 					value => JSON.stringify(value),
 					error => `<rows failed: ${formatError(error)}>`
 				);
-				const processes = await describeDesktopOmniProcesses(executablePath);
+				const processes =
+					await platform.describeProcesses(executablePath);
 				return `Projects rows: ${rows}\n${processes}`;
 			}
 		);
@@ -1691,7 +1723,8 @@ export async function runDesktopOmniSmoke(
 			'before quit'
 		);
 		const quitPage = getTargetPage(runtime, recoveredBravo);
-		await quitDesktopOmniThroughKeyboard(
+		await quitDesktopOmni(
+			platform,
 			launch,
 			quitPage,
 			deadline,
@@ -1709,6 +1742,7 @@ export async function runDesktopOmniSmoke(
 			}, null, 4)
 		);
 		launch = await launchDesktopOmni(
+			platform,
 			executablePath,
 			userDataDir,
 			extensionsDir,
@@ -1841,7 +1875,10 @@ export async function runDesktopOmniSmoke(
 			getUnsavedEditTimeout(deadline)
 		);
 
-		await hostedPage.keyboard.press('Control+Q');
+		await platform.requestQuit(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
 		await answerHostedWorkbenchSmokePrompt(
 			hostedPage,
 			'Cancel',
@@ -1860,7 +1897,10 @@ export async function runDesktopOmniSmoke(
 		);
 		// Alpha agrees to lose its edit, and Bravo, which is hidden, then keeps
 		// the application running. Alpha must not have lost anything.
-		await hostedPage.keyboard.press('Control+Q');
+		await platform.requestQuit(
+			hostedPage,
+			getUnsavedEditTimeout(deadline)
+		);
 		await answerHostedWorkbenchSmokePrompt(
 			hostedPage,
 			'Don\'t Save',
@@ -1907,6 +1947,7 @@ export async function runDesktopOmniSmoke(
 			summary: summarizeDesktopOmniRenderers(getRendererUrls(launch.browser)),
 		};
 	} catch (error) {
+		await captureWindow('failure');
 		// Collect what needs the live browser now; the failure is reported
 		// once cleanup has drained the scanned output.
 		const inventory = launch
@@ -1940,7 +1981,7 @@ export async function runDesktopOmniSmoke(
 			try {
 				await launch?.browser.close().catch(() => undefined);
 				if (launch) {
-					await terminateProcessGroup(launch.child);
+					await platform.stop(launch.child);
 				}
 			} finally {
 				registrationErrors = await finalizeDesktopOmniServiceRegistrationOutput(
@@ -2015,18 +2056,20 @@ export async function removeDesktopOmniTemporaryRoot(
  * Resolves a packaged app directory or executable and verifies executability.
  */
 export async function resolveDesktopOmniExecutable(
-	inputPath: string
+	inputPath: string,
+	executableName = 'hucode'
 ): Promise<string> {
 	const resolvedPath = path.resolve(inputPath);
 	const stat = await fs.stat(resolvedPath);
 	const executablePath = stat.isDirectory()
-		? path.join(resolvedPath, 'hucode')
+		? path.join(resolvedPath, executableName)
 		: resolvedPath;
 	await fs.access(executablePath, constants.X_OK);
 	return executablePath;
 }
 
 async function launchDesktopOmni(
+	platform: IDesktopOmniSmokePlatform,
 	executablePath: string,
 	userDataDir: string,
 	extensionsDir: string,
@@ -2052,7 +2095,7 @@ async function launchDesktopOmni(
 			executablePath,
 			buildDesktopOmniSmokeArguments(userDataDir, extensionsDir, port),
 			{
-				detached: true,
+				detached: platform.detached,
 				env: environment,
 				stdio: ['ignore', 'pipe', 'pipe'],
 			}
@@ -2086,7 +2129,7 @@ async function launchDesktopOmni(
 			connectionError = error instanceof Error
 				? error
 				: new Error(String(error));
-			await terminateProcessGroup(child);
+			await platform.stop(child);
 		}
 	}
 
@@ -2495,45 +2538,8 @@ export async function crashWorkbenchThroughSmokeDriver(
 	}
 }
 
-/**
- * Lists the packaged application's OS processes with their scheduler states,
- * so a renderer stuck in a signal handler shows up as alive after a crash.
- */
-export async function describeDesktopOmniProcesses(
-	executablePath: string,
-	run: (
-		file: string,
-		args: readonly string[]
-	) => Promise<string> = runProcessListing
-): Promise<string> {
-	const listing = await run('ps', ['-eo', 'pid,ppid,stat,etimes,args']);
-	const lines = listing
-		.split('\n')
-		.filter(line => line.includes(executablePath))
-		.map(line => line.trim().replace(/--[a-z-]*=[^ ]{200,}/g, match =>
-			`${match.slice(0, 200)}…`
-		));
-	return lines.length > 0
-		? `Application processes:\n${lines.join('\n')}`
-		: 'Application processes:\n<none>';
-}
-
-function runProcessListing(
-	file: string,
-	args: readonly string[]
-): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(file, [...args], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
-			if (error) {
-				reject(error);
-				return;
-			}
-			resolve(stdout);
-		});
-	});
-}
-
-async function quitDesktopOmniThroughKeyboard(
+async function quitDesktopOmni(
+	platform: IDesktopOmniSmokePlatform,
 	launch: IDesktopOmniLaunch,
 	page: Page,
 	deadline: number,
@@ -2556,11 +2562,12 @@ async function quitDesktopOmniThroughKeyboard(
 		launch.child.once('exit', (code, signal) => resolve({ code, signal }));
 	});
 
-	await page.keyboard.press('Control+Q');
+	await platform.requestQuit(page, getUnsavedEditTimeout(deadline));
 	const result = await waitForPromise(
 		exit,
 		deadline,
-		`Timed out waiting for Ctrl+Q from ${focusedTarget} to exit Hucode`
+		`Timed out waiting for ${platform.quitAction} from ${focusedTarget} ` +
+			'to exit Hucode'
 	);
 	if (result.code !== 0 || result.signal !== null) {
 		throw new Error(
@@ -2568,7 +2575,7 @@ async function quitDesktopOmniThroughKeyboard(
 				'quit',
 				result.code,
 				result.signal
-			)} after Ctrl+Q from ${focusedTarget}`
+			)} after ${platform.quitAction} from ${focusedTarget}`
 		);
 	}
 	reportDesktopOmniPhaseProgress('quit', 'completed', deadline);
@@ -2874,12 +2881,29 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function normalizeSmokePath(value: string): string {
+/**
+ * Brings the spellings of one path together: a path or the path of its URI,
+ * and on Windows either case of the drive letter.
+ */
+export function normalizeSmokePath(value: string): string {
+	let decoded = value;
 	try {
-		return path.normalize(decodeURIComponent(value));
+		decoded = decodeURIComponent(value);
 	} catch {
-		return path.normalize(value);
+		// A plain path may contain a percent sign.
 	}
+	const windowsPath = /^\/?([a-zA-Z]:[\\/].*)$/.exec(decoded)?.[1];
+	return windowsPath
+		? path.win32.normalize(windowsPath)
+			.replace(/^[A-Z]/, letter => letter.toLowerCase())
+		: path.normalize(decoded);
+}
+
+/** Returns the path that the `file` URI of a folder has. */
+function toSmokeUriPath(folderPath: string): string {
+	return /^[a-zA-Z]:\\/.test(folderPath)
+		? `/${folderPath.replaceAll('\\', '/')}`
+		: folderPath;
 }
 
 function getLifecycleExpectation(
@@ -3062,61 +3086,11 @@ function ensureChildIsRunning(
 	}
 }
 
-/**
- * Stops a detached launch's process group, escalating to SIGKILL when any
- * member, not only the group leader, is still running after the grace period.
- */
-export async function terminateProcessGroup(
-	child: ChildProcess,
-	graceMs = processGroupGraceMs
-): Promise<void> {
-	if (!child.pid || !signalProcessGroup(child.pid, 'SIGTERM')) {
-		return;
-	}
-	if (await waitForProcessGroupExit(child.pid, graceMs)) {
-		return;
-	}
-	signalProcessGroup(child.pid, 'SIGKILL');
-	await waitForProcessGroupExit(child.pid, processGroupKillWaitMs);
-}
-
-/**
- * Signals a process group, or only probes it with signal 0. Returns whether
- * the group still has members.
- */
-function signalProcessGroup(
-	groupId: number,
-	signal: NodeJS.Signals | 0
-): boolean {
-	try {
-		return process.kill(-groupId, signal);
-	} catch (error) {
-		// EPERM means members remain that this user may not signal, such as
-		// Chromium's setuid sandbox helper.
-		return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-	}
-}
-
-async function waitForProcessGroupExit(
-	groupId: number,
-	timeoutMs: number
-): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (signalProcessGroup(groupId, 0)) {
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) {
-			return false;
-		}
-		await delay(Math.min(pollIntervalMs, remaining));
-	}
-	return true;
-}
-
 function delay(milliseconds: number): Promise<void> {
 	return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
 	runDesktopOmniSmoke(parseDesktopOmniSmokeOptions(process.argv.slice(2))).then(
 		summary => {
 			console.log(
@@ -3125,7 +3099,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			);
 		},
 		error => {
-			console.error(error instanceof Error ? error.message : error);
+			console.error(
+				'Packaged Omni lifecycle smoke failed: ' +
+					(error instanceof Error ? error.message : error)
+			);
 			process.exitCode = 1;
 		}
 	);

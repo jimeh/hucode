@@ -10,6 +10,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { terminateProcessGroup } from './desktop-omni-smoke-platform.ts';
 import {
 	createDesktopOmniLaunchEnvironment,
 	getAvailablePort,
@@ -17,7 +18,6 @@ import {
 	parseDesktopOmniSmokeOptions,
 	removeDesktopOmniTemporaryRoot,
 	resolveDesktopOmniExecutable,
-	terminateProcessGroup,
 } from './desktop-omni-smoke.ts';
 import { findServiceRegistrationErrors } from './service-registration-smoke.ts';
 

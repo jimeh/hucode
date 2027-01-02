@@ -34,6 +34,7 @@
     "hucode:check-upstream-provenance": "node build/hucode/upstream-provenance.ts",
     "hucode:smoke:agents-window": "node build/hucode/agents-window-smoke.ts",
     "hucode:smoke:linux-omni": "node build/hucode/desktop-omni-smoke.ts",
+    "hucode:smoke:windows-omni": "node build/hucode/desktop-omni-smoke.ts",
     "hucode:smoke:web-server-user-data": "node build/hucode/web-server-user-data-smoke.ts",
     "hucode:watch": "pnpm run hucode:prepare && node build/hucode/run-with-mixin.js --quality stable -- pnpm run watch",
     "hucode:run": "pnpm run hucode:prepare && ./scripts/hucode.sh",

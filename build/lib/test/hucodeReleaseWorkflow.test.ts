@@ -19,6 +19,9 @@ interface IWorkflowStep {
 
 interface IWorkflow {
 	readonly jobs?: Record<string, {
+		readonly if?: string;
+		readonly needs?: string | readonly string[];
+		readonly 'continue-on-error'?: boolean;
 		readonly steps?: readonly IWorkflowStep[];
 	}>;
 }
@@ -304,10 +307,39 @@ suite('Hucode release workflow contract', () => {
 		});
 	});
 
+	test('reports the Windows Omni smoke without blocking a release', () => {
+		const jobs = parsedWorkflow.jobs!;
+		const { steps, ...job } = jobs['windows-omni-lifecycle-smoke'];
+		const waitingJobs = Object.entries(jobs).filter(([, { needs }]) =>
+			[needs].flat().includes('windows-omni-lifecycle-smoke'));
+		assert.deepStrictEqual({
+			needs: job.needs,
+			continueOnError: job['continue-on-error'],
+			waitingJobs,
+		}, {
+			needs: ['app-build'],
+			continueOnError: true,
+			waitingJobs: [],
+		});
+		// Without always(), a dispatch that skips another job skips this one.
+		assert.match(job.if!, /^always\(\) &&[\s\S]* inputs\.win32_x64\)$/);
+
+		const findStep = (name: string) => steps?.find(step => step.name === name);
+		assert.match(
+			findStep('Run packaged Omni lifecycle smoke')!.run!,
+			/hucode:smoke:windows-omni \\\n\s*--app \.\.\/VSCode-win32-x64 \\\n/
+		);
+		assert.deepStrictEqual(
+			['Report the result', 'Upload screenshots'].map(name =>
+				findStep(name)?.if),
+			['always()', 'always()']
+		);
+	});
+
 	suite('packaged Omni lifecycle smoke', () => {
 		const job = workflow.slice(
 			workflow.indexOf('  linux-omni-lifecycle-smoke:'),
-			workflow.indexOf('  package:')
+			workflow.indexOf('  windows-omni-lifecycle-smoke:')
 		);
 
 		test('consumes the built app instead of rebuilding one', () => {

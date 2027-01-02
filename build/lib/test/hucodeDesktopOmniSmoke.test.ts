@@ -8,23 +8,27 @@ import { spawn } from 'child_process';
 import { once } from 'events';
 import { suite, test, type TestContext } from 'node:test';
 import {
+	describeDesktopOmniProcesses,
+	getDesktopOmniSmokePlatform,
+	terminateProcessGroup,
+} from '../../hucode/desktop-omni-smoke-platform.ts';
+import {
 	assertDesktopOmniLifecycleObservation,
 	buildDesktopOmniSmokeArguments,
 	classifyDesktopOmniTargets,
 	crashWorkbenchThroughSmokeDriver,
 	createDesktopOmniLifecycleExpectations,
-	describeDesktopOmniProcesses,
 	createDesktopOmniLaunchEnvironment,
 	createDesktopOmniSmokeFixture,
 	formatDesktopOmniUnexpectedExit,
 	getDesktopOmniLaunchAttemptDeadline,
 	desktopOmniLifecyclePhases,
+	normalizeSmokePath,
 	parseDesktopOmniSmokeOptions,
 	removeDesktopOmniTemporaryRoot,
 	resolveDesktopOmniExecutable,
 	runDesktopOmniBoundedProbe,
 	summarizeDesktopOmniRenderers,
-	terminateProcessGroup,
 } from '../../hucode/desktop-omni-smoke.ts';
 import {
 	hostedWorkbenchSmokeCommands,
@@ -387,6 +391,55 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 				openedWindows: [],
 			},
 		});
+	});
+
+	test('runs only where it has a platform part', () => {
+		assert.deepStrictEqual(
+			(['linux', 'win32'] as const).map(platform =>
+				getDesktopOmniSmokePlatform(platform).executableName),
+			['hucode', 'Hucode.exe']
+		);
+		assert.throws(
+			() => getDesktopOmniSmokePlatform('darwin'),
+			/requires Linux or Windows, not darwin/
+		);
+	});
+
+	test('recognizes every spelling of a Windows folder', () => {
+		const folder = 'c:\\Users\\me\\Alpha';
+		assert.deepStrictEqual([
+			'c:\\Users\\me\\Alpha',
+			'C:\\Users\\me\\Alpha',
+			'/c:/Users/me/Alpha',
+			'/C%3A/Users/me/Alpha',
+		].map(normalizeSmokePath), Array(4).fill(folder));
+		assert.strictEqual(normalizeSmokePath('/tmp/100%/a'), '/tmp/100%/a');
+
+		const { storage } = createDesktopOmniSmokeFixture(
+			folder,
+			'c:\\Users\\me\\Bravo'
+		);
+		const { omniActiveWorktreePath, omniRetainedWorkbenches } = (
+			storage.windowsState as {
+				readonly lastActiveWindow: {
+					readonly omniActiveWorktreePath: string;
+					readonly omniRetainedWorkbenches: readonly {
+						readonly folderUri: object;
+					}[];
+				};
+			}
+		).lastActiveWindow;
+		assert.deepStrictEqual(
+			[
+				omniActiveWorktreePath,
+				...omniRetainedWorkbenches.map(({ folderUri }) => folderUri),
+			],
+			[
+				folder,
+				{ scheme: 'file', path: '/c:/Users/me/Alpha' },
+				{ scheme: 'file', path: '/c:/Users/me/Bravo' },
+			]
+		);
 	});
 
 	test('classifies shell and hosted targets by resolved configuration', () => {
