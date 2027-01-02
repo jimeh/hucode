@@ -10,7 +10,6 @@ on:
       - main
       - "series-*"
       - "release/*"
-      - ci/windows-serve-web-smoke # TEMPORARY
     # The last matching pattern decides. hucodeCiWorkflow.test.ts fails when a
     # pattern matches nothing, for example after an upstream rename.
     paths: &paths
