@@ -7,8 +7,10 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { errorHandler } from '../../../../../base/common/errors.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IChannel } from '../../../../../base/parts/ipc/common/ipc.js';
+import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
 import { FocusMode, INativeHostService } from '../../../../../platform/native/common/native.js';
 import { IRectangle } from '../../../../../platform/window/common/window.js';
 import {
@@ -18,7 +20,8 @@ import {
 	IHucodeHostedShellState,
 } from '../../../../../platform/window/common/hucodeHostedShellService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { focusHucodeHostedOmniWorkbench, getHucodeHostedOmniScreenshot, HucodeHostedOmniFocusTracker, HucodeHostedWindowControls } from '../../electron-browser/hucodeHostedOmniHost.js';
+import { INativeWorkbenchEnvironmentService } from '../../../../services/environment/electron-browser/environmentService.js';
+import { createHucodeWorkbenchNativeHostService, focusHucodeHostedOmniWorkbench, getHucodeHostedOmniScreenshot, HucodeHostedOmniFocusTracker } from '../../electron-browser/hucodeHostedOmniHost.js';
 
 suite('HucodeHostedOmniHost', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -284,43 +287,54 @@ suite('HucodeHostedOmniHost', () => {
 		);
 	});
 
-	test('sends window control colors and height only while the workbench is shown', async () => {
-		const shell = createShellService();
-		const sent: Parameters<INativeHostService['updateWindowControls']>[0][] = [];
-		const controls = disposables.add(new HucodeHostedWindowControls(
-			shell.service,
-			async options => { sent.push(options); }
-		));
+	test('names the workbench in every window controls report', async () => {
+		const report = async (
+			options: Parameters<typeof environment>[0]
+		) => {
+			const sent: unknown[] = [];
+			const channel: IChannel = {
+				call: async <T>(command: string, args: unknown): Promise<T> => {
+					sent.push([command, args]);
+					return undefined as T;
+				},
+				listen: () => Event.None as Event<never>,
+			};
+			const service = createHucodeWorkbenchNativeHostService(
+				{
+					...options,
+					window: { id: 1 },
+				} as INativeWorkbenchEnvironmentService,
+				{ getChannel: () => channel } as Partial<IMainProcessService> as
+				IMainProcessService
+			);
+			await service.updateWindowControls({ targetWindowId: 1, height: 35 });
+			await service.updateWindowControls({ targetWindowId: 1, dimmed: true });
+			return sent;
+		};
 
-		await controls.update({ height: 35 });
-		await controls.update({ backgroundColor: 'red', foregroundColor: 'white' });
-		await controls.update({ dimmed: true });
-		const whileHidden = sent.splice(0);
-		shell.stateEmitter.fire(hostedState(true, true));
-		const onShown = sent.splice(0);
-		await controls.update({ backgroundColor: 'blue' });
-		shell.stateEmitter.fire(HUCODE_UNAVAILABLE_HOSTED_SHELL_STATE);
-		await controls.update({ foregroundColor: 'black' });
-		await controls.update({ height: 42 });
-		const whileShown = sent.splice(0);
-		shell.stateEmitter.fire(hostedState(false, false));
-		await controls.update({ backgroundColor: 'green' });
-		await controls.update({ height: 50 });
-		await controls.update({ dimmed: false });
-		const onceHiddenAgain = sent.splice(0);
-		shell.stateEmitter.fire(hostedState(true, true));
-		const onShownAgain = sent.splice(0);
-		shell.stateEmitter.fire(hostedState(true, false));
-		shell.stateEmitter.fire(hostedState(true, true));
-		const onShownUnchanged = sent.splice(0);
-
-		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain, onShownUnchanged }, {
-			whileHidden: [{ dimmed: true }],
-			onShown: [{ backgroundColor: 'red', foregroundColor: 'white', height: 35 }],
-			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }, { height: 42 }],
-			onceHiddenAgain: [{ dimmed: false }],
-			onShownAgain: [{ backgroundColor: 'green', foregroundColor: 'black', height: 50 }],
-			onShownUnchanged: [{ backgroundColor: 'green', foregroundColor: 'black', height: 50 }],
+		assert.deepStrictEqual({
+			hosted: await report({
+				isHostedOmniWorkspace: true,
+				hostedInstanceId: 'instance',
+			}),
+			regular: await report({}),
+		}, {
+			hosted: [
+				['updateWindowControls', [1, {
+					targetWindowId: 1,
+					height: 35,
+					hostedInstanceId: 'instance',
+				}]],
+				['updateWindowControls', [1, {
+					targetWindowId: 1,
+					dimmed: true,
+					hostedInstanceId: 'instance',
+				}]],
+			],
+			regular: [
+				['updateWindowControls', [1, { targetWindowId: 1, height: 35 }]],
+				['updateWindowControls', [1, { targetWindowId: 1, dimmed: true }]],
+			],
 		});
 	});
 

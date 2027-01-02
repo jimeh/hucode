@@ -590,9 +590,13 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			const onShellFocus = () => {
 				this.lastFocusedSurface = 'shell';
 			};
+			const onShellNavigated = () =>
+				this.window.hucodeOmniWindowControls?.reset(undefined);
 			shellWebContents.on('focus', onShellFocus);
+			shellWebContents.on('did-navigate', onShellNavigated);
 			this._register(toDisposable(() => {
 				shellWebContents.off('focus', onShellFocus);
+				shellWebContents.off('did-navigate', onShellNavigated);
 			}));
 		}
 
@@ -971,17 +975,35 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		this.reconcileViewVisibility('setViewVisible');
 	}
 
-	private isViewActuallyVisible(instance: IHostedWorkbenchInstance): boolean {
+	/**
+	 * Whether an instance is what the user sees. Under a dialog of the shell
+	 * that is a still image of it.
+	 */
+	private isInstanceShown(instance: IHostedWorkbenchInstance): boolean {
 		return instance.visible
 			&& instance.instanceId === this.activeInstanceId
 			&& !instance.disposed
 			&& instance.state !== 'crashed'
-			&& instance.state !== 'unloaded'
-			&& !this.overlayOccluded;
+			&& instance.state !== 'unloaded';
+	}
+
+	private isViewActuallyVisible(instance: IHostedWorkbenchInstance): boolean {
+		return this.isInstanceShown(instance) && !this.overlayOccluded;
+	}
+
+	/** Tells the window whose state its native window controls show. */
+	private updateWindowControlsSurface(): void {
+		const active = this.getActiveInstance();
+		this.window.hucodeOmniWindowControls?.show(
+			active && this.isInstanceShown(active)
+				? active.instanceId
+				: undefined
+		);
 	}
 
 	private reconcileViewVisibility(reason: string): void {
 		this.traceRestore(`reconcile:visibility reason=${reason}`);
+		this.updateWindowControlsSurface();
 		const instances = Array.from(this.instancesById.values());
 		for (const instance of instances) {
 			if (!this.isViewActuallyVisible(instance)) {
@@ -1247,7 +1269,9 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		}
 	}
 
+	/** Cuts off an instance whose renderer ended or is about to. */
 	private untrustView(instance: IHostedWorkbenchInstance): void {
+		this.window.hucodeOmniWindowControls?.remove(instance.instanceId);
 		this.invalidateHostedShellBinding(instance);
 		if (typeof instance.trustedWebContentsId === 'number') {
 			this.untrustHostedWorkspaceWebContents(
@@ -3219,6 +3243,12 @@ export class ResidentHostedWorkspacesController extends Disposable {
 			}
 			this.trustView(instance);
 		});
+		// The old document can report until here, and the new one only after.
+		view.webContents.on('did-navigate', () => {
+			if (!instance.disposed) {
+				this.window.hucodeOmniWindowControls?.reset(instance.instanceId);
+			}
+		});
 		// As for a regular window, the lifecycle handshake decides whether a
 		// workbench unloads, not DOM events in it or in its iframes.
 		view.webContents.on('will-prevent-unload', event =>
@@ -3262,6 +3292,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 					visible: false,
 					hasUnsavedEdits: undefined,
 				});
+				this.updateWindowControlsSurface();
 			}
 		});
 
@@ -3907,6 +3938,7 @@ export class ResidentHostedWorkspacesController extends Disposable {
 		instance.state = 'unloaded';
 		instance.focused = false;
 		instance.visible = false;
+		this.updateWindowControlsSurface();
 
 		for (const step of this.getNativeTeardownSteps(instance)) {
 			step();

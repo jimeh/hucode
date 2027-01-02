@@ -27,8 +27,6 @@ import { workbenchInstantiationService } from
 	'../../../workbench/test/browser/workbenchTestServices.js';
 import { TestNativeHostService } from
 	'../../../workbench/test/electron-browser/workbenchTestServices.js';
-import { LandingVisibleContext } from
-	'../../browser/omniProjectsSidebarActions.js';
 import { hucodeOmniTitleBackground, hucodeOmniTitleForeground } from
 	'../../common/theme.js';
 import { MainNativeTitlebarPart } from
@@ -79,7 +77,6 @@ suite('Omni native title bar', () => {
 			[hucodeOmniTitleForeground]: titleForeground,
 			[foreground]: textForeground,
 		}));
-		const landing = LandingVisibleContext.bindTo(contextKeys);
 		setTheme('#111111', '#eeeeee');
 		const part = store.add(
 			instantiationService.createInstance(MainNativeTitlebarPart)
@@ -94,7 +91,6 @@ suite('Omni native title bar', () => {
 				setZoomFactor(zoom, mainWindow);
 				layout();
 			},
-			setLanding: (visible: boolean) => landing.set(visible),
 			/** What main received since the last call. */
 			takeSent: () => sent.splice(0),
 		};
@@ -103,27 +99,21 @@ suite('Omni native title bar', () => {
 	const dark = ['rgb(17, 17, 17)', 'rgb(238, 238, 238)'];
 	const light = ['rgb(250, 250, 250)', 'rgb(34, 34, 34)'];
 
-	(isMacintosh ? test.skip : test)('matches the window controls to the title bar while the landing view shows', () => {
-		const { setTheme, setZoom, setLanding, takeSent } = createTitlebar();
+	(isMacintosh ? test.skip : test)('reports its colors and height whenever they change', () => {
+		const { setTheme, setZoom, takeSent } = createTitlebar();
 
 		const steps: [string, () => void][] = [
-			['first launch, before the landing view', () => { }],
-			['landing view appears', () => setLanding(true)],
-			['theme changes on it', () => setTheme('#fafafa', '#222222')],
+			['creation and first layout', () => { }],
+			['theme changes', () => setTheme('#fafafa', '#222222')],
 			['theme without a title color', () =>
 				setTheme('#111111', undefined, '#eeeeee')],
 			['theme with a title color', () => setTheme('#fafafa', '#222222')],
-			['zoom changes on it', () => setZoom(1.5)],
+			['zoom changes', () => setZoom(1.5)],
 			['zoom shrinks the page, not the title bar', () => setZoom(0.8)],
-			['nothing changes', () => setZoom(0.8)],
-			['workbench opens', () => setLanding(false)],
-			['theme and zoom change behind it', () => {
-				setTheme('#111111', '#eeeeee');
-				setZoom(2);
+			['nothing changes', () => {
+				setTheme('#fafafa', '#222222');
+				setZoom(0.8);
 			}],
-			['it unloads or crashes', () => setLanding(true)],
-			['another one opens', () => setLanding(false)],
-			['it unloads without any change', () => setLanding(true)],
 		];
 		const sent = steps.map(([step, run]) => {
 			run();
@@ -131,19 +121,13 @@ suite('Omni native title bar', () => {
 		});
 
 		assert.deepStrictEqual(sent, [
-			['first launch, before the landing view', []],
-			['landing view appears', [[...dark, 35]]],
-			['theme changes on it', [[...light, 35]]],
+			['creation and first layout', [[...dark, undefined], [...dark, 35]]],
+			['theme changes', [[...light, 35]]],
 			['theme without a title color', [[...dark, 35]]],
 			['theme with a title color', [[...light, 35]]],
-			['zoom changes on it', [[...light, 53]]],
+			['zoom changes', [[...light, 53]]],
 			['zoom shrinks the page, not the title bar', [[...light, 35]]],
 			['nothing changes', []],
-			['workbench opens', []],
-			['theme and zoom change behind it', []],
-			['it unloads or crashes', [[...dark, 70]]],
-			['another one opens', []],
-			['it unloads without any change', [[...dark, 70]]],
 		]);
 	});
 
@@ -156,8 +140,7 @@ suite('Omni native title bar', () => {
 		];
 
 		assert.deepStrictEqual(styles.map(style => {
-			const { setLanding, setTheme, takeSent } = createTitlebar(style);
-			setLanding(true);
+			const { setTheme, takeSent } = createTitlebar(style);
 			setTheme('#fafafa', '#222222');
 			return takeSent();
 		}), styles.map(() => []));

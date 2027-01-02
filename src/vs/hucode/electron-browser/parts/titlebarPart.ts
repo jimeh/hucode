@@ -8,7 +8,6 @@ import { getZoomFactor } from '../../../base/browser/browser.js';
 import { getWindow, getWindowId } from '../../../base/browser/dom.js';
 import { onUnexpectedError } from '../../../base/common/errors.js';
 import { equals } from '../../../base/common/objects.js';
-import { autorun, IObservable } from '../../../base/common/observable.js';
 import { isMacintosh } from '../../../base/common/platform.js';
 import { IConfigurationService } from
 	'../../../platform/configuration/common/configuration.js';
@@ -19,8 +18,6 @@ import { IContextMenuService } from
 import { IInstantiationService } from
 	'../../../platform/instantiation/common/instantiation.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
-import { observableContextKey } from
-	'../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService } from
 	'../../../platform/storage/common/storage.js';
 import { IThemeService } from
@@ -31,8 +28,6 @@ import { IHostService } from
 	'../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService } from
 	'../../../workbench/services/layout/browser/layoutService.js';
-import { LandingVisibleContext } from
-	'../../browser/omniProjectsSidebarActions.js';
 import { MainTitlebarPart, TitleService } from
 	'../../browser/parts/titlebarPart.js';
 
@@ -42,16 +37,15 @@ type WindowControlsOptions =
 /**
  * Main Omni titlebar part on the desktop.
  *
- * Matches the native window controls of Windows and Linux to this title bar
- * while the landing view is showing. A hosted workbench does so itself while it
- * is shown, so nothing is sent then.
+ * Reports its colors and height for the native window controls of Windows and
+ * Linux. The main process decides whether they show this title bar or that of a
+ * hosted workbench.
  */
 export class MainNativeTitlebarPart extends MainTitlebarPart {
 
 	// The styles this depends on only change with a restart. On macOS the
 	// height would move the traffic lights.
 	private readonly usesWindowControlsOverlay: boolean;
-	private readonly landingVisible: IObservable<boolean | undefined>;
 	private controlsHeight: number | undefined;
 	private lastSent: WindowControlsOptions | undefined;
 
@@ -80,14 +74,6 @@ export class MainNativeTitlebarPart extends MainTitlebarPart {
 
 		this.usesWindowControlsOverlay = !isMacintosh
 			&& useWindowControlsOverlay(configurationService);
-		this.landingVisible = observableContextKey<boolean>(
-			LandingVisibleContext.key,
-			contextKeyService
-		);
-		this._register(autorun(reader => {
-			this.landingVisible.read(reader);
-			this.updateWindowControls();
-		}));
 	}
 
 	override updateStyles(): void {
@@ -105,12 +91,6 @@ export class MainNativeTitlebarPart extends MainTitlebarPart {
 
 	private updateWindowControls(): void {
 		if (!this.element || !this.usesWindowControlsOverlay) {
-			return;
-		}
-		if (!this.landingVisible.get()) {
-			// The workbench changes the controls, so the next landing view has to
-			// send everything again.
-			this.lastSent = undefined;
 			return;
 		}
 

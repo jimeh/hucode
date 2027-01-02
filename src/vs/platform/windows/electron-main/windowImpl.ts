@@ -39,6 +39,7 @@ import { defaultBrowserWindowOptions, getAllWindowsExcludingOffscreen, isHiddenW
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { IWorkspacesManagementMainService } from '../../workspaces/electron-main/workspacesManagementMainService.js';
 import { IWindowState, ICodeWindow, ILoadEvent, WindowMode, WindowError, LoadReason, defaultWindowState, IBaseWindow } from '../../window/electron-main/window.js';
+import { HucodeOmniWindowControls } from '../../window/electron-main/hucodeOmniWindowControls.js';
 import { IPolicyService } from '../../policy/common/policy.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IFolderLocationsMainService } from './folderLocationsMainService.js';
@@ -788,6 +789,8 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 	get isOmniWindow(): boolean { return !!(this._config?.isOmniWindow); }
 
+	readonly hucodeOmniWindowControls = isMacintosh ? undefined : new HucodeOmniWindowControls(state => super.updateWindowControls(state));
+
 	get isExtensionDevelopmentTestFromCli(): boolean { return this.isExtensionDevelopmentHost && this.isExtensionTestHost && !this._config?.debugId; }
 
 	//#endregion
@@ -924,6 +927,14 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 		// Eventing
 		this.registerListeners();
+	}
+
+	override updateWindowControls(options: Parameters<ICodeWindow['updateWindowControls']>[0]): void {
+		if (this.hucodeOmniWindowControls && this.isOmniWindow) {
+			this.hucodeOmniWindowControls.update(options.hostedInstanceId, options);
+		} else {
+			super.updateWindowControls(options);
+		}
 	}
 
 	private readyState = ReadyState.NONE;
