@@ -186,6 +186,13 @@ human-facing guides rather than replacing them.
   gates, Node unit tests, and targeted Hucode Electron tests. Treat full
   upstream VS Code electron/browser/remote/integration/smoke matrices as a
   separate deliberate decision, not the default fork baseline.
+- `.github/workflows/hucode-windows-serve-web.yml` runs the serve-web Omni smoke
+  on a Windows server, only when files in its `paths` list change. Extend that
+  list when code elsewhere starts to handle the server's folder paths. Do not
+  make it a required check: a pull request that the filter skips would wait for
+  it forever. An Ubuntu job packages the server with the release build's gulp
+  task, and the Windows job adds the native modules, which it installs from
+  `remote/`. No published release is involved, so an upgrade needs no change.
 - When adding, moving, or modifying Hucode-specific tests, update
   `.github/workflows/hucode-ci.yml` so the relevant Node/common and
   Electron/browser tests run in CI. Keep tests in the runner environment they

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { existsSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, globSync, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { suite, test } from 'node:test';
 import { load } from 'js-yaml';
@@ -22,6 +22,9 @@ interface IAction {
 }
 
 interface IWorkflow {
+	readonly on?: Record<string, {
+		readonly paths?: readonly string[];
+	} | null>;
 	readonly jobs?: Record<string, {
 		readonly steps?: readonly IWorkflowStep[];
 	}>;
@@ -108,5 +111,18 @@ suite('Hucode CI workflow contract', () => {
 		assert.ok(steps, 'unit-tests steps must exist');
 
 		assertPreparesElectronTypes(steps, 'Compile Hucode');
+	});
+
+	test('starts the Windows serve-web smoke for paths that exist', () => {
+		// An upstream rename would otherwise stop the smoke without a trace.
+		const workflow = readYaml<IWorkflow>('.github', 'workflows', 'hucode-windows-serve-web.yml');
+		const paths = workflow.on?.pull_request?.paths;
+		assert.ok(paths?.length, 'the workflow must have a path filter');
+
+		const unmatched = paths
+			.map(pattern => pattern.replace(/^!/, ''))
+			.filter(pattern => globSync(pattern, { cwd: repoRoot }).length === 0);
+		assert.deepStrictEqual(unmatched, []);
+		assert.deepStrictEqual(workflow.on?.push?.paths, paths);
 	});
 });

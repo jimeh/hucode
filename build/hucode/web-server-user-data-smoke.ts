@@ -8,7 +8,7 @@ import { promises as fs } from 'fs';
 import { createServer } from 'net';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { parseArgs, promisify } from 'util';
 import {
 	chromium,
 	type Browser,
@@ -21,6 +21,7 @@ import {
 	type Response,
 } from '@playwright/test';
 import { fileURLToPath } from 'url';
+import { stopWindowsProcessTree } from './desktop-omni-smoke-platform.ts';
 import {
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
@@ -35,6 +36,7 @@ import {
 	waitForOmniProjectsSidebarVisibility,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import { waitForHostedWorkbenchSmokeBackup } from './omni-unsaved-edits-smoke.ts';
 import {
 	assertHostedSurfacesKeepWindowCenter,
 	assertNoOffCenterWebFrame,
@@ -68,6 +70,7 @@ const unsavedEditReloads = [
 		text: 'typed-right-before-the-window-reload',
 	},
 ] as const;
+const pageReloadText = 'typed-before-the-page-reload';
 const windowsUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
 	'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const omniWorkbenchSelector = '.monaco-workbench.hucode-omni-workbench';
@@ -93,13 +96,22 @@ interface IMixinTargetSnapshot {
 	readonly contents: Buffer | undefined;
 }
 
-/** Runs a browser smoke test for the server-authoritative user-data Omni shell. */
-export async function runWebServerUserDataSmoke(): Promise<void> {
-	const mixinSnapshot = await snapshotMixinTargets();
-	// Git reports the real path of a worktree, and rows are matched by path.
-	const temporaryRoot = await fs.realpath(await fs.mkdtemp(
+/**
+ * Runs a browser smoke test for the server-authoritative user-data Omni shell.
+ *
+ * @param serverRoot - Directory of a packaged server to test. Without it, the
+ * smoke starts the server from the compiled sources in this repository.
+ */
+export async function runWebServerUserDataSmoke(
+	serverRoot?: string
+): Promise<void> {
+	// Only the wrapper that runs the sources stages the mixin.
+	const mixinSnapshot = serverRoot ? [] : await snapshotMixinTargets();
+	// Git reports the real path of a worktree, and rows are matched by path. The
+	// shell writes a drive letter in lower case.
+	const temporaryRoot = (await fs.realpath(await fs.mkdtemp(
 		path.join(os.tmpdir(), 'hucode-web-server-user-data-smoke-')
-	));
+	))).replace(/^[A-Z]:/, drive => drive.toLowerCase());
 	const serverDataDir = path.join(temporaryRoot, 'server-data');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');
@@ -114,9 +126,24 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 	let failure: Error | undefined;
 	const pageErrors: string[] = [];
 	const consoleErrors: string[] = [];
+	const failedRequests: string[] = [];
 	const projectEventStreamUrls = new Set<string>();
 	let targetInventory = '<not collected>';
 	let screenshotPath: string | undefined;
+	let phase = 'preparing the folders';
+	const startedAt = Date.now();
+	const elapsed = (): string =>
+		`[${((Date.now() - startedAt) / 1000).toFixed(1)}s]`;
+	const beginPhase = (name: string): void => {
+		phase = name;
+		console.log(`${elapsed()} ${name}`);
+	};
+	// A page whose scripts the browser aborts logs nothing by itself.
+	const recordFailedRequests = (context: BrowserContext): void => {
+		context.on('requestfailed', request => failedRequests.push(
+			`${elapsed()} ${request.failure()?.errorText} ${request.url()}`
+		));
+	};
 
 	try {
 		await Promise.all([
@@ -135,18 +162,21 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		));
 		await createGitRepository(deltaPath);
 		await prepareUnsavedEditFixture(serverDataDir, alphaPath);
+		beginPhase('starting the server');
 		const port = await getAvailablePort();
-		launch = launchServer(serverDataDir, port);
+		launch = launchServer(serverDataDir, port, serverRoot);
 		const deadline = Date.now() + timeoutMs;
 		// The server command compiles first when there is no output yet, so only
 		// the overall deadline limits this wait.
 		await waitForServer(launch, deadline);
 
+		beginPhase('loading the shell');
 		browser = await chromium.launch({
 			executablePath: chromium.executablePath(),
 			headless: true,
 		});
 		const context = await browser.newContext();
+		recordFailedRequests(context);
 		page = await context.newPage();
 		await page.context().grantPermissions(
 			['clipboard-read', 'clipboard-write'],
@@ -184,6 +214,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			'first-workbench',
 			commandTimeout(deadline)
 		);
+		beginPhase('opening two folders');
 		await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
 		await waitForWebWorkbenchState(page, deadline, [
 			{ label: 'Alpha', state: 'active', active: true },
@@ -199,6 +230,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			{ label: 'Bravo', state: 'active', active: true },
 		]);
 
+		beginPhase('switching and focusing workbenches');
 		let hostedFrame = await waitForHostedFrame(page, bravoPath, deadline);
 		await runHostedWorkbenchSmokeCommand(
 			page,
@@ -233,6 +265,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			hostedFrame,
 			commandTimeout(deadline)
 		);
+		beginPhase('using the clipboard between the shell and a file');
 		await runHostedWorkbenchClipboardBridgeSmoke({
 			keyboardPage: page,
 			shellPage: page,
@@ -260,6 +293,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 				'utf8'
 			),
 		});
+		beginPhase('toggling Projects and centering controls');
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			hostedFrame,
@@ -290,6 +324,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			deadline
 		);
 
+		beginPhase('navigating between loaded workbenches');
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			hostedFrame,
@@ -338,6 +373,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			{ label: 'Bravo', state: 'loaded', active: false },
 		]);
 
+		beginPhase('unloading, reopening and reloading a workbench');
 		hostedFrame = await waitForHostedFrame(page, alphaPath, deadline);
 		await assertHostedWorkbenchSmokeCommandVisible(
 			page,
@@ -405,14 +441,20 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			afterReload,
 			commandTimeout(deadline)
 		);
+		const shellPage = page;
 		let editedFrame = afterReload;
-		for (const reload of unsavedEditReloads) {
+		for (const { key, command, text } of unsavedEditReloads) {
+			beginPhase(`reloading an unsaved edit with ${command}`);
 			editedFrame = await reloadWithUnsavedEdit(
 				page,
 				editedFrame,
 				alphaPath,
 				bridgeFileName,
-				reload,
+				{
+					text,
+					bravoState: 'loaded',
+					run: () => shellPage.keyboard.press(key),
+				},
 				deadline
 			);
 		}
@@ -424,6 +466,45 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			);
 		}
 
+		// Every page that the scenario opens after this one also shows that the
+		// server still starts pages from the user data that the first one left.
+		// Only a packaged server gets this: from the sources the page loads
+		// thousands of modules, and Chromium often drops them all when that is
+		// soon after hosted reloads (#244).
+		if (serverRoot) {
+			beginPhase('reloading the page with an unsaved edit');
+			await reloadWithUnsavedEdit(
+				page,
+				editedFrame,
+				alphaPath,
+				bridgeFileName,
+				{
+					text: pageReloadText,
+					bravoState: 'dormant',
+					browserMayPrompt: true,
+					run: async () => {
+						// The browser does not wait for a backup, unlike the commands.
+						// It can still ask, because the workbench hears later than
+						// this that the backup is on disk. Accepting loses nothing.
+						await waitForHostedWorkbenchSmokeBackup(
+							getWebUserPath(serverDataDir),
+							pageReloadText,
+							commandTimeout(deadline)
+						);
+						await reloadOmniPage(shellPage, deadline);
+					},
+				},
+				deadline
+			);
+			await openWorkspaceThroughSmokeDriver(page, bravoPath, deadline);
+			await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
+			await waitForWebWorkbenchState(page, deadline, [
+				{ label: 'Alpha', state: 'active', active: true },
+				{ label: 'Bravo', state: 'loaded', active: false },
+			]);
+		}
+
+		beginPhase('opening windows from a row and from a workbench');
 		hostedFrame = await waitForHostedFrame(page, alphaPath, deadline);
 		await runHostedWorkbenchSmokeCommand(
 			page,
@@ -457,6 +538,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			consoleErrors,
 			deadline
 		);
+		beginPhase('unloading the last workbench');
 		await runHostedWorkbenchSmokeCommand(
 			page,
 			hostedFrame,
@@ -500,6 +582,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			commandTimeout(deadline)
 		);
 
+		beginPhase('opening a folder in a second tab');
 		const firstTabPage = page;
 		const secondTabPage = await openOmniPage(
 			firstTabPage.context(),
@@ -524,9 +607,11 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		]);
 		await waitForHostedFrame(firstTabPage, alphaPath, deadline);
 
+		beginPhase('opening a folder and a project in a Windows browser');
 		const windowsContext = await browser.newContext({
 			userAgent: windowsUserAgent,
 		});
+		recordFailedRequests(windowsContext);
 		const projectRequests: string[] = [];
 		windowsContext.on('request', request => {
 			if (getVersionedHucodeEndpointPath(new URL(request.url()).pathname)
@@ -557,6 +642,7 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		// Elsewhere, both names are usually the same folder.
 		const hasCaseVariants = process.platform === 'linux';
 		if (hasCaseVariants) {
+			beginPhase('telling folders apart by letter case');
 			await suspendCaseVariantInWindowsBrowser(
 				page,
 				upperEchoPath,
@@ -577,7 +663,9 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			`event stream, a shell action, unload, and command-driven ` +
 			`connection recovery across Alpha and Bravo; verified an unsaved ` +
 			`edit across an immediate Omni and window reload, using keybindings ` +
-			`that were on the server before setup; opened a row and an empty ` +
+			`that were on the server before setup` +
+			`${serverRoot ? ', and across a page reload' : ''}; ` +
+			`opened a row and an empty ` +
 			`window in regular workbenches; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle ` +
 			`state; used server paths` +
@@ -594,9 +682,11 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			);
 		}
 		failure = new Error([
-			`Hucode server user-data Omni smoke failed: ${formatError(error)}`,
+			`Hucode server user-data Omni smoke failed while ${phase}: ` +
+			formatError(error),
 			formatDiagnostics('Browser page errors', pageErrors),
 			formatDiagnostics('Browser console errors', consoleErrors),
+			formatDiagnostics('Failed browser requests', failedRequests),
 			`Target inventory:\n${targetInventory}`,
 			`Screenshot: ${screenshotPath ?? '<none>'}`,
 			`Server output (last ${maximumLogLength} bytes):\n${launch?.getOutput() || '<none>'}`,
@@ -612,7 +702,9 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 		}
 		if (launch) {
 			try {
-				await terminateProcessGroup(launch.child);
+				await (process.platform === 'win32'
+					? stopWindowsProcessTree(launch.child)
+					: terminateProcessGroup(launch.child));
 			} catch (error) {
 				cleanupErrors.push(error);
 			}
@@ -623,7 +715,13 @@ export async function runWebServerUserDataSmoke(): Promise<void> {
 			cleanupErrors.push(error);
 		}
 		try {
-			await fs.rm(temporaryRoot, { recursive: true, force: true });
+			// Windows can keep files of a process that has just ended in use.
+			await fs.rm(temporaryRoot, {
+				recursive: true,
+				force: true,
+				maxRetries: 5,
+				retryDelay: 200,
+			});
 		} catch (error) {
 			cleanupErrors.push(error);
 		}
@@ -713,7 +811,7 @@ async function prepareUnsavedEditFixture(
 	serverDataDir: string,
 	folderPath: string
 ): Promise<void> {
-	const userPath = path.join(serverDataDir, 'data', 'WebUser', 'User');
+	const userPath = getWebUserPath(serverDataDir);
 	const settingsPath = path.join(folderPath, '.vscode');
 	await Promise.all([
 		fs.mkdir(userPath, { recursive: true }),
@@ -733,20 +831,36 @@ async function prepareUnsavedEditFixture(
 	]);
 }
 
+/** Returns where a server keeps the user data of its browsers. */
+function getWebUserPath(serverDataDir: string): string {
+	return path.join(serverDataDir, 'data', 'WebUser', 'User');
+}
+
+interface IUnsavedEditReload {
+	/** What to type before the reload. */
+	readonly text: string;
+	/** State of Bravo, which was loaded, after the reload. */
+	readonly bravoState: 'loaded' | 'dormant';
+	/** Whether the browser can ask before it leaves the page. */
+	readonly browserMayPrompt?: boolean;
+	run(): Promise<void>;
+}
+
 /**
- * Reloads Alpha right after typing and asserts that the edit comes back
- * unsaved, without a question from Hucode or the browser. Returns the new
- * frame.
+ * Reloads Alpha after typing and asserts that the edit comes back unsaved,
+ * without a question from Hucode, or from the browser unless the reload allows
+ * one. Returns the new frame.
  */
 async function reloadWithUnsavedEdit(
 	page: Page,
 	frame: Frame,
 	folderPath: string,
 	fileName: string,
-	reload: typeof unsavedEditReloads[number],
+	reload: IUnsavedEditReload,
 	deadline: number
 ): Promise<Frame> {
-	// Accepting the browser's prompt loses the edit, as it does for a user.
+	// Accepting the browser's prompt loses an edit that has no backup yet, as it
+	// does for a user.
 	const browserPrompts: string[] = [];
 	const onBrowserPrompt = (dialog: Dialog): void => {
 		browserPrompts.push(dialog.type());
@@ -767,7 +881,7 @@ async function reloadWithUnsavedEdit(
 		reload.text,
 		commandTimeout(deadline)
 	);
-	await page.keyboard.press(reload.key);
+	await reload.run();
 
 	// A question in the shell or the workbench would keep the frame attached.
 	await waitForFrameDetached(
@@ -777,7 +891,7 @@ async function reloadWithUnsavedEdit(
 	);
 	await waitForWebWorkbenchState(page, deadline, [
 		{ label: 'Alpha', state: 'active', active: true },
-		{ label: 'Bravo', state: 'loaded', active: false },
+		{ label: 'Bravo', state: reload.bravoState, active: false },
 	]);
 	const reloaded = await waitForHostedFrame(page, folderPath, deadline, frame);
 	await waitForHostedWorkbenchSmokeEditorContents(
@@ -796,11 +910,12 @@ async function reloadWithUnsavedEdit(
 		await reloaded.locator('.monaco-dialog-box').count();
 	const textOnDisk = await fs.readFile(filePath, 'utf8');
 	page.off('dialog', onBrowserPrompt);
-	if (dialogs || browserPrompts.length || textOnDisk !== savedText) {
+	const unexpectedPrompts = reload.browserMayPrompt ? [] : browserPrompts;
+	if (dialogs || unexpectedPrompts.length || textOnDisk !== savedText) {
 		throw new Error(
 			`Expected no dialog and ${JSON.stringify(savedText)} on disk ` +
-			`after ${reload.command}, observed ${dialogs} dialog(s), browser ` +
-			`prompts [${browserPrompts.join(', ')}] and ` +
+			`after the reload, observed ${dialogs} dialog(s), browser ` +
+			`prompts [${unexpectedPrompts.join(', ')}] and ` +
 			JSON.stringify(textOnDisk)
 		);
 	}
@@ -818,21 +933,36 @@ async function openOmniPage(
 	const page = await context.newPage();
 	page.on('pageerror', error => pageErrors.push(error.stack ?? error.message));
 	page.on('console', message => recordConsoleError(message, consoleErrors));
-	const readiness = Promise.all([
-		observeServerUserDataBootstrap(page, deadline),
-		page.waitForSelector(omniWorkbenchSelector, {
-			state: 'visible',
-			timeout: loadTimeout(deadline),
-		}),
-	]);
-	void readiness.catch(() => undefined);
-	await page.goto(url, {
+	await waitForOmniPage(page, deadline, () => page.goto(url, {
 		waitUntil: 'domcontentloaded',
 		timeout: loadTimeout(deadline),
-	});
-	await readiness;
-	await waitForWebSmokeTestDriver(page, deadline);
+	}));
 	return page;
+}
+
+/** Reloads an Omni shell page as the browser's button does. */
+async function reloadOmniPage(page: Page, deadline: number): Promise<void> {
+	await waitForOmniPage(page, deadline, () => page.reload({
+		waitUntil: 'domcontentloaded',
+		timeout: loadTimeout(deadline),
+	}));
+}
+
+/** Loads an Omni shell page and waits until it accepts commands. */
+async function waitForOmniPage(
+	page: Page,
+	deadline: number,
+	load: () => Promise<unknown>
+): Promise<void> {
+	const bootstrap = observeServerUserDataBootstrap(page, deadline);
+	void bootstrap.catch(() => undefined);
+	await load();
+	await bootstrap;
+	await page.waitForSelector(omniWorkbenchSelector, {
+		state: 'visible',
+		timeout: loadTimeout(deadline),
+	});
+	await waitForWebSmokeTestDriver(page, deadline);
 }
 
 /**
@@ -857,6 +987,7 @@ async function exerciseServerPathsInWindowsBrowser(
 	]);
 	const folderFrame = await waitForHostedFrame(page, folderPath, deadline);
 	await waitForWelcomePageFocus(folderFrame, deadline);
+	await waitForExplorerFile(folderFrame, fileName, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		getWorkbenchRow(page, label),
@@ -885,8 +1016,10 @@ async function exerciseServerPathsInWindowsBrowser(
 		state: 'visible',
 		timeout: loadTimeout(deadline),
 	});
+	await assertNotListedAsWorkbench(page, projectPath);
 	const projectFrame = await waitForHostedFrame(page, projectPath, deadline);
 	await waitForWelcomePageFocus(projectFrame, deadline);
+	await waitForExplorerFile(projectFrame, fileName, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		worktreeRow('loaded'),
@@ -905,20 +1038,27 @@ async function exerciseServerPathsInWindowsBrowser(
 		state: 'visible',
 		timeout: commandTimeout(deadline),
 	});
+	await assertNotListedAsWorkbench(page, projectPath);
 
 	const rows = await page.locator('.hucode-omni-workbench .monaco-list-row')
 		.filter({ hasText: path.dirname(folderPath) })
 		.allTextContents();
+	// Labels and folder names on Windows differ in the case of the drive letter.
+	const toComparable = (value: string): string =>
+		process.platform === 'win32' ? value.toLowerCase() : value;
 	const shownPaths = [folderPath, projectPath].filter(shownPath =>
-		rows.some(row => row.includes(shownPath)));
+		rows.some(row => toComparable(row).includes(toComparable(shownPath))));
 	if (shownPaths.length !== 2) {
 		throw new Error(
 			`Expected Projects rows with ${folderPath} and ${projectPath}, ` +
 			`observed: ${JSON.stringify(rows)}`
 		);
 	}
-	if (!projectRequests.some(request => request.includes(folderPath)) ||
-		projectRequests.some(request => request.includes('\\'))) {
+	// A Windows server accepts either separator.
+	if (process.platform !== 'win32' && (
+		!projectRequests.some(request => request.includes(folderPath)) ||
+		projectRequests.some(request => request.includes('\\'))
+	)) {
 		throw new Error(
 			`Expected project requests with ${folderPath} and no backslash, ` +
 			`observed:\n${projectRequests.join('\n')}`
@@ -995,7 +1135,7 @@ async function addProjectThroughDialog(
 		timeout: commandTimeout(deadline),
 	});
 	await input.fill(
-		`${path.dirname(rootPath)}/`,
+		`${path.dirname(rootPath)}${path.sep}`,
 		{ timeout: commandTimeout(deadline) }
 	);
 	const targetRow = folderRow(path.basename(rootPath));
@@ -1057,16 +1197,45 @@ async function openWorkbenchRowInNewWindow(
 		page,
 		() => runRowContextMenuAction(page, row, 'Open in New Window', deadline),
 		'folder',
-		folderPath,
+		toFolderUriPath(folderPath),
 		pageErrors,
 		consoleErrors,
 		deadline
 	);
-	await popup.locator('.explorer-folders-view .monaco-list-row')
+	await waitForExplorerFile(popup, fileName, deadline);
+	await popup.close();
+}
+
+/** Waits until a workbench lists a file, which it cannot without its folder. */
+async function waitForExplorerFile(
+	workbench: Page | Frame,
+	fileName: string,
+	deadline: number
+): Promise<void> {
+	await workbench.locator('.explorer-folders-view .monaco-list-row')
 		.filter({ hasText: fileName })
 		.first()
 		.waitFor({ state: 'visible', timeout: commandTimeout(deadline) });
-	await popup.close();
+}
+
+/**
+ * Asserts that a project has no second row as a separate workbench. Git can
+ * report it under another spelling than the one it was opened with.
+ */
+async function assertNotListedAsWorkbench(
+	page: Page,
+	projectPath: string
+): Promise<void> {
+	const rows = await readOmniWorkbenchSmokeRows(
+		page,
+		[path.basename(projectPath)]
+	);
+	if (rows.length) {
+		throw new Error(
+			`Expected only a worktree row for ${projectPath}, also observed ` +
+			JSON.stringify(rows)
+		);
+	}
 }
 
 /**
@@ -1118,7 +1287,13 @@ async function openEmptyWindowFromHostedWorkbench(
 				position: { x: 320, y: 180 },
 				timeout: commandTimeout(deadline),
 			});
-			await page.keyboard.press('Control+Alt+Shift+N');
+			// The binding depends on the system that the browser reports.
+			const keys = process.platform === 'win32'
+				? ['Control+K', 'Shift+N']
+				: ['Control+Alt+Shift+N'];
+			for (const key of keys) {
+				await page.keyboard.press(key);
+			}
 		},
 		'ew',
 		'true',
@@ -1161,7 +1336,7 @@ async function openRegularWorkbenchWindow(
 	const url = new URL(popup.url());
 	if (!url.pathname.endsWith('/workbench') ||
 		url.pathname.endsWith('/omni/workbench') ||
-		url.searchParams.get(parameter) !== expectedValue) {
+		normalizeUriPath(url.searchParams.get(parameter)) !== expectedValue) {
 		throw new Error(
 			`Expected a regular workbench with ${parameter}=${expectedValue}, ` +
 			`observed ${url.href}`
@@ -1170,31 +1345,46 @@ async function openRegularWorkbenchWindow(
 	return popup;
 }
 
-function launchServer(serverDataDir: string, port: number): IServerLaunch {
+function launchServer(
+	serverDataDir: string,
+	port: number,
+	serverRoot: string | undefined
+): IServerLaunch {
 	let output = '';
 	let spawnError: Error | undefined;
 	const appendOutput = (chunk: Buffer): void => {
 		output = (output + chunk.toString()).slice(-maximumLogLength);
 	};
-	const child = spawn(
-		process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
-		[
-			'run',
-			'hucode:web',
-			'--hucode-web-user-data-storage=server',
-			`--server-data-dir=${serverDataDir}`,
-			'--host=127.0.0.1',
-			`--port=${port}`,
-			'--enable-smoke-test-driver',
-		],
-		{
-			cwd: repoRoot,
-			detached: process.platform !== 'win32',
-			env: withoutInheritedWorkbenchEnvironment(process.env),
-			shell: process.platform === 'win32',
-			stdio: ['ignore', 'pipe', 'pipe'],
-		}
-	);
+	const serverArguments = [
+		'--hucode-web-user-data-storage=server',
+		`--server-data-dir=${serverDataDir}`,
+		'--host=127.0.0.1',
+		`--port=${port}`,
+		'--enable-smoke-test-driver',
+	];
+	const isWindows = process.platform === 'win32';
+	const [command, commandArguments] = serverRoot
+		? [
+			path.join(serverRoot, isWindows ? 'node.exe' : 'node'),
+			[
+				path.join(serverRoot, 'out', 'server-main.js'),
+				'--accept-server-license-terms',
+				'--without-connection-token',
+				'--hucode-web-omni-root',
+				...serverArguments,
+			],
+		]
+		: [
+			isWindows ? 'pnpm.cmd' : 'pnpm',
+			['run', 'hucode:web', ...serverArguments],
+		];
+	const child = spawn(command, commandArguments, {
+		cwd: repoRoot,
+		detached: !isWindows,
+		env: withoutInheritedWorkbenchEnvironment(process.env),
+		shell: isWindows && !serverRoot,
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
 	child.stdout?.on('data', appendOutput);
 	child.stderr?.on('data', appendOutput);
 	child.once('error', error => {
@@ -1452,8 +1642,9 @@ async function waitForHostedFrame(
 				if (
 					(configuration?.isHostedOmniWorkspace === true ||
 						frameWorktreePath !== undefined) &&
-					(configuration?.workspacePath ?? frameWorktreePath) ===
-					worktreePath
+					normalizeUriPath(
+						configuration?.workspacePath ?? frameWorktreePath
+					) === toFolderUriPath(worktreePath)
 				) {
 					matches.push(frame);
 				}
@@ -1471,6 +1662,26 @@ async function waitForHostedFrame(
 		`Timed out waiting for hosted frame ${worktreePath}; ` +
 		`last inventory ${lastInventory}`
 	);
+}
+
+/**
+ * Returns the path that the URI of a server folder has: `/c:/repo` for the
+ * folder `C:\repo` of a Windows server.
+ */
+function toFolderUriPath(folderPath: string): string {
+	return process.platform === 'win32'
+		? normalizeUriPath(`/${folderPath.replaceAll('\\', '/')}`)!
+		: folderPath;
+}
+
+/**
+ * Brings the two cases of a drive letter together. It leaves a path that no URI
+ * can have, such as `c:\repo`, for the comparison to find.
+ */
+function normalizeUriPath(
+	uriPath: string | null | undefined
+): string | undefined {
+	return uriPath?.replace(/^\/[A-Z]:/, drive => drive.toLowerCase());
 }
 
 function getWebFrameHostedInstanceId(frame: Frame): string | undefined {
@@ -1789,11 +2000,7 @@ function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 		return;
 	}
 	try {
-		if (process.platform === 'win32') {
-			child.kill(signal);
-		} else {
-			process.kill(-child.pid, signal);
-		}
+		process.kill(-child.pid, signal);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
 			throw error;
@@ -1838,5 +2045,11 @@ async function isMainModule(): Promise<boolean> {
 }
 
 if (await isMainModule()) {
-	await runWebServerUserDataSmoke();
+	const { values } = parseArgs({
+		options: { 'server-root': { type: 'string' } },
+	});
+	const serverRoot = values['server-root'];
+	await runWebServerUserDataSmoke(
+		serverRoot === undefined ? undefined : path.resolve(serverRoot)
+	);
 }

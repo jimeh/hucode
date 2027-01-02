@@ -308,8 +308,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   on the browser and on whether Git reported it. Neither is the path of its URI,
   and `URI.parse()` reads the drive letter as a scheme. Turn such a path into an
   address with `toServerFolderUriPath()`, and compare it through
-  `getProjectManagerPathComparisonKey()`, which ignores the separator. CI runs
-  no Windows server, so check changes to this on one.
+  `getProjectManagerPathComparisonKey()`, which ignores the separator. Unit
+  suites cover this only in part, because they run on Linux. The `Hucode Windows
+  serve-web` workflow runs the serve-web Omni smoke against a Windows server
+  with a Windows browser. It has a path filter, so start it with
+  `workflow_dispatch` for a change that the filter misses. Nothing in CI opens a
+  UNC folder, or uses a Windows server from a browser on another system.
 - The letter-case rule for those paths is the server's too. In code that web Omni
   runs, compare folder paths with the comparer from
   `createFolderPathComparer(environmentService)`, or index them with a
@@ -330,6 +334,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   one Eventually contribution per idle callback, forced every 3 seconds, and
   took minutes on a loaded host. The Omni smoke waits for `/3` there and for
   `/4` only in the shell, which reaches it within a second.
+- `build/hucode/web-server-user-data-smoke.ts` is one scenario for Linux and
+  Windows. Without arguments it starts the compiled sources through
+  `hucode:web`. With `--server-root <dir>` it starts a packaged server-web
+  directory, which is the only way it runs on Windows, and also reloads the whole
+  page. Spell a folder's path as the system does, and compare addresses through
+  `toFolderUriPath()`.
 - The serve-web Omni smoke has a known intermittent trigger, seen in CI since
   at least 1.145.1: shortly after a hosted unload, Chromium aborts every
   request and WebSocket of the shell page while a new iframe loads. The cause
@@ -338,6 +348,10 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `crashed` means three consecutive loads failed. Compare with earlier series
   CI runs before blaming a baseline upgrade. Chromium's `--log-net-log` hides
   the failure, so a netlog capture cannot be used to diagnose it.
+  Reloading the whole page soon after hosted reloads brings it out most often
+  when the server runs from the sources: 6 of 8 CI runners lost that page load,
+  and nothing recovers the shell's own page, which then shows "The editor failed
+  to load". The smoke therefore reloads the page only on a packaged server.
 - The desktop Omni shell has its own service bootstrap in
   `src/vs/hucode/electron-browser/omni.main.ts`. When upstream adds a required
   service to `DesktopMain.initServices()`, mirror the registration there; an

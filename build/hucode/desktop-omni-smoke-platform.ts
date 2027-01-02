@@ -196,7 +196,9 @@ async function waitForProcessGroupExit(
  * Linux, an application that survives is not an error here, so that it cannot
  * hide why the smoke stopped it. Removing its profile then fails.
  */
-async function stopWindowsProcessTree(child: ChildProcess): Promise<void> {
+export async function stopWindowsProcessTree(
+	child: ChildProcess
+): Promise<void> {
 	if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
 		return;
 	}
