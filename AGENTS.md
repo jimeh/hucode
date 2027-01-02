@@ -164,6 +164,9 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   Do not run the build-package tests or `hucode:validate` alongside one:
   `hucodeMixin.test.ts` then fails with `'Hucode'` where it expects
   `'Code - OSS'`.
+  Nor run two such commands at once: the second can save the first one's overlay
+  as the original and leave it behind. To launch several app instances, start
+  them through `scripts/code.sh` inside one `run-with-mixin.js`.
 - The esbuild `out/` transpile (used by dev compiles and CI unit tests since
   VS Code 1.126.0) lowers classes with static fields to renamed const
   bindings (e.g. `_ChatRequestTextPart`), so tests must not assert
