@@ -10,6 +10,7 @@ import { suite, test, type TestContext } from 'node:test';
 import {
 	describeDesktopOmniProcesses,
 	getDesktopOmniSmokePlatform,
+	runProcess,
 	terminateProcessGroup,
 } from '../../hucode/desktop-omni-smoke-platform.ts';
 import {
@@ -21,6 +22,7 @@ import {
 	createDesktopOmniLaunchEnvironment,
 	createDesktopOmniSmokeFixture,
 	formatDesktopOmniUnexpectedExit,
+	fromSmokeUriPath,
 	getDesktopOmniLaunchAttemptDeadline,
 	desktopOmniLifecyclePhases,
 	normalizeSmokePath,
@@ -405,15 +407,37 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 		);
 	});
 
+	test('ends a stuck helper program and gives its reason on one line', async () => {
+		const run = (script: string, timeoutMs: number) =>
+			runProcess(process.execPath, ['-e', script], undefined, timeoutMs);
+		await assert.rejects(
+			run('setInterval(() => { }, 1000)', 200),
+			{ message: `${process.execPath} was stopped after 200ms:` }
+		);
+		await assert.rejects(
+			run('console.error("No window\\nframe"); process.exit(3)', 30_000),
+			{ message: `${process.execPath} failed with 3: No window frame` }
+		);
+	});
+
 	test('recognizes every spelling of a Windows folder', () => {
 		const folder = 'c:\\Users\\me\\Alpha';
 		assert.deepStrictEqual([
 			'c:\\Users\\me\\Alpha',
 			'C:\\Users\\me\\Alpha',
+		].map(normalizeSmokePath), Array(2).fill(folder));
+		assert.deepStrictEqual([
 			'/c:/Users/me/Alpha',
-			'/C%3A/Users/me/Alpha',
-		].map(normalizeSmokePath), Array(4).fill(folder));
-		assert.strictEqual(normalizeSmokePath('/tmp/100%/a'), '/tmp/100%/a');
+			'/C:/Users/me/Alpha',
+		].map(fromSmokeUriPath), Array(2).fill(folder));
+		// The path of a URI is wrong where the application shows a folder, and
+		// a percent sign is part of a folder's name.
+		const otherPaths = [
+			'/c:/Users/me/Alpha',
+			'C:/Users/me/Alpha',
+			'/tmp/a%20b/Alpha',
+		];
+		assert.deepStrictEqual(otherPaths.map(normalizeSmokePath), otherPaths);
 
 		const { storage } = createDesktopOmniSmokeFixture(
 			folder,

@@ -13,6 +13,7 @@ const pollIntervalMs = 100;
 const processGroupGraceMs = 10_000;
 const processGroupKillWaitMs = 1_000;
 const windowsStopWaitMs = 10_000;
+const helperProcessTimeoutMs = 30_000;
 // A menu ignores the release of a mouse button for its first 100ms, so that
 // the click that opened it does not also choose an item.
 const menuReleaseDelayMs = 200;
@@ -108,15 +109,30 @@ export async function describeDesktopOmniProcesses(
 		: 'Application processes:\n<none>';
 }
 
-function runProcess(
+/**
+ * Runs a helper program and returns its output. It is ended when it takes too
+ * long, because the smoke's own deadline cannot interrupt it. An error is one
+ * line with the program's own reason, without its arguments.
+ */
+export function runProcess(
 	file: string,
 	args: readonly string[],
-	env?: NodeJS.ProcessEnv
+	env?: NodeJS.ProcessEnv,
+	timeoutMs = helperProcessTimeoutMs
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
-		execFile(file, [...args], { env, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+		execFile(file, [...args], {
+			env,
+			maxBuffer: 16 * 1024 * 1024,
+			timeout: timeoutMs,
+		}, (error, stdout, stderr) => {
 			if (error) {
-				reject(error);
+				const outcome = error.killed
+					? `was stopped after ${timeoutMs}ms`
+					: `failed with ${error.code}`;
+				reject(new Error(
+					`${file} ${outcome}: ${stderr}`.replace(/\s+/g, ' ').trim()
+				));
 				return;
 			}
 			resolve(stdout);
@@ -176,18 +192,31 @@ async function waitForProcessGroupExit(
 
 /**
  * Ends the application with its helper processes, which Windows does not stop
- * along with their parent, and waits until the application is gone.
+ * along with their parent, and waits until the application is gone. As on
+ * Linux, an application that survives is not an error here, so that it cannot
+ * hide why the smoke stopped it. Removing its profile then fails.
  */
 async function stopWindowsProcessTree(child: ChildProcess): Promise<void> {
 	if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
 		return;
 	}
-	await Promise.all([
-		once(child, 'exit', { signal: AbortSignal.timeout(windowsStopWaitMs) }),
-		// It fails for a process that ended meanwhile, so only the exit counts.
-		runProcess('taskkill', ['/pid', String(child.pid), '/t', '/f'])
-			.catch(() => undefined),
-	]);
+	const exit = once(child, 'exit', {
+		signal: AbortSignal.timeout(windowsStopWaitMs),
+	}).then(() => true, () => false);
+	// It also fails for a process that ended meanwhile.
+	const killError = await runProcess(
+		'taskkill',
+		['/pid', String(child.pid), '/t', '/f'],
+		undefined,
+		windowsStopWaitMs
+	).then(() => undefined, error => error);
+	if (!await exit) {
+		console.warn('The application did not stop:', killError);
+		// Its handles would keep the smoke from ending.
+		child.stdout?.destroy();
+		child.stderr?.destroy();
+		child.unref();
+	}
 }
 
 // Measures the frame that the window manager draws. `GetWindowRect` includes
@@ -216,7 +245,9 @@ async function captureWindowsWindow(
 	filePath: string
 ): Promise<void> {
 	await runProcess('powershell.exe', [
-		'-NoProfile', '-NonInteractive', '-EncodedCommand',
+		// Errors are XML by default when nothing shows them.
+		'-NoProfile', '-NonInteractive', '-OutputFormat', 'Text',
+		'-EncodedCommand',
 		Buffer.from(captureWindowScript, 'utf16le').toString('base64'),
 	], {
 		...process.env,

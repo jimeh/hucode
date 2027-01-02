@@ -48,9 +48,17 @@ import {
 	waitForHostedWorkbenchSmokeBackup,
 } from './omni-unsaved-edits-smoke.ts';
 
+/** Starts of the log lines that the release workflow reads its summary from. */
+export const desktopOmniSmokeLogPrefixes = {
+	starting: 'Omni lifecycle phase starting: ',
+	completed: 'Omni lifecycle phase completed: ',
+	windowNotSaved: 'Could not save the application window: ',
+	failed: 'Packaged Omni lifecycle smoke failed: ',
+};
 const defaultTimeoutMs = 300_000;
 const maximumCrashWaitMs = 30_000;
 const maximumEditorContentsWaitMs = 30_000;
+const commandPaletteWaitMs = 20_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
@@ -794,7 +802,7 @@ export function classifyDesktopOmniTargets(
 			const workspaceUri = configuration.workspace?.uri;
 			const worktreePath = workspaceUri?.scheme === 'file' &&
 					typeof workspaceUri.path === 'string'
-				? normalizeSmokePath(workspaceUri.path)
+				? fromSmokeUriPath(workspaceUri.path)
 				: undefined;
 			if (
 				!hostedInstanceId ||
@@ -1056,22 +1064,24 @@ export async function runDesktopOmniSmoke(
 	const serviceRegistrationScanner = new ServiceRegistrationOutputScanner();
 	// The pictures show how the application looks. They assert nothing, so a
 	// failure to take one must not fail the smoke.
-	const captureWindow = async (name: string): Promise<void> => {
-		if (!launch || !platform.captureWindow) {
+	const captureWindow = async (
+		name: string,
+		child = launch?.child
+	): Promise<void> => {
+		if (!child || !platform.captureWindow) {
 			return;
 		}
 		const filePath = path.join(smokeArtifactRoot, `${name}.png`);
 		try {
 			await fs.mkdir(smokeArtifactRoot, { recursive: true });
-			await platform.captureWindow(launch.child, filePath);
+			await platform.captureWindow(child, filePath);
 			console.log(`Saved the application window to ${filePath}`);
 		} catch (error) {
-			console.warn(
-				`Could not save the application window to ${filePath}: ` +
-					formatError(error)
-			);
+			warnWindowNotSaved(name, error);
 		}
 	};
+	const captureFailedLaunch = (child: ChildProcess) =>
+		captureWindow('launch-failure', child);
 	let result:
 		| { readonly kind: 'passed'; readonly summary: IDesktopOmniRendererSummary }
 		| {
@@ -1090,7 +1100,8 @@ export async function runDesktopOmniSmoke(
 			deadline,
 			'initial restore',
 			appendOutput,
-			serviceRegistrationScanner
+			serviceRegistrationScanner,
+			captureFailedLaunch
 		);
 		captureDesktopPageDiagnostics(
 			launch.browser,
@@ -1230,9 +1241,9 @@ export async function runDesktopOmniSmoke(
 			await withHostedWorkbenchSmokeCommandPalette(
 				hostedPage,
 				hostedPage,
-				getRemainingTimeout(deadline),
+				Math.min(getRemainingTimeout(deadline), commandPaletteWaitMs),
 				() => captureWindow('command-palette')
-			);
+			).catch(error => warnWindowNotSaved('command-palette', error));
 		}
 		await assertHostedSurfacesKeepWindowCenter({
 			shellPage,
@@ -1749,7 +1760,8 @@ export async function runDesktopOmniSmoke(
 			deadline,
 			'relaunch restore',
 			appendOutput,
-			serviceRegistrationScanner
+			serviceRegistrationScanner,
+			captureFailedLaunch
 		);
 		captureDesktopPageDiagnostics(
 			launch.browser,
@@ -2076,7 +2088,8 @@ async function launchDesktopOmni(
 	deadline: number,
 	phase: 'initial restore' | 'relaunch restore',
 	appendOutput: (chunk: Buffer) => void,
-	serviceRegistrationScanner: ServiceRegistrationOutputScanner
+	serviceRegistrationScanner: ServiceRegistrationOutputScanner,
+	onFailedLaunch: (child: ChildProcess) => Promise<void>
 ): Promise<IDesktopOmniLaunch> {
 	// Mirrors every renderer's console, the shell and each hosted workbench,
 	// to stderr from the first line, before CDP can attach a listener.
@@ -2129,6 +2142,7 @@ async function launchDesktopOmni(
 			connectionError = error instanceof Error
 				? error
 				: new Error(String(error));
+			await onFailedLaunch(child);
 			await platform.stop(child);
 		}
 	}
@@ -2746,7 +2760,7 @@ function reportDesktopOmniPhaseProgress(
 	deadline: number
 ): void {
 	console.log(
-		`Omni lifecycle phase ${status}: ${phase} ` +
+		`${desktopOmniSmokeLogPrefixes[status]}${phase} ` +
 			`(${Math.max(0, deadline - Date.now())}ms remaining)`
 	);
 }
@@ -2882,21 +2896,23 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * Brings the spellings of one path together: a path or the path of its URI,
- * and on Windows either case of the drive letter.
+ * Brings the spellings of one path together. On Windows that is either case of
+ * the drive letter, but not a path with forward slashes, which would be wrong
+ * to show there.
  */
 export function normalizeSmokePath(value: string): string {
-	let decoded = value;
-	try {
-		decoded = decodeURIComponent(value);
-	} catch {
-		// A plain path may contain a percent sign.
-	}
-	const windowsPath = /^\/?([a-zA-Z]:[\\/].*)$/.exec(decoded)?.[1];
-	return windowsPath
-		? path.win32.normalize(windowsPath)
-			.replace(/^[A-Z]/, letter => letter.toLowerCase())
-		: path.normalize(decoded);
+	return /^[a-zA-Z]:\\/.test(value)
+		? value.charAt(0).toLowerCase() + value.slice(1)
+		: path.posix.normalize(value);
+}
+
+/** Returns the normalized folder path of a `file` URI's path. */
+export function fromSmokeUriPath(uriPath: string): string {
+	return normalizeSmokePath(
+		/^\/[a-zA-Z]:\//.test(uriPath)
+			? uriPath.slice(1).replaceAll('/', '\\')
+			: uriPath
+	);
 }
 
 /** Returns the path that the `file` URI of a folder has. */
@@ -3047,6 +3063,12 @@ async function captureDesktopSmokeScreenshot(browser: Browser): Promise<string> 
 	return screenshotPath;
 }
 
+function warnWindowNotSaved(name: string, error: unknown): void {
+	console.warn(
+		`${desktopOmniSmokeLogPrefixes.windowNotSaved}${name}: ${formatError(error)}`
+	);
+}
+
 function formatError(error: unknown): string {
 	return error instanceof Error ? error.stack ?? error.message : String(error);
 }
@@ -3100,7 +3122,7 @@ if (import.meta.main) {
 		},
 		error => {
 			console.error(
-				'Packaged Omni lifecycle smoke failed: ' +
+				desktopOmniSmokeLogPrefixes.failed +
 					(error instanceof Error ? error.message : error)
 			);
 			process.exitCode = 1;

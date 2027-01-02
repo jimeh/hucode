@@ -1010,6 +1010,8 @@ jobs:
       - name: Run packaged Omni lifecycle smoke
         id: smoke
         shell: bash
+        # Ends a hang while the steps that report it can still run.
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           pnpm run hucode:smoke:windows-omni \
@@ -1044,7 +1046,7 @@ jobs:
             echo
             echo "The artifact \`windows-omni-smoke-screenshots\` shows the app."
             # Pictures are not assertions, so the smoke passes without them.
-            sed -n 's/^Could not save the application window.*/\n&/p' "$log"
+            sed -n 's/^Could not save the application window: .*/\n&/p' "$log"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$OUTCOME" != "success" ]; then
             echo "::error title=Windows Omni smoke: $OUTCOME::${failure:-See the job log.}"
