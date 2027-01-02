@@ -107,10 +107,11 @@ export async function runWebServerUserDataSmoke(
 ): Promise<void> {
 	// Only the wrapper that runs the sources stages the mixin.
 	const mixinSnapshot = serverRoot ? [] : await snapshotMixinTargets();
-	// Git reports the real path of a worktree, and rows are matched by path.
-	const temporaryRoot = await fs.realpath(await fs.mkdtemp(
+	// Git reports the real path of a worktree, and rows are matched by path. The
+	// shell writes a drive letter in lower case.
+	const temporaryRoot = (await fs.realpath(await fs.mkdtemp(
 		path.join(os.tmpdir(), 'hucode-web-server-user-data-smoke-')
-	));
+	))).replace(/^[A-Z]:/, drive => drive.toLowerCase());
 	const serverDataDir = path.join(temporaryRoot, 'server-data');
 	const alphaPath = path.join(temporaryRoot, 'Alpha');
 	const bravoPath = path.join(temporaryRoot, 'Bravo');

@@ -59,6 +59,8 @@ Use the narrowest check that covers the change:
 - Incremental desktop UI: `pnpm run hucode:watch`, then
   `pnpm run hucode:run`
 - Serve-web UI: `pnpm run hucode:watch`, then `pnpm run hucode:web`
+- Folder paths of a Windows server: the `Hucode Windows serve-web` workflow,
+  which starts by itself for the files that usually affect them
 - Project/worktree model: focused tests under `src/vs/hucode/test` or
   `src/vs/platform/projectManager/test`
 - Build and release scripts: `pnpm run test-build-scripts`
