@@ -76,6 +76,7 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			webHostedFocusWorkbench: 'Omni-Window: Focus Workbench',
 			reloadDesktop: 'Reload Hosted Workbench',
 			reloadWindow: 'Reload Window',
+			newOmniWindow: 'New Omni Window',
 			reloadWeb: 'Omni-Window: Reload Workbench',
 		});
 	});
@@ -346,7 +347,8 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 	test('formats the deterministic two-workbench lifecycle fixture', () => {
 		const fixture = createDesktopOmniSmokeFixture(
 			'/tmp/smoke/Alpha',
-			'/tmp/smoke/Bravo'
+			'/tmp/smoke/Bravo',
+			'/tmp/smoke/Charlie'
 		);
 
 		assert.deepStrictEqual(fixture.settings, {
@@ -391,6 +393,16 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 					},
 				},
 				openedWindows: [],
+			},
+			'hucode.projectManager.projects': {
+				version: 1,
+				projects: [{
+					id: 'smoke-charlie',
+					label: 'Charlie',
+					rootPath: '/tmp/smoke/Charlie',
+					pinned: false,
+					order: 0,
+				}],
 			},
 		});
 	});
@@ -441,7 +453,8 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 
 		const { storage } = createDesktopOmniSmokeFixture(
 			folder,
-			'c:\\Users\\me\\Bravo'
+			'c:\\Users\\me\\Bravo',
+			'c:\\Users\\me\\Charlie'
 		);
 		const { omniActiveWorktreePath, omniRetainedWorkbenches } = (
 			storage.windowsState as {
@@ -628,6 +641,12 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			'hosted next loaded to Bravo',
 			'hosted last active to Alpha',
 			'hosted quick switch to Bravo',
+			'hosted full picker to Charlie',
+			'hosted last active from Charlie',
+			'hosted quick switch to Charlie',
+			'hosted unload Charlie',
+			'open second Omni window',
+			'close second Omni window',
 			'hosted unload Bravo',
 			'last unload',
 			'restore Alpha after last unload',
@@ -647,7 +666,8 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 		]);
 		const expectations = createDesktopOmniLifecycleExpectations(
 			'/tmp/smoke/Alpha',
-			'/tmp/smoke/Bravo'
+			'/tmp/smoke/Bravo',
+			'/tmp/smoke/Charlie'
 		);
 		assert.deepStrictEqual(expectations['hosted reload Alpha'], {
 			rows: [
@@ -745,6 +765,11 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			'hosted next loaded to Bravo': 'none,none',
 			'hosted last active to Alpha': 'none,none',
 			'hosted quick switch to Bravo': 'none,none',
+			'hosted full picker to Charlie': 'none,none',
+			'hosted last active from Charlie': 'none,none',
+			'hosted quick switch to Charlie': 'none,none',
+			'hosted unload Charlie': 'none,none',
+			'close second Omni window': 'none,none',
 			'hosted unload Bravo': 'none,none',
 			'last unload': 'none,none',
 			'restore Alpha after last unload': 'none,none',

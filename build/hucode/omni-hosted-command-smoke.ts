@@ -18,6 +18,7 @@ export const hostedWorkbenchSmokeCommands = Object.freeze({
 	webHostedFocusWorkbench: 'Omni-Window: Focus Workbench',
 	reloadDesktop: 'Reload Hosted Workbench',
 	reloadWindow: 'Reload Window',
+	newOmniWindow: 'New Omni Window',
 	reloadWeb: 'Omni-Window: Reload Workbench',
 });
 
