@@ -13,6 +13,7 @@ import {
 	isHucodeWindowCenterContainer,
 } from '../../../../base/browser/hucodeWindowCenter.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchLayoutService } from
 	'../../../services/layout/browser/layoutService.js';
@@ -41,6 +42,15 @@ export class HucodeTitlebarCenter extends Disposable {
 	private readonly observed = this._register(new DisposableMap<Element>());
 	private readonly resizeObserver: DisposableResizeObserver | undefined;
 
+	private readonly _onDidResizeControls = this._register(new Emitter<void>());
+	/**
+	 * A control or a whole part of the title bar has a new size. That can leave
+	 * the menu bar with other room than it measured when it was laid out, such
+	 * as when the Projects buttons appear beside it. Only fires in a page that
+	 * can show them: a hosted workbench.
+	 */
+	readonly onDidResizeControls = this._onDidResizeControls.event;
+
 	constructor(
 		private readonly elements: IHucodeTitlebarElements,
 		private readonly layoutService: Pick<
@@ -60,7 +70,10 @@ export class HucodeTitlebarCenter extends Disposable {
 		this._register(layoutService.onDidLayoutMainContainer(() => this.layout()));
 		this.resizeObserver = this._register(new DisposableResizeObserver(
 			'HucodeTitlebarCenter',
-			() => this.layout(),
+			() => {
+				this.layout();
+				this._onDidResizeControls.fire();
+			},
 			mainWindow,
 			{ resizeObserverCtor }
 		));

@@ -451,8 +451,13 @@
 	-webkit-app-region: no-drag;
 }
 
-.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left > .hucode-titlebar-left-action-toolbar-container.has-actions {
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left > .hucode-titlebar-left-action-toolbar-container.has-actions:not(.overflowing) {
 	display: flex;
+}
+
+/* Keep the collapsed menu bar clear of the center group, which would cover it beside this toolbar in a narrow title bar. */
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left:has(> .menubar.overflow-menu-only):has(> .hucode-titlebar-left-action-toolbar-container.has-actions:not(.overflowing)) {
+	min-width: min-content;
 }
 
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left > .hucode-titlebar-left-action-toolbar-container > .hucode-titlebar-left-action-toolbar,

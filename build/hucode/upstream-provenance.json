@@ -704,7 +704,7 @@
 		{
 			"path": "src/vs/workbench/browser/parts/titlebar/titlebarPart.ts",
 			"kind": "upstream-patch",
-			"reason": "Hucode moves the center group of a hosted Omni workbench to the middle of the whole window, on top of the upstream flex layout",
+			"reason": "Hucode moves the center group of a hosted Omni workbench to the middle of the whole window, on top of the upstream flex layout, and lays out its menu bar again when the controls around it change size",
 			"upstream": {
 				"path": "src/vs/workbench/browser/parts/titlebar/titlebarPart.ts",
 				"lastSyncedBaseline": "1.151.1",

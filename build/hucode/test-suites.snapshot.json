@@ -117,6 +117,7 @@
 		"src/vs/workbench/test/browser/parts/editor/hucodeModalEditorCommands.test.ts",
 		"src/vs/workbench/test/browser/parts/hucodeHostedWindowActivity.test.ts",
 		"src/vs/workbench/test/browser/parts/titlebar/hucodeTitlebarCenter.test.ts",
+		"src/vs/workbench/test/browser/parts/titlebar/hucodeTitlebarMenubar.test.ts",
 		"src/vs/workbench/test/electron-browser/hucodeOmniCommandForwarding.test.ts",
 		"src/vs/workbench/test/electron-browser/hucodeOmniWindowAction.test.ts"
 	],
