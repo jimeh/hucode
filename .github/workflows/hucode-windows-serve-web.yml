@@ -153,20 +153,22 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: remote/node_modules
-          key: "remote-node_modules-windows-2022-x64-${{ hashFiles('.nvmrc', 'build/npm/pnpm/nativeBuildEnv.ts', 'remote/.pnpmfile.mjs', 'remote/package.json', 'remote/pnpm-lock.yaml', 'remote/pnpm-workspace.yaml') }}"
+          key: "remote-node_modules-hoisted-windows-2022-x64-${{ hashFiles('.nvmrc', 'build/npm/pnpm/nativeBuildEnv.ts', 'remote/.pnpmfile.mjs', 'remote/package.json', 'remote/pnpm-lock.yaml', 'remote/pnpm-workspace.yaml') }}"
 
       - name: Setup pnpm
         if: steps.cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-pnpm
 
       # The preinstall script of the repository root downloads the headers once,
-      # before the native modules build in parallel.
+      # before the native modules build in parallel. The cache turns the
+      # junctions of pnpm's isolated layout into folders that cannot resolve
+      # their own dependencies. The hoisted layout has none, like a release.
       - name: Install server dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           pnpm run preinstall
           cd remote
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --config.node-linker=hoisted
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
