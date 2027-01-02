@@ -1242,7 +1242,13 @@ async function openEmptyWindowFromHostedWorkbench(
 				position: { x: 320, y: 180 },
 				timeout: commandTimeout(deadline),
 			});
-			await page.keyboard.press('Control+Alt+Shift+N');
+			// The binding depends on the system that the browser reports.
+			const keys = process.platform === 'win32'
+				? ['Control+K', 'Shift+N']
+				: ['Control+Alt+Shift+N'];
+			for (const key of keys) {
+				await page.keyboard.press(key);
+			}
 		},
 		'ew',
 		'true',
