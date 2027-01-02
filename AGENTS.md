@@ -347,10 +347,10 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `crashed` means three consecutive loads failed. Compare with earlier series
   CI runs before blaming a baseline upgrade. Chromium's `--log-net-log` hides
   the failure, so a netlog capture cannot be used to diagnose it.
-  Reloading the whole page soon after hosted reloads brings it out most often:
-  6 of 8 CI runners lost the first reload. Nothing recovers the shell's own
-  page, which then shows "The editor failed to load", so `waitForOmniPage()` in
-  the smoke loads it again when it sees the browser abort the page's scripts.
+  Reloading the whole page soon after hosted reloads brings it out most often
+  when the server runs from the sources: 6 of 8 CI runners lost that page load,
+  and nothing recovers the shell's own page, which then shows "The editor failed
+  to load". The smoke therefore reloads the page only on a packaged server.
 - The desktop Omni shell has its own service bootstrap in
   `src/vs/hucode/electron-browser/omni.main.ts`. When upstream adds a required
   service to `DesktopMain.initServices()`, mirror the registration there; an

@@ -18,7 +18,6 @@ import {
 	type Frame,
 	type Locator,
 	type Page,
-	type Request,
 	type Response,
 } from '@playwright/test';
 import { fileURLToPath } from 'url';
@@ -71,8 +70,6 @@ const unsavedEditReloads = [
 		text: 'typed-right-before-the-window-reload',
 	},
 ] as const;
-// How often to load a page whose scripts the browser aborts.
-const maximumPageLoads = 3;
 const pageReloadText = 'typed-before-the-page-reload';
 const windowsUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
 	'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -468,36 +465,41 @@ export async function runWebServerUserDataSmoke(
 
 		// Every page that the scenario opens after this one also shows that the
 		// server still starts pages from the user data that the first one left.
-		beginPhase('reloading the page with an unsaved edit');
-		await reloadWithUnsavedEdit(
-			page,
-			editedFrame,
-			alphaPath,
-			bridgeFileName,
-			{
-				text: pageReloadText,
-				bravoState: 'dormant',
-				browserMayPrompt: true,
-				run: async () => {
-					// The browser does not wait for a backup, unlike the commands.
-					// It can still ask, because the workbench hears later than
-					// this that the backup is on disk. Accepting loses nothing.
-					await waitForHostedWorkbenchSmokeBackup(
-						getWebUserPath(serverDataDir),
-						pageReloadText,
-						commandTimeout(deadline)
-					);
-					await reloadOmniPage(shellPage, deadline);
+		// Only a packaged server gets this: from the sources the page loads
+		// thousands of modules, and Chromium often drops them all when that is
+		// soon after hosted reloads (#244).
+		if (serverRoot) {
+			beginPhase('reloading the page with an unsaved edit');
+			await reloadWithUnsavedEdit(
+				page,
+				editedFrame,
+				alphaPath,
+				bridgeFileName,
+				{
+					text: pageReloadText,
+					bravoState: 'dormant',
+					browserMayPrompt: true,
+					run: async () => {
+						// The browser does not wait for a backup, unlike the commands.
+						// It can still ask, because the workbench hears later than
+						// this that the backup is on disk. Accepting loses nothing.
+						await waitForHostedWorkbenchSmokeBackup(
+							getWebUserPath(serverDataDir),
+							pageReloadText,
+							commandTimeout(deadline)
+						);
+						await reloadOmniPage(shellPage, deadline);
+					},
 				},
-			},
-			deadline
-		);
-		await openWorkspaceThroughSmokeDriver(page, bravoPath, deadline);
-		await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
-		await waitForWebWorkbenchState(page, deadline, [
-			{ label: 'Alpha', state: 'active', active: true },
-			{ label: 'Bravo', state: 'loaded', active: false },
-		]);
+				deadline
+			);
+			await openWorkspaceThroughSmokeDriver(page, bravoPath, deadline);
+			await openWorkspaceThroughSmokeDriver(page, alphaPath, deadline);
+			await waitForWebWorkbenchState(page, deadline, [
+				{ label: 'Alpha', state: 'active', active: true },
+				{ label: 'Bravo', state: 'loaded', active: false },
+			]);
+		}
 
 		beginPhase('opening windows from a row and from a workbench');
 		hostedFrame = await waitForHostedFrame(page, alphaPath, deadline);
@@ -657,7 +659,8 @@ export async function runWebServerUserDataSmoke(
 			`event stream, a shell action, unload, and command-driven ` +
 			`connection recovery across Alpha and Bravo; verified an unsaved ` +
 			`edit across an immediate Omni and window reload, using keybindings ` +
-			`that were on the server before setup, and across a page reload; ` +
+			`that were on the server before setup` +
+			`${serverRoot ? ', and across a page reload' : ''}; ` +
 			`opened a row and an empty ` +
 			`window in regular workbenches; verified independent ` +
 			`same-path workbenches in two browser tabs and tab-local lifecycle ` +
@@ -941,75 +944,21 @@ async function reloadOmniPage(page: Page, deadline: number): Promise<void> {
 	}));
 }
 
-/**
- * Loads an Omni shell page and waits until it accepts commands. Chromium can
- * drop every connection of a page soon after an iframe is gone (#244). The shell
- * replaces a hosted iframe that loses its scripts to that, but only the user can
- * load the shell's own page again, so this does. It fails when that keeps
- * happening, and when a page does not start for another reason.
- */
+/** Loads an Omni shell page and waits until it accepts commands. */
 async function waitForOmniPage(
 	page: Page,
 	deadline: number,
 	load: () => Promise<unknown>
 ): Promise<void> {
-	for (let attempt = 1; ; attempt++) {
-		const bootstrap = observeServerUserDataBootstrap(page, deadline);
-		void bootstrap.catch(() => undefined);
-		const abortedScript = observeAbortedScript(page);
-		try {
-			await load();
-			const ready = (async () => {
-				await bootstrap;
-				await page.waitForSelector(omniWorkbenchSelector, {
-					state: 'visible',
-					timeout: loadTimeout(deadline),
-				});
-				await waitForWebSmokeTestDriver(page, deadline);
-			})();
-			void ready.catch(() => undefined);
-			const abortedUrl = await Promise.race([ready, abortedScript.url]);
-			if (abortedUrl === undefined) {
-				return;
-			}
-			if (attempt === maximumPageLoads) {
-				throw new Error(
-					`The browser aborted the scripts of ${attempt} page loads, ` +
-					`the last time with ${abortedUrl}`
-				);
-			}
-			console.log('The browser aborted the scripts of the page, loading it again');
-		} finally {
-			abortedScript.dispose();
-		}
-	}
-}
-
-/** Observes whether the browser aborts a script of the page's next document. */
-function observeAbortedScript(
-	page: Page
-): { readonly url: Promise<string>; dispose(): void } {
-	const { promise, resolve } = Promise.withResolvers<string>();
-	let navigated = false;
-	const onNavigated = (frame: Frame): void => {
-		navigated ||= frame === page.mainFrame();
-	};
-	const onRequestFailed = (request: Request): void => {
-		if (navigated && request.resourceType() === 'script' &&
-			request.failure()?.errorText === 'net::ERR_ABORTED' &&
-			request.frame() === page.mainFrame()) {
-			resolve(request.url());
-		}
-	};
-	page.on('framenavigated', onNavigated);
-	page.on('requestfailed', onRequestFailed);
-	return {
-		url: promise,
-		dispose: () => {
-			page.off('framenavigated', onNavigated);
-			page.off('requestfailed', onRequestFailed);
-		},
-	};
+	const bootstrap = observeServerUserDataBootstrap(page, deadline);
+	void bootstrap.catch(() => undefined);
+	await load();
+	await bootstrap;
+	await page.waitForSelector(omniWorkbenchSelector, {
+		state: 'visible',
+		timeout: loadTimeout(deadline),
+	});
+	await waitForWebSmokeTestDriver(page, deadline);
 }
 
 /**
