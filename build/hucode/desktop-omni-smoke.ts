@@ -22,6 +22,7 @@ import {
 	runProcess,
 } from './desktop-omni-smoke-platform.ts';
 import {
+	assertCurrentWorkbenchInSmokeSwitcher,
 	assertHostedWorkbenchSmokeCommandVisible,
 	hostedWorkbenchSmokeCommands,
 	openHostedWorkbenchSmokeFile,
@@ -224,7 +225,8 @@ export const desktopOmniLifecyclePhases = [
 	'hosted full picker to Charlie',
 	'hosted last active from Charlie',
 	'hosted quick switch to Charlie',
-	'hosted unload Charlie',
+	'reopen Charlie in regular window',
+	'close regular Charlie window',
 	'open second Omni window',
 	'close second Omni window',
 	'hosted unload Bravo',
@@ -331,7 +333,7 @@ export function createDesktopOmniLifecycleExpectations(
 		'hosted last active from Charlie':
 			createBravoActive([alphaPath, bravoPath, charliePath]),
 		'hosted quick switch to Charlie': charlieActive,
-		'hosted unload Charlie': createBravoActive([alphaPath, bravoPath]),
+		'close regular Charlie window': createBravoActive([alphaPath, bravoPath]),
 		'close second Omni window': createBravoActive([alphaPath, bravoPath]),
 		'initial restore': {
 			rows: [
@@ -1556,31 +1558,67 @@ export async function runDesktopOmniSmoke(
 			)
 		);
 
-		const charlieBeforeUnload = getWorkbenchTarget(runtime, charliePath);
-		hostedPage = getTargetPage(runtime, charlieBeforeUnload);
+		const charlieBeforeReopen = getWorkbenchTarget(runtime, charliePath);
+		hostedPage = getTargetPage(runtime, charlieBeforeReopen);
 		await settleDesktopOmniServiceRegistrationOutput(
 			serviceRegistrationScanner,
 			hostedPage,
 			deadline,
-			'before hosted unload Charlie',
-			charlieBeforeUnload.hostedInstanceId
+			'before reopening Charlie in a regular window',
+			charlieBeforeReopen.hostedInstanceId
+		);
+		reportDesktopOmniPhaseProgress(
+			'reopen Charlie in regular window',
+			'starting',
+			deadline
 		);
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
 			hostedPage,
-			hostedWorkbenchSmokeCommands.unloadCurrent,
+			hostedWorkbenchSmokeCommands.reopenInRegularWindow,
 			getRemainingTimeout(deadline),
 			{ surfaceMayClose: true }
+		);
+		const regularCharliePage = await waitForDesktopWindow(
+			launch,
+			deadline,
+			'reopen Charlie in regular window',
+			({ isOmniWindow, isHostedOmniWorkspace, workspace }) =>
+				!isOmniWindow && !isHostedOmniWorkspace &&
+				workspace?.uri?.path !== undefined &&
+				normalizeSmokePath(fromSmokeUriPath(workspace.uri.path)) ===
+					normalizeSmokePath(charliePath)
+		);
+		await assertCurrentWorkbenchInSmokeSwitcher(
+			regularCharliePage,
+			'Charlie',
+			getRemainingTimeout(deadline)
+		);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			regularCharliePage,
+			deadline,
+			'regular Charlie window'
+		);
+		reportDesktopOmniPhaseProgress(
+			'reopen Charlie in regular window',
+			'completed',
+			deadline
+		);
+		await closeDesktopWindow(
+			regularCharliePage,
+			deadline,
+			'closing the regular Charlie window'
 		);
 		runtime = await waitForDesktopOmniPhase(
 			launch,
 			deadline,
-			'hosted unload Charlie',
+			'close regular Charlie window',
 			expectedPaths,
 			crashedPages,
 			getLifecycleExpectation(
 				lifecycleExpectations,
-				'hosted unload Charlie'
+				'close regular Charlie window'
 			)
 		);
 
@@ -1599,10 +1637,14 @@ export async function runDesktopOmniSmoke(
 			hostedWorkbenchSmokeCommands.newOmniWindow,
 			getRemainingTimeout(deadline)
 		);
-		const secondShellPage = await waitForSecondOmniShell(
+		const firstShellPage = getShellPage(runtime);
+		const secondShellPage = await waitForDesktopWindow(
 			launch,
-			getShellPage(runtime),
-			deadline
+			deadline,
+			'open second Omni window',
+			({ isOmniWindow, isHostedOmniWorkspace }, page) =>
+				page !== firstShellPage &&
+				!!isOmniWindow && !isHostedOmniWorkspace
 		);
 		await assertOmniLandingSmokeState(
 			secondShellPage,
@@ -1621,8 +1663,7 @@ export async function runDesktopOmniSmoke(
 			deadline
 		);
 		await captureWindow('second-omni-window');
-		await secondShellPage.keyboard.press('Control+Shift+W');
-		await waitForPageClose(
+		await closeDesktopWindow(
 			secondShellPage,
 			deadline,
 			'closing the second Omni window'
@@ -2541,39 +2582,51 @@ function resolveDesktopOmniConfiguration(
 	});
 }
 
-/** Waits for the shell of an Omni window other than the known one. */
-async function waitForSecondOmniShell(
+/** Waits for the page of a window that the lifecycle phases do not expect. */
+async function waitForDesktopWindow(
 	launch: IDesktopOmniLaunch,
-	firstShellPage: Page,
-	deadline: number
+	deadline: number,
+	phase: DesktopOmniLifecyclePhase,
+	matches: (
+		configuration: IDesktopOmniResolvedConfiguration,
+		page: Page
+	) => boolean
 ): Promise<Page> {
-	const phase = 'open second Omni window';
-	let lastError: unknown = 'no other page';
+	let lastError: unknown = 'no matching window';
 	while (Date.now() < deadline) {
 		ensureChildIsRunning(launch.child, launch.getSpawnError(), phase);
 		for (const page of launch.browser.contexts()
-			.flatMap(context => context.pages())
-			.filter(page => page !== firstShellPage)) {
+			.flatMap(context => context.pages())) {
 			try {
 				const configuration = await runDesktopOmniBoundedProbe(
 					deadline,
 					`${phase} configuration probe`,
 					() => resolveDesktopOmniConfiguration(page)
 				);
-				if (
-					configuration.isOmniWindow &&
-					!configuration.isHostedOmniWorkspace
-				) {
+				if (matches(configuration, page)) {
 					return page;
 				}
 			} catch (error) {
-				// A window that still loads has no configuration yet.
+				// A page that still loads or already closes has no configuration.
 				lastError = error;
 			}
 		}
 		await delay(pollIntervalMs);
 	}
 	throw new Error(`Timed out during ${phase}: ${formatError(lastError)}`);
+}
+
+async function closeDesktopWindow(
+	page: Page,
+	deadline: number,
+	reason: string
+): Promise<void> {
+	await page.keyboard.press('Control+Shift+W').catch(error => {
+		if (!page.isClosed()) {
+			throw error;
+		}
+	});
+	await waitForPageClose(page, deadline, reason);
 }
 
 async function readWorkbenchRows(
@@ -2585,9 +2638,10 @@ async function readWorkbenchRows(
 		deadline,
 		`${phase} Projects row probe`,
 		async () => {
+			// A project listed as a workbench too is a second entry for its folder.
 			const rows = await readOmniWorkbenchSmokeRows(
 				shellPage,
-				workbenchLabels
+				[...workbenchLabels, 'Charlie']
 			);
 			return rows.map(row => {
 				if (!isDesktopOmniWorkbenchState(row.state)) {
