@@ -138,6 +138,12 @@ export async function runWebServerUserDataSmoke(
 		phase = name;
 		console.log(`${elapsed()} ${name}`);
 	};
+	// A page whose scripts the browser aborts logs nothing by itself.
+	const recordFailedRequests = (context: BrowserContext): void => {
+		context.on('requestfailed', request => failedRequests.push(
+			`${elapsed()} ${request.failure()?.errorText} ${request.url()}`
+		));
+	};
 
 	try {
 		await Promise.all([
@@ -170,10 +176,7 @@ export async function runWebServerUserDataSmoke(
 			headless: true,
 		});
 		const context = await browser.newContext();
-		// A page whose scripts the browser aborts logs nothing by itself.
-		context.on('requestfailed', request => failedRequests.push(
-			`${elapsed()} ${request.failure()?.errorText} ${request.url()}`
-		));
+		recordFailedRequests(context);
 		page = await context.newPage();
 		await page.context().grantPermissions(
 			['clipboard-read', 'clipboard-write'],
@@ -608,6 +611,7 @@ export async function runWebServerUserDataSmoke(
 		const windowsContext = await browser.newContext({
 			userAgent: windowsUserAgent,
 		});
+		recordFailedRequests(windowsContext);
 		const projectRequests: string[] = [];
 		windowsContext.on('request', request => {
 			if (getVersionedHucodeEndpointPath(new URL(request.url()).pathname)

@@ -1,9 +1,10 @@
 name: Hucode Windows serve-web
 
 # Omni in the browser of a serve-web server on Windows. Hucode CI covers the same
-# scenario on Linux for every change. This runs only for files that can treat the
-# paths of a Windows server differently, so it must not be a required check: a
-# pull request that skips it would wait for it forever.
+# scenario on Linux for every change, except for reloading the whole page. This
+# runs only for files that can treat the paths of a Windows server differently,
+# so it must not be a required check: a pull request that skips it would wait for
+# it forever.
 on:
   pull_request:
     branches: &branches

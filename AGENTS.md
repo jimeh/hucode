@@ -337,8 +337,9 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
 - `build/hucode/web-server-user-data-smoke.ts` is one scenario for Linux and
   Windows. Without arguments it starts the compiled sources through
   `hucode:web`. With `--server-root <dir>` it starts a packaged server-web
-  directory, which is the only way it runs on Windows. Spell a folder's path as
-  the system does, and compare addresses through `toFolderUriPath()`.
+  directory, which is the only way it runs on Windows, and also reloads the whole
+  page. Spell a folder's path as the system does, and compare addresses through
+  `toFolderUriPath()`.
 - The serve-web Omni smoke has a known intermittent trigger, seen in CI since
   at least 1.145.1: shortly after a hosted unload, Chromium aborts every
   request and WebSocket of the shell page while a new iframe loads. The cause
