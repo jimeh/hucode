@@ -60,6 +60,7 @@ const defaultTimeoutMs = 300_000;
 const maximumCrashWaitMs = 30_000;
 const maximumEditorContentsWaitMs = 30_000;
 const commandPaletteWaitMs = 20_000;
+const reachableMenusTimeoutMs = 60_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
@@ -1219,11 +1220,7 @@ export async function runDesktopOmniSmoke(
 			false,
 			deadline
 		);
-		await waitForReachableHostedMenus(
-			hostedPage,
-			false,
-			getRemainingTimeout(deadline)
-		);
+		await assertHostedMenusReachable(hostedPage, false, deadline);
 		await captureWindow('two-workbenches-projects-hidden');
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1242,11 +1239,7 @@ export async function runDesktopOmniSmoke(
 			true,
 			deadline
 		);
-		await waitForReachableHostedMenus(
-			hostedPage,
-			true,
-			getRemainingTimeout(deadline)
-		);
+		await assertHostedMenusReachable(hostedPage, true, deadline);
 		await captureWindow('two-workbenches-projects-visible');
 		if (platform.captureWindow) {
 			await withHostedWorkbenchSmokeCommandPalette(
@@ -2773,6 +2766,23 @@ function reportDesktopOmniPhaseProgress(
 	console.log(
 		`${desktopOmniSmokeLogPrefixes[status]}${phase} ` +
 			`(${Math.max(0, deadline - Date.now())}ms remaining)`
+	);
+}
+
+function assertHostedMenusReachable(
+	hostedPage: Page,
+	projectsSidebarVisible: boolean,
+	deadline: number
+): Promise<void> {
+	return runDesktopOmniBoundedProbe(
+		deadline,
+		'hosted menu bar probe',
+		() => waitForReachableHostedMenus(
+			hostedPage,
+			projectsSidebarVisible,
+			// Ends first, so that a failure says what the menu bar showed.
+			Math.min(reachableMenusTimeoutMs, getRemainingTimeout(deadline))
+		)
 	);
 }
 

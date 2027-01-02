@@ -569,7 +569,12 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			};
 			updateLeftToolBarVisibility();
 			this.leftToolBarDisposable.add(
-				leftToolBar.onDidChangeMenuItems(updateLeftToolBarVisibility)
+				leftToolBar.onDidChangeMenuItems(() => {
+					updateLeftToolBarVisibility();
+					if (this.lastLayoutDimensions) {
+						this.layout(this.lastLayoutDimensions.width, this.lastLayoutDimensions.height);
+					}
+				})
 			);
 
 			const centerAdjacentToolBarElement = append(this.rightContent, $('div.center-adjacent-toolbar-container'));
@@ -681,9 +686,12 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 
 		if (!this.isAuxiliary) {
 			this.hucodeTitlebarCenter = this._register(new HucodeTitlebarCenter({ left: this.leftContent, center: this.centerContent, right: this.rightContent, centerAdjacentToolbar: this.centerAdjacentToolBarElement }, this.layoutService));
+			const leftToolBarOverflowScheduler = this._register(new AnimationFrameScheduler(this.rootContainer, () => this.updateLeftToolBarOverflow()));
 			this._register(this.hucodeTitlebarCenter.onDidResizeControls(() => {
 				if (this.lastLayoutDimensions) {
-					this.layout(this.lastLayoutDimensions.width, this.lastLayoutDimensions.height);
+					this.updateLayout(this.lastLayoutDimensions);
+					// Leave the toolbars on the right alone: one of their actions may have grown on hover or focus, which hiding it would end.
+					leftToolBarOverflowScheduler.schedule();
 				}
 			}));
 		}
@@ -1073,6 +1081,11 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 		if (this.rootContainer.scrollWidth > this.rootContainer.clientWidth) {
 			updateToolBarElement?.classList.add('overflowing');
 		}
+		this.updateLeftToolBarOverflow();
+	}
+
+	private updateLeftToolBarOverflow(): void {
+		this.leftToolBarHost?.classList.remove('overflowing');
 		if (this.menubar && this.rootContainer.scrollWidth > this.rootContainer.clientWidth) {
 			this.leftToolBarHost?.classList.add('overflowing');
 		}

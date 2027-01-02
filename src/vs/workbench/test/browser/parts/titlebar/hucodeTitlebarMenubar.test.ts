@@ -117,11 +117,19 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 			override mainContainer = workbench;
 			override getContainer(): HTMLElement { return workbench; }
 		}());
+		const createAction = (id: string) => instantiationService.createInstance(
+			MenuItemAction, { id, title: id, icon: Codicon.add }, undefined, undefined, undefined, undefined
+		);
 		instantiationService.stub(IMenuService, new class extends TestMenuService {
 			override createMenu(id: MenuId): IMenu {
-				return id === HucodeMenuId.TitleBarLeft
-					? { onDidChange: projectsButtonsEmitter.event as Event<never>, dispose: () => undefined, getActions: () => [['navigation', projectsButtons]] }
-					: { onDidChange: Event.None, dispose: () => undefined, getActions: () => [] };
+				switch (id) {
+					case HucodeMenuId.TitleBarLeft:
+						return { onDidChange: projectsButtonsEmitter.event as Event<never>, dispose: () => undefined, getActions: () => [['navigation', projectsButtons]] };
+					case MenuId.TitleBarAdjacentCenter:
+						return { onDidChange: Event.None, dispose: () => undefined, getActions: () => [['navigation', [createAction('agents')]]] };
+					default:
+						return { onDidChange: Event.None, dispose: () => undefined, getActions: () => [] };
+				}
 			}
 		}());
 		instantiationService.stubInstance(WindowTitle, { dispose() { } });
@@ -151,9 +159,12 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 				button.style.cssText += `flex: none; width: ${MENU_WIDTH}px;`;
 			}
 		}
-		query('.window-title').replaceChildren(Object.assign($('div'), { style: 'width: 38vw; max-width: 600px' }));
+		query('.window-title').replaceChildren(Object.assign($('div'), { style: 'width: 350px' }));
 		const controls = append(query('.titlebar-right'), $('div'));
-		controls.style.cssText = 'flex: none; width: 150px; height: 20px;';
+		controls.style.cssText = 'flex: none; width: 126px; height: 20px;';
+		const optionalToolbar = query('.center-adjacent-toolbar-container');
+		const optionalAction = query('.center-adjacent-toolbar-container .action-item');
+		optionalAction.style.cssText = 'flex: none; width: 24px;';
 
 		return {
 			layout(width: number): void {
@@ -165,10 +176,13 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 				controls.style.width = `${width}px`;
 				settle();
 			},
+			/** Some actions show a label while the mouse or the focus is on them. */
+			setOptionalActionWidth(width: number): void {
+				optionalAction.style.width = `${width}px`;
+				settle();
+			},
 			setProjectsButtons(count: number): void {
-				projectsButtons = Array.from({ length: count }, (_, index) => instantiationService.createInstance(
-					MenuItemAction, { id: `projects${index}`, title: `Projects ${index}`, icon: Codicon.add }, undefined, undefined, undefined, undefined
-				));
+				projectsButtons = Array.from({ length: count }, (_, index) => createAction(`projects${index}`));
 				projectsButtonsEmitter.fire();
 				settle();
 			},
@@ -181,6 +195,7 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 						query('.menubar').getBoundingClientRect().right,
 						query('.titlebar-center').getBoundingClientRect().left
 					) + 0.5,
+					optionalAction: optionalToolbar.offsetWidth > 0,
 					projectsButtons: query('.hucode-titlebar-left-action-toolbar-container').offsetWidth > 0,
 					controlsInWindow: controls.getBoundingClientRect().right <= workbench.getBoundingClientRect().right + 0.5,
 				};
@@ -199,10 +214,10 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 		titlebar.setControlsWidth(600);
 		const besideWideControls = titlebar.read();
 		assert.deepStrictEqual({ alone, besideButtons, aloneAgain, besideWideControls }, {
-			alone: { shown: MENUS.join(' '), clear: true, projectsButtons: false, controlsInWindow: true },
-			besideButtons: { shown: 'File Edit Selection View Go More', clear: true, projectsButtons: true, controlsInWindow: true },
-			aloneAgain: { shown: MENUS.join(' '), clear: true, projectsButtons: false, controlsInWindow: true },
-			besideWideControls: { shown: 'File Edit Selection More', clear: true, projectsButtons: false, controlsInWindow: true },
+			alone: { shown: MENUS.join(' '), clear: true, optionalAction: true, projectsButtons: false, controlsInWindow: true },
+			besideButtons: { shown: 'File Edit Selection View Go More', clear: true, optionalAction: true, projectsButtons: true, controlsInWindow: true },
+			aloneAgain: { shown: MENUS.join(' '), clear: true, optionalAction: true, projectsButtons: false, controlsInWindow: true },
+			besideWideControls: { shown: 'File Edit Selection More', clear: true, optionalAction: true, projectsButtons: false, controlsInWindow: true },
 		});
 	});
 
@@ -214,10 +229,26 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 			return titlebar.read();
 		});
 		assert.deepStrictEqual(states, [
-			{ shown: 'More', clear: true, projectsButtons: true, controlsInWindow: true },
+			{ shown: 'More', clear: true, optionalAction: true, projectsButtons: true, controlsInWindow: true },
 			// There is no room for everything, so the Projects buttons give way.
-			{ shown: 'More', clear: true, projectsButtons: false, controlsInWindow: true },
-			{ shown: 'More', clear: true, projectsButtons: true, controlsInWindow: true },
+			{ shown: 'More', clear: true, optionalAction: false, projectsButtons: false, controlsInWindow: true },
+			{ shown: 'More', clear: true, optionalAction: true, projectsButtons: true, controlsInWindow: true },
+		]);
+	});
+
+	test('keeps an action that grows while the mouse or the focus is on it', () => {
+		const titlebar = createTitlebar();
+		titlebar.setProjectsButtons(4);
+		titlebar.layout(560);
+		const states = [24, 130, 24].map(width => {
+			titlebar.setOptionalActionWidth(width);
+			return titlebar.read();
+		});
+		assert.deepStrictEqual(states, [
+			{ shown: 'More', clear: true, optionalAction: true, projectsButtons: true, controlsInWindow: true },
+			// Hiding the action would end what made it grow, so it would come back.
+			{ shown: 'More', clear: true, optionalAction: true, projectsButtons: false, controlsInWindow: true },
+			{ shown: 'More', clear: true, optionalAction: true, projectsButtons: true, controlsInWindow: true },
 		]);
 	});
 });
