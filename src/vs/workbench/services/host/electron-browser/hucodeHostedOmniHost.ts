@@ -69,17 +69,18 @@ type WindowControlsOptions =
 	Parameters<INativeHostService['updateWindowControls']>[0];
 
 /**
- * Sends a hosted workbench's window control colors only while it is shown.
+ * Sends a hosted workbench's window control colors and height only while it is
+ * shown.
  *
- * All workbenches of an Omni window share its native window controls, and
- * hidden ones repaint their chrome too. Their colors wait here and apply when
- * they are shown next. Height and dimming do not come from repaints, so they
- * pass through.
+ * All workbenches of an Omni window share its native window controls with the
+ * shell, and hidden ones repaint and lay out their chrome too. Their values
+ * wait here and apply when they are shown next. Dimming comes from dialogs, so
+ * it passes through.
  */
 export class HucodeHostedWindowControls extends Disposable {
 
 	private isShown = false;
-	private latestColors: WindowControlsOptions | undefined;
+	private latestAppearance: WindowControlsOptions | undefined;
 
 	constructor(
 		hostedShellService: Pick<
@@ -105,11 +106,12 @@ export class HucodeHostedWindowControls extends Disposable {
 	async update(options: WindowControlsOptions): Promise<void> {
 		if (
 			options.backgroundColor === undefined &&
-			options.foregroundColor === undefined
+			options.foregroundColor === undefined &&
+			options.height === undefined
 		) {
 			return this.send(options);
 		}
-		this.latestColors = { ...this.latestColors, ...options };
+		this.latestAppearance = { ...this.latestAppearance, ...options };
 		if (this.isShown) {
 			await this.send(options);
 		}
@@ -121,8 +123,8 @@ export class HucodeHostedWindowControls extends Disposable {
 		}
 		const wasShown = this.isShown;
 		this.isShown = state.active && state.visible;
-		if (this.isShown && !wasShown && this.latestColors) {
-			void this.send(this.latestColors).catch(onUnexpectedError);
+		if (this.isShown && !wasShown && this.latestAppearance) {
+			void this.send(this.latestAppearance).catch(onUnexpectedError);
 		}
 	}
 }

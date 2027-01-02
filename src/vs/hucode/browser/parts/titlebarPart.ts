@@ -659,10 +659,11 @@ export class TitleService extends MultiWindowParts<TitlebarPart>
 
 /** Replaces the platform title service with Omni's projected-aware titlebar. */
 export function registerHucodeOmniTitleService(
-	serviceCollection: ServiceCollection
+	serviceCollection: ServiceCollection,
+	titleService: typeof TitleService = TitleService
 ): void {
 	serviceCollection.set(
 		ITitleService,
-		new SyncDescriptor(TitleService, [])
+		new SyncDescriptor(titleService, [])
 	);
 }

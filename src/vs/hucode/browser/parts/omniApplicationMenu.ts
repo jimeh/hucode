@@ -49,20 +49,32 @@ import { CustomMenubarControl } from
 import { LandingVisibleContext } from '../omniProjectsSidebarActions.js';
 
 /**
- * Whether the shell has to provide the application menu itself: on Windows and
- * Linux, unless the main process gives the window a native menu. The main
- * process does so with a native title bar and does not know that the shell
- * defaults `window.menuStyle` to `custom`, so only the user's own value counts.
+ * Whether the main process gives the window a native application menu, which
+ * the shell then has to fill. On Windows and Linux it does so with a native
+ * title bar and does not know that the shell defaults `window.menuStyle` to
+ * `custom`, so only the user's own value counts.
+ */
+export function hasOmniNativeMenu(
+	configurationService: IConfigurationService
+): boolean {
+	if (!isNative) {
+		return false;
+	}
+	return isMacintosh || (
+		hasNativeTitlebar(configurationService)
+		&& configurationService.inspect(MenuSettings.MenuStyle).userValue
+		!== MenuStyleConfiguration.CUSTOM
+	);
+}
+
+/**
+ * Whether the shell has to show the application menu itself, which is wherever
+ * a desktop window has no native one.
  */
 export function canShowOmniApplicationMenu(
 	configurationService: IConfigurationService
 ): boolean {
-	if (!isNative || isMacintosh) {
-		return false;
-	}
-	return !hasNativeTitlebar(configurationService)
-		|| configurationService.inspect(MenuSettings.MenuStyle).userValue
-		=== MenuStyleConfiguration.CUSTOM;
+	return isNative && !hasOmniNativeMenu(configurationService);
 }
 
 /** The entries of one menu that need a workbench. */
@@ -216,7 +228,10 @@ export class OmniLandingMenuService implements IMenuService {
 	}
 }
 
-/** The application menu as one button whose menus open beside it. */
+/**
+ * The application menu as one button. Its submenus open beside each other, and
+ * `omniHost.css` places the menu itself below the button.
+ */
 class OmniMenubarControl extends CustomMenubarControl {
 
 	protected override get currentMenubarVisibility(): MenuBarVisibility {
@@ -232,9 +247,9 @@ class OmniMenubarControl extends CustomMenubarControl {
 }
 
 /**
- * Shows the application menu before `before` in `container` while the landing
- * view is showing, where a hosted workbench shows its own. Create it only where
- * {@link canShowOmniApplicationMenu} allows.
+ * Shows the app icon and the application menu before `before` in `container`
+ * while the landing view is showing, where a hosted workbench shows its own.
+ * Create it only where {@link canShowOmniApplicationMenu} allows.
  */
 export class OmniApplicationMenu extends Disposable {
 
@@ -256,7 +271,19 @@ export class OmniApplicationMenu extends Disposable {
 			'classic',
 			configurationService
 		);
-		const showsAppIcon = !hasNativeTitlebar(configurationService);
+
+		if (!hasNativeTitlebar(configurationService)) {
+			this._register(autorun(reader => {
+				if (!landingVisible.read(reader)) {
+					return;
+				}
+				const appIcon = container.insertBefore(
+					$('div.window-appicon', { 'aria-hidden': true }),
+					before
+				);
+				reader.store.add(toDisposable(() => appIcon.remove()));
+			}));
+		}
 
 		// The control listens on the window for Alt and mnemonics, so hiding it
 		// would let it open behind a hosted workbench.
@@ -277,13 +304,6 @@ export class OmniApplicationMenu extends Disposable {
 				landingInstantiationService.createInstance(OmniMenubarControl)
 			);
 
-			if (showsAppIcon) {
-				const appIcon = container.insertBefore(
-					$('div.window-appicon', { 'aria-hidden': true }),
-					before
-				);
-				reader.store.add(toDisposable(() => appIcon.remove()));
-			}
 			const element = container.insertBefore($('div.menubar'), before);
 			reader.store.add(toDisposable(() => element.remove()));
 			control.create(element);

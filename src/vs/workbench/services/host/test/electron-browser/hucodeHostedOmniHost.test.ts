@@ -284,7 +284,7 @@ suite('HucodeHostedOmniHost', () => {
 		);
 	});
 
-	test('sends window control colors only while the workbench is shown', async () => {
+	test('sends window control colors and height only while the workbench is shown', async () => {
 		const shell = createShellService();
 		const sent: Parameters<INativeHostService['updateWindowControls']>[0][] = [];
 		const controls = disposables.add(new HucodeHostedWindowControls(
@@ -301,19 +301,26 @@ suite('HucodeHostedOmniHost', () => {
 		await controls.update({ backgroundColor: 'blue' });
 		shell.stateEmitter.fire(HUCODE_UNAVAILABLE_HOSTED_SHELL_STATE);
 		await controls.update({ foregroundColor: 'black' });
+		await controls.update({ height: 42 });
 		const whileShown = sent.splice(0);
 		shell.stateEmitter.fire(hostedState(false, false));
 		await controls.update({ backgroundColor: 'green' });
+		await controls.update({ height: 50 });
+		await controls.update({ dimmed: false });
 		const onceHiddenAgain = sent.splice(0);
 		shell.stateEmitter.fire(hostedState(true, true));
 		const onShownAgain = sent.splice(0);
+		shell.stateEmitter.fire(hostedState(true, false));
+		shell.stateEmitter.fire(hostedState(true, true));
+		const onShownUnchanged = sent.splice(0);
 
-		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain }, {
-			whileHidden: [{ height: 35 }, { dimmed: true }],
-			onShown: [{ backgroundColor: 'red', foregroundColor: 'white' }],
-			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }],
-			onceHiddenAgain: [],
-			onShownAgain: [{ backgroundColor: 'green', foregroundColor: 'black' }],
+		assert.deepStrictEqual({ whileHidden, onShown, whileShown, onceHiddenAgain, onShownAgain, onShownUnchanged }, {
+			whileHidden: [{ dimmed: true }],
+			onShown: [{ backgroundColor: 'red', foregroundColor: 'white', height: 35 }],
+			whileShown: [{ backgroundColor: 'blue' }, { foregroundColor: 'black' }, { height: 42 }],
+			onceHiddenAgain: [{ dimmed: false }],
+			onShownAgain: [{ backgroundColor: 'green', foregroundColor: 'black', height: 50 }],
+			onShownUnchanged: [{ backgroundColor: 'green', foregroundColor: 'black', height: 50 }],
 		});
 	});
 

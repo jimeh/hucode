@@ -116,6 +116,25 @@
 	outline: 1px solid var(--vscode-focusBorder);
 }
 
+/* A compact menu positions itself beside its button, as the activity bar needs
+ * it. Place it below the button, as a workbench's own menu button does, and
+ * shift it left where the window is too narrow. */
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar > .menubar-menu-button > .menubar-menu-title {
+	anchor-name: --hucode-omni-application-menu;
+}
+
+.monaco-workbench.hucode-omni-workbench.hucode-omni-window
+	.part.titlebar > .hucode-omni-titlebar-container > .titlebar-left
+	> .menubar > .menubar-menu-button > .menubar-menu-items-holder {
+	position-anchor: --hucode-omni-application-menu;
+	top: anchor(bottom) !important;
+	right: 0;
+	left: anchor(left) !important;
+	justify-self: start;
+}
+
 /* The menu has to cover Quick Input, as it does in a workbench, but the title
  * bar's left section limits how high the menu bar can raise it. */
 .monaco-workbench.hucode-omni-workbench.hucode-omni-window

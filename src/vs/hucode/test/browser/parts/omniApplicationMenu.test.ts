@@ -40,6 +40,7 @@ import { LandingVisibleContext } from
 	'../../../browser/omniProjectsSidebarActions.js';
 import {
 	canShowOmniApplicationMenu,
+	hasOmniNativeMenu,
 	OmniLandingMenuService,
 } from '../../../browser/parts/omniApplicationMenu.js';
 import {
@@ -168,10 +169,14 @@ import {
 			await setMenuBarVisibility(visibility);
 			strips.push(readStrip(element));
 		}
+		await setMenuBarVisibility('hidden');
+		setLanding(false);
+		strips.push(readStrip(element));
 
+		const onlyIcon = ['window-appicon', 'left-toolbar-container'];
 		assert.deepStrictEqual(
 			strips,
-			[hidden, shown, hidden, shown, hidden, shown]
+			[hidden, shown, hidden, shown, onlyIcon, shown, hidden]
 		);
 	});
 
@@ -281,7 +286,7 @@ import {
 		}, { entries: expected, executed: ['test.zoom'] });
 	});
 
-	test('needs a custom title bar or an explicit custom menu style', () => {
+	test('shows either its own menu or a native one, as the main process does', () => {
 		// The shell defaults the menu style to `custom`.
 		class ShellConfigurationService extends TestConfigurationService {
 			constructor(
@@ -302,21 +307,31 @@ import {
 					: value;
 			}
 		}
-		const canShow = (titleBarStyle: string, userMenuStyle?: string) =>
-			canShowOmniApplicationMenu(
-				new ShellConfigurationService(titleBarStyle, userMenuStyle)
-			);
+		const read = (titleBarStyle: string, userMenuStyle?: string) => {
+			const configuration =
+				new ShellConfigurationService(titleBarStyle, userMenuStyle);
+			return {
+				button: canShowOmniApplicationMenu(configuration),
+				native: hasOmniNativeMenu(configuration),
+			};
+		};
 
+		const button = { button: true, native: false };
+		const native = { button: false, native: true };
 		assert.deepStrictEqual({
-			custom: canShow('custom'),
-			native: canShow('native'),
-			nativeWithCustomMenu: canShow('native', 'custom'),
-			nativeWithNativeMenu: canShow('native', 'native'),
+			custom: read('custom'),
+			customWithNativeMenu: read('custom', 'native'),
+			native: read('native'),
+			nativeWithInheritedMenu: read('native', 'inherit'),
+			nativeWithCustomMenu: read('native', 'custom'),
+			nativeWithNativeMenu: read('native', 'native'),
 		}, {
-			custom: true,
-			native: false,
-			nativeWithCustomMenu: true,
-			nativeWithNativeMenu: false,
+			custom: button,
+			customWithNativeMenu: button,
+			native,
+			nativeWithInheritedMenu: native,
+			nativeWithCustomMenu: button,
+			nativeWithNativeMenu: native,
 		});
 	});
 

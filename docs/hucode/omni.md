@@ -166,18 +166,27 @@ shows a landing view in place of the workbench. It offers **Add Project** and
 **Open Folder as Workbench**, or says how to reopen the crashed workbench.
 
 On Windows and Linux, the title bar then starts with a button for the
-application menu, where a workbench otherwise has its own. Click it, press
-`Alt`, or open a menu directly with its mnemonic such as `Alt+F`. It contains
-the full VS Code menus. Entries that need a workbench are greyed out: the
-workspace entries of **File**, the **Run** and **Terminal** menus, searching and
-replacing in files, profiles, and everything that opens, moves, or arranges
-views, panels, and editors. Opening a workbench removes the button.
+application menu. Click it, press `Alt`, or open a menu directly with its
+mnemonic such as `Alt+F`. It contains the full VS Code menus. Once a workbench
+is open, the workbench's own menu replaces the button.
 
-Set `window.menuBarVisibility` to `hidden` to hide the button. With
-`window.titleBarStyle` set to `native`, the window has its native menu bar
-instead, unless `window.menuStyle` is `custom`. On the very first launch, that
-native menu bar appears once a workbench has opened. macOS always uses its own
-menu bar, and the browser has no application menu here.
+Entries that need a workbench are greyed out: the workspace entries of **File**,
+the **Run** and **Terminal** menus, searching and replacing in files, profiles,
+and everything that opens, moves, or arranges views, panels, and editors. A
+submenu such as **Switch Editor**, **Switch Group**, **Panel Position**, or
+**Activity Bar Position** still opens, but its entries are grey. Editor commands
+behave as they do in VS Code with no editor open: some look available and do
+nothing.
+
+Set `window.menuBarVisibility` to `hidden` to hide the button. Every other value
+shows it all the time, including `toggle`, which hides a workbench's menu bar
+until you press `Alt`.
+
+With `window.titleBarStyle` set to `native`, the window has its native menu bar
+instead of the button, unless `window.menuStyle` is `custom`. The native menu bar
+is there from the first launch, before any workbench has opened. It does not
+grey out the entries that need a workbench. macOS always uses its own menu bar,
+and the browser has no application menu here.
 
 ## Profiles and Appearance
 

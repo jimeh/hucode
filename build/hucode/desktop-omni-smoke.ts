@@ -1673,6 +1673,7 @@ export async function runDesktopOmniSmoke(
 			[/^File/],
 			getRemainingTimeout(deadline)
 		);
+		await assertMenuBelowItsButton(secondShellPage);
 		await assertLandingFileMenu(
 			secondShellPage,
 			getRemainingTimeout(deadline)
@@ -2656,6 +2657,24 @@ async function assertDesktopOmniLanding(
 			state: state === 'hidden' ? 'detached' : 'visible',
 			timeout: timeoutMs,
 		});
+}
+
+/** Asserts that the open application menu starts where its button ends. */
+async function assertMenuBelowItsButton(shellPage: Page): Promise<void> {
+	const button = await shellPage.locator('.menubar .menubar-menu-title')
+		.first().boundingBox();
+	const menu = await shellPage.locator('.menubar .menubar-menu-items-holder')
+		.first().boundingBox();
+	if (
+		!button || !menu
+		|| Math.abs(menu.x - button.x) > 1
+		|| Math.abs(menu.y - (button.y + button.height)) > 1
+	) {
+		throw new Error(
+			'The application menu is not below its button: ' +
+			JSON.stringify({ button, menu })
+		);
+	}
 }
 
 /** Asserts that only the entries that work without a workbench are enabled. */

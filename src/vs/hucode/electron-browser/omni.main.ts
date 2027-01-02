@@ -9,7 +9,6 @@ import product from '../../platform/product/common/product.js';
 import {
 	INativeWindowConfiguration,
 	IWindowsConfiguration,
-	hasNativeMenu,
 } from '../../platform/window/common/window.js';
 import { NativeWindow } from '../../workbench/electron-browser/window.js';
 import { setFullscreen } from '../../base/browser/browser.js';
@@ -153,6 +152,8 @@ import { AccountPolicyService, IAccountPolicyGateService } from
 import { MultiplexPolicyService } from
 	'../../platform/policy/common/multiplexPolicyService.js';
 import { Workbench as OmniWorkbench } from '../browser/workbench.js';
+import { hasOmniNativeMenu } from '../browser/parts/omniApplicationMenu.js';
+import { NativeTitleService } from './parts/titlebarPart.js';
 import { NativeMenubarControl } from
 	'../../workbench/electron-browser/parts/titlebar/menubarControl.js';
 import { IWorkspaceEditingService } from
@@ -239,6 +240,7 @@ export class OmniMain extends Disposable {
 
 		const workbench = new OmniWorkbench(mainWindow.document.body, {
 			extraClasses: this.getExtraClasses(),
+			titleService: NativeTitleService,
 		}, services.serviceCollection, services.logService);
 
 		const instantiationService = workbench.startup();
@@ -246,7 +248,7 @@ export class OmniMain extends Disposable {
 
 		this._register(instantiationService.createInstance(NativeWindow));
 
-		if (isMacintosh || hasNativeMenu(services.configurationService)) {
+		if (hasOmniNativeMenu(services.configurationService)) {
 			this._register(
 				instantiationService.createInstance(NativeMenubarControl)
 			);
