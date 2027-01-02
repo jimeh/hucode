@@ -963,6 +963,7 @@ async function exerciseServerPathsInWindowsBrowser(
 	]);
 	const folderFrame = await waitForHostedFrame(page, folderPath, deadline);
 	await waitForWelcomePageFocus(folderFrame, deadline);
+	await waitForExplorerFile(folderFrame, fileName, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		getWorkbenchRow(page, label),
@@ -991,20 +992,10 @@ async function exerciseServerPathsInWindowsBrowser(
 		state: 'visible',
 		timeout: loadTimeout(deadline),
 	});
-	// Git can report the project under another spelling than the one it was
-	// opened with, and it must not be listed as a separate workbench for that.
-	const duplicateRows = await readOmniWorkbenchSmokeRows(
-		page,
-		[path.basename(projectPath)]
-	);
-	if (duplicateRows.length) {
-		throw new Error(
-			`Expected only a worktree row for ${projectPath}, also observed ` +
-			JSON.stringify(duplicateRows)
-		);
-	}
+	await assertNotListedAsWorkbench(page, projectPath);
 	const projectFrame = await waitForHostedFrame(page, projectPath, deadline);
 	await waitForWelcomePageFocus(projectFrame, deadline);
+	await waitForExplorerFile(projectFrame, fileName, deadline);
 	await openWorkbenchRowInNewWindow(
 		page,
 		worktreeRow('loaded'),
@@ -1023,6 +1014,7 @@ async function exerciseServerPathsInWindowsBrowser(
 		state: 'visible',
 		timeout: commandTimeout(deadline),
 	});
+	await assertNotListedAsWorkbench(page, projectPath);
 
 	const rows = await page.locator('.hucode-omni-workbench .monaco-list-row')
 		.filter({ hasText: path.dirname(folderPath) })
@@ -1186,11 +1178,40 @@ async function openWorkbenchRowInNewWindow(
 		consoleErrors,
 		deadline
 	);
-	await popup.locator('.explorer-folders-view .monaco-list-row')
+	await waitForExplorerFile(popup, fileName, deadline);
+	await popup.close();
+}
+
+/** Waits until a workbench lists a file, which it cannot without its folder. */
+async function waitForExplorerFile(
+	workbench: Page | Frame,
+	fileName: string,
+	deadline: number
+): Promise<void> {
+	await workbench.locator('.explorer-folders-view .monaco-list-row')
 		.filter({ hasText: fileName })
 		.first()
 		.waitFor({ state: 'visible', timeout: commandTimeout(deadline) });
-	await popup.close();
+}
+
+/**
+ * Asserts that a project has no second row as a separate workbench. Git can
+ * report it under another spelling than the one it was opened with.
+ */
+async function assertNotListedAsWorkbench(
+	page: Page,
+	projectPath: string
+): Promise<void> {
+	const rows = await readOmniWorkbenchSmokeRows(
+		page,
+		[path.basename(projectPath)]
+	);
+	if (rows.length) {
+		throw new Error(
+			`Expected only a worktree row for ${projectPath}, also observed ` +
+			JSON.stringify(rows)
+		);
+	}
 }
 
 /**
