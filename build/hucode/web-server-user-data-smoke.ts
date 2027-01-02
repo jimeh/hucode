@@ -18,6 +18,7 @@ import {
 	type Frame,
 	type Locator,
 	type Page,
+	type Request,
 	type Response,
 } from '@playwright/test';
 import { fileURLToPath } from 'url';
@@ -70,6 +71,8 @@ const unsavedEditReloads = [
 		text: 'typed-right-before-the-window-reload',
 	},
 ] as const;
+// How often to load a page whose scripts the browser aborts.
+const maximumPageLoads = 3;
 const pageReloadText = 'typed-before-the-page-reload';
 const windowsUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
 	'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -126,16 +129,17 @@ export async function runWebServerUserDataSmoke(
 	let failure: Error | undefined;
 	const pageErrors: string[] = [];
 	const consoleErrors: string[] = [];
+	const failedRequests: string[] = [];
 	const projectEventStreamUrls = new Set<string>();
 	let targetInventory = '<not collected>';
 	let screenshotPath: string | undefined;
 	let phase = 'preparing the folders';
 	const startedAt = Date.now();
+	const elapsed = (): string =>
+		`[${((Date.now() - startedAt) / 1000).toFixed(1)}s]`;
 	const beginPhase = (name: string): void => {
 		phase = name;
-		console.log(
-			`[${((Date.now() - startedAt) / 1000).toFixed(1)}s] ${name}`
-		);
+		console.log(`${elapsed()} ${name}`);
 	};
 
 	try {
@@ -169,6 +173,10 @@ export async function runWebServerUserDataSmoke(
 			headless: true,
 		});
 		const context = await browser.newContext();
+		// A page whose scripts the browser aborts logs nothing by itself.
+		context.on('requestfailed', request => failedRequests.push(
+			`${elapsed()} ${request.failure()?.errorText} ${request.url()}`
+		));
 		page = await context.newPage();
 		await page.context().grantPermissions(
 			['clipboard-read', 'clipboard-write'],
@@ -469,8 +477,11 @@ export async function runWebServerUserDataSmoke(
 			{
 				text: pageReloadText,
 				bravoState: 'dormant',
+				browserMayPrompt: true,
 				run: async () => {
 					// The browser does not wait for a backup, unlike the commands.
+					// It can still ask, because the workbench hears later than
+					// this that the backup is on disk. Accepting loses nothing.
 					await waitForHostedWorkbenchSmokeBackup(
 						getWebUserPath(serverDataDir),
 						pageReloadText,
@@ -668,6 +679,7 @@ export async function runWebServerUserDataSmoke(
 			formatError(error),
 			formatDiagnostics('Browser page errors', pageErrors),
 			formatDiagnostics('Browser console errors', consoleErrors),
+			formatDiagnostics('Failed browser requests', failedRequests),
 			`Target inventory:\n${targetInventory}`,
 			`Screenshot: ${screenshotPath ?? '<none>'}`,
 			`Server output (last ${maximumLogLength} bytes):\n${launch?.getOutput() || '<none>'}`,
@@ -822,12 +834,15 @@ interface IUnsavedEditReload {
 	readonly text: string;
 	/** State of Bravo, which was loaded, after the reload. */
 	readonly bravoState: 'loaded' | 'dormant';
+	/** Whether the browser can ask before it leaves the page. */
+	readonly browserMayPrompt?: boolean;
 	run(): Promise<void>;
 }
 
 /**
  * Reloads Alpha after typing and asserts that the edit comes back unsaved,
- * without a question from Hucode or the browser. Returns the new frame.
+ * without a question from Hucode, or from the browser unless the reload allows
+ * one. Returns the new frame.
  */
 async function reloadWithUnsavedEdit(
 	page: Page,
@@ -837,7 +852,8 @@ async function reloadWithUnsavedEdit(
 	reload: IUnsavedEditReload,
 	deadline: number
 ): Promise<Frame> {
-	// Accepting the browser's prompt loses the edit, as it does for a user.
+	// Accepting the browser's prompt loses an edit that has no backup yet, as it
+	// does for a user.
 	const browserPrompts: string[] = [];
 	const onBrowserPrompt = (dialog: Dialog): void => {
 		browserPrompts.push(dialog.type());
@@ -887,11 +903,12 @@ async function reloadWithUnsavedEdit(
 		await reloaded.locator('.monaco-dialog-box').count();
 	const textOnDisk = await fs.readFile(filePath, 'utf8');
 	page.off('dialog', onBrowserPrompt);
-	if (dialogs || browserPrompts.length || textOnDisk !== savedText) {
+	const unexpectedPrompts = reload.browserMayPrompt ? [] : browserPrompts;
+	if (dialogs || unexpectedPrompts.length || textOnDisk !== savedText) {
 		throw new Error(
 			`Expected no dialog and ${JSON.stringify(savedText)} on disk ` +
 			`after the reload, observed ${dialogs} dialog(s), browser ` +
-			`prompts [${browserPrompts.join(', ')}] and ` +
+			`prompts [${unexpectedPrompts.join(', ')}] and ` +
 			JSON.stringify(textOnDisk)
 		);
 	}
@@ -924,21 +941,75 @@ async function reloadOmniPage(page: Page, deadline: number): Promise<void> {
 	}));
 }
 
-/** Loads an Omni shell page and waits until it accepts commands. */
+/**
+ * Loads an Omni shell page and waits until it accepts commands. Chromium can
+ * drop every connection of a page soon after an iframe is gone (#244). The shell
+ * replaces a hosted iframe that loses its scripts to that, but only the user can
+ * load the shell's own page again, so this does. It fails when that keeps
+ * happening, and when a page does not start for another reason.
+ */
 async function waitForOmniPage(
 	page: Page,
 	deadline: number,
 	load: () => Promise<unknown>
 ): Promise<void> {
-	const bootstrap = observeServerUserDataBootstrap(page, deadline);
-	void bootstrap.catch(() => undefined);
-	await load();
-	await bootstrap;
-	await page.waitForSelector(omniWorkbenchSelector, {
-		state: 'visible',
-		timeout: loadTimeout(deadline),
-	});
-	await waitForWebSmokeTestDriver(page, deadline);
+	for (let attempt = 1; ; attempt++) {
+		const bootstrap = observeServerUserDataBootstrap(page, deadline);
+		void bootstrap.catch(() => undefined);
+		const abortedScript = observeAbortedScript(page);
+		try {
+			await load();
+			const ready = (async () => {
+				await bootstrap;
+				await page.waitForSelector(omniWorkbenchSelector, {
+					state: 'visible',
+					timeout: loadTimeout(deadline),
+				});
+				await waitForWebSmokeTestDriver(page, deadline);
+			})();
+			void ready.catch(() => undefined);
+			const abortedUrl = await Promise.race([ready, abortedScript.url]);
+			if (abortedUrl === undefined) {
+				return;
+			}
+			if (attempt === maximumPageLoads) {
+				throw new Error(
+					`The browser aborted the scripts of ${attempt} page loads, ` +
+					`the last time with ${abortedUrl}`
+				);
+			}
+			console.log('The browser aborted the scripts of the page, loading it again');
+		} finally {
+			abortedScript.dispose();
+		}
+	}
+}
+
+/** Observes whether the browser aborts a script of the page's next document. */
+function observeAbortedScript(
+	page: Page
+): { readonly url: Promise<string>; dispose(): void } {
+	const { promise, resolve } = Promise.withResolvers<string>();
+	let navigated = false;
+	const onNavigated = (frame: Frame): void => {
+		navigated ||= frame === page.mainFrame();
+	};
+	const onRequestFailed = (request: Request): void => {
+		if (navigated && request.resourceType() === 'script' &&
+			request.failure()?.errorText === 'net::ERR_ABORTED' &&
+			request.frame() === page.mainFrame()) {
+			resolve(request.url());
+		}
+	};
+	page.on('framenavigated', onNavigated);
+	page.on('requestfailed', onRequestFailed);
+	return {
+		url: promise,
+		dispose: () => {
+			page.off('framenavigated', onNavigated);
+			page.off('requestfailed', onRequestFailed);
+		},
+	};
 }
 
 /**
