@@ -618,6 +618,12 @@ dependencies, and initializes or updates the worktree-local CodeGraph index.
   `ELECTRON_DISABLE_SANDBOX=1` alongside `VSCODE_SKIP_PRELAUNCH=1`, or the
   launch aborts on `chrome-sandbox` ownership. Under xvfb, wrap it in
   `dbus-run-session`.
+- `build/hucode/desktop-omni-smoke.ts` is one scenario for Linux and Windows.
+  What differs is in `desktop-omni-smoke-platform.ts`; do not branch on the
+  platform in the scenario. On Windows it runs only in the `Hucode release
+  build` workflow, which a `workflow_dispatch` with just `win32_x64` selected
+  starts. Windows has no `Ctrl+Q`, so the smoke quits through File > Exit, and
+  VS Code menus ignore a mouse release in their first 100ms.
 - Radix roving focus in the setup UI moves on a `setTimeout` and selects the
   landing radio only while the arrow key is still held. Playwright's default
   `press` releases instantly and looks like a broken list; use
