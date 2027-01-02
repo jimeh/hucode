@@ -18,6 +18,7 @@ import {
 	getHucodeOmniShellProfile,
 	getHucodeRegularFileOpenWindows,
 	isHucodeOmniPathToOpen,
+	isHucodeWindowKeptOnOpen,
 	openNewHucodeOmniWindow
 } from '../../electron-main/omniOpenPlan.js';
 
@@ -42,6 +43,15 @@ suite('HucodeOmniOpenPlan', () => {
 		];
 
 		assert.deepStrictEqual(results, [undefined, undefined, undefined]);
+	});
+
+	test('keeps Omni and Agents windows, and loads into any other', () => {
+		assert.deepStrictEqual([
+			{ isOmniWindow: true },
+			{ isOmniWindow: false, config: { isSessionsWindow: true } },
+			{ isOmniWindow: false, config: {} },
+			undefined,
+		].map(isHucodeWindowKeptOnOpen), [true, true, false, false]);
 	});
 
 	test('identifies and restores Omni window paths', () => {

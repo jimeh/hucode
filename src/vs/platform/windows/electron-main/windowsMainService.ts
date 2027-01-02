@@ -74,6 +74,7 @@ import {
 	getHucodeOmniShellProfile,
 	IHucodeOmniWindowPath,
 	isHucodeOmniPathToOpen,
+	isHucodeWindowKeptOnOpen,
 	openNewHucodeOmniWindow
 } from '../../../hucode/electron-main/omniOpenPlan.js';
 import { findWindowOnExtensionDevelopmentPath, findWindowOnFile, findWindowOnRequestedPath, findWindowOnWorkspaceOrFolder } from './windowsFinder.js';
@@ -1103,11 +1104,8 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 	private resolveContextWindow(openConfig: IOpenConfiguration, forceNewWindow: boolean): { windowToUse: ICodeWindow | undefined; forceNewWindow: boolean } {
 		if (!forceNewWindow && typeof openConfig.contextWindowId === 'number') {
 			const contextWindow = this.getWindowById(openConfig.contextWindowId);
-			if (contextWindow?.config?.isSessionsWindow) {
-				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the agents window
-			}
-			if (contextWindow?.isOmniWindow) {
-				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the Hucode Omni shell and its workbenches
+			if (isHucodeWindowKeptOnOpen(contextWindow)) {
+				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the agents window or a Hucode Omni window
 			}
 			return { windowToUse: contextWindow, forceNewWindow };
 		}
@@ -1974,7 +1972,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		let window: ICodeWindow | undefined;
 		let createdWindowForOpen = false;
 		if (!options.forceNewWindow && !options.forceNewTabbedWindow) {
-			window = options.windowToUse || (lastActiveWindow?.config?.isSessionsWindow ? undefined : lastActiveWindow);
+			window = options.windowToUse || (isHucodeWindowKeptOnOpen(lastActiveWindow) ? undefined : lastActiveWindow);
 			if (window) {
 				window.focus();
 			}
