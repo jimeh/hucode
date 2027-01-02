@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { $, append } from '../../../../../base/browser/dom.js';
+import { $, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { installHucodeWindowCenter } from '../../../../../base/browser/hucodeWindowCenter.js';
 import { unthemedMenuStyles } from '../../../../../base/browser/ui/menu/menu.js';
 import { MenuBar } from '../../../../../base/browser/ui/menu/menubar.js';
@@ -64,7 +64,11 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 		}
 	}
 
-	setup(() => {
+	setup(async () => {
+		// `scheduleAtNextAnimationFrame` requests no new frame while one is
+		// pending, so a frame that an earlier suite left behind has to come first.
+		await new Promise<void>(resolve => scheduleAtNextAnimationFrame(mainWindow, resolve, Number.MIN_SAFE_INTEGER));
+
 		// The hidden window of the test runner renders about one frame per second.
 		frames = [];
 		observers = new Set();
@@ -72,7 +76,11 @@ import { TestContextMenuService, TestLayoutService, TestMenuService, workbenchIn
 		sinon.stub(mainWindow, 'ResizeObserver').value(TestResizeObserver);
 	});
 
-	teardown(() => sinon.restore());
+	teardown(() => {
+		sinon.restore();
+		// Later suites get no frame while one of these is pending.
+		frames.forEach(callback => callback(0));
+	});
 
 	/** Renders until nothing changes anymore, which has to happen soon. */
 	function settle(): void {
