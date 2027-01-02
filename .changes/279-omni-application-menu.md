@@ -11,5 +11,6 @@ profile now has its native menu bar from the start.
 On Windows, a project that is open in a regular window is now recognized as the
 current one in the project switcher.
 
-**Close Workspace** in an Omni window without an open workbench no longer
-replaces the whole Omni window.
+**Close Workspace**, **Open Recent** in a native menu bar, and `hucode -r` no
+longer replace an Omni window and its workbenches. They open a separate window
+instead.

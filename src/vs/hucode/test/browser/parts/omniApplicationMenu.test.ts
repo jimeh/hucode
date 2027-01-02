@@ -15,6 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from
 	'../../../../base/test/common/utils.js';
 import {
 	IMenuService,
+	isIMenuItem,
 	MenuId,
 	MenuItemAction,
 	MenuRegistry,
@@ -33,7 +34,31 @@ import { ContextKeyService } from
 import { IUpdateService, StateType } from
 	'../../../../platform/update/common/update.js';
 import { MenuSettings } from '../../../../platform/window/common/window.js';
+import { PaneCompositeRegistry } from '../../../../workbench/browser/panecomposite.js';
+import { ViewPaneContainer } from
+	'../../../../workbench/browser/parts/views/viewPaneContainer.js';
+import { SyncDescriptor } from
+	'../../../../platform/instantiation/common/descriptors.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import {
+	Extensions as ViewExtensions,
+	IViewContainersRegistry,
+	IViewDescriptorService,
+	ViewContainerLocation,
+} from '../../../../workbench/common/views.js';
+import { IPaneCompositePartService } from
+	'../../../../workbench/services/panecomposite/browser/panecomposite.js';
+import { ViewDescriptorService } from
+	'../../../../workbench/services/views/browser/viewDescriptorService.js';
+import { ViewsService } from
+	'../../../../workbench/services/views/browser/viewsService.js';
+import '../../../../workbench/browser/actions/helpActions.js';
+import '../../../../workbench/browser/actions/layoutActions.js';
+import '../../../../workbench/browser/actions/workspaceActions.js';
 import '../../../../workbench/browser/parts/titlebar/menubar.contribution.js';
+import '../../../../workbench/browser/workbench.zenMode.contribution.js';
+import '../../../../workbench/contrib/quickaccess/browser/quickAccess.contribution.js';
+import '../../../../workbench/contrib/search/browser/searchActionsFind.js';
 import { workbenchInstantiationService } from
 	'../../../../workbench/test/browser/workbenchTestServices.js';
 import { LandingVisibleContext } from
@@ -42,6 +67,7 @@ import {
 	canShowOmniApplicationMenu,
 	hasOmniNativeMenu,
 	OmniLandingMenuService,
+	workbenchEntries,
 } from '../../../browser/parts/omniApplicationMenu.js';
 import {
 	AuxiliaryTitlebarPart,
@@ -228,6 +254,13 @@ import {
 			title: 'test.runSubmenu',
 			submenu: runSubmenu,
 		}));
+		store.add(MenuRegistry.appendMenuItem(MenuId.MenubarGoMenu, {
+			group: '2_editor_nav',
+			title: 'test.switchGroup',
+			submenu: MenuId.MenubarSwitchGroupMenu,
+		}));
+		addMenuItem(MenuId.MenubarGoMenu, '3_global_nav', 'test.goToFile');
+		addMenuItem(MenuId.MenubarSwitchGroupMenu, '1_focus_index', 'test.group2');
 		addMenuItem(MenuId.MenubarViewMenu, '1_open', 'test.palette');
 		addMenuItem(MenuId.MenubarViewMenu, '3_sidebar', 'test.view');
 		addMenuItem(MenuId.MenubarAppearanceMenu, '2_workbench_layout', 'test.panel');
@@ -260,6 +293,7 @@ import {
 			MenuId.MenubarFileMenu,
 			MenuId.MenubarViewMenu,
 			MenuId.MenubarPreferencesMenu,
+			MenuId.MenubarGoMenu,
 			MenuId.MenubarDebugMenu,
 		]) {
 			menuService.getMenuActions(id, contextKeys)
@@ -276,6 +310,8 @@ import {
 			'test.closeWindow': true,
 			'workbench.profiles.actions.manageProfiles': false,
 			'test.settings': true,
+			'test.goToFile': true,
+			'test.group2': false,
 			'test.newBreakpoint': false,
 		};
 		assert.deepStrictEqual({
@@ -284,6 +320,66 @@ import {
 			),
 			executed,
 		}, { entries: expected, executed: ['test.zoom'] });
+	});
+
+	test('names only groups and commands that VS Code registers', () => {
+		const { instantiationService } = createServices();
+		const viewContainers = Registry.as<IViewContainersRegistry>(
+			ViewExtensions.ViewContainersRegistry
+		);
+		// The views of each place get their menu entries from this service.
+		for (const location of [
+			ViewContainerLocation.Sidebar,
+			ViewContainerLocation.AuxiliaryBar,
+			ViewContainerLocation.Panel,
+		]) {
+			const id = `test.container${location}`;
+			const container = viewContainers.registerViewContainer({
+				id,
+				title: { value: id, original: id },
+				ctorDescriptor: new SyncDescriptor(
+					ViewPaneContainer<object>,
+					[id, { mergeViewWithContainerWhenSingleView: true }]
+				),
+				openCommandActionDescriptor: { id, mnemonicTitle: id },
+			}, location);
+			store.add(toDisposable(() =>
+				viewContainers.deregisterViewContainer(container)));
+		}
+		instantiationService.stub(
+			IViewDescriptorService,
+			store.add(instantiationService.createInstance(ViewDescriptorService))
+		);
+		// The service does not remove these again, so they stay out of the way.
+		const paneComposites = 'test.omniApplicationMenu.paneComposites';
+		Registry.add(paneComposites, store.add(new PaneCompositeRegistry()));
+		instantiationService.stub(
+			IPaneCompositePartService,
+			new class extends mock<IPaneCompositePartService>() {
+				override readonly onDidPaneCompositeOpen = Event.None;
+				override readonly onDidPaneCompositeClose = Event.None;
+				override getRegistryId = () => paneComposites;
+			}()
+		);
+		store.add(instantiationService.createInstance(ViewsService));
+
+		const unknown: string[] = [];
+		for (const [menu, { groups = [], commands = [] }] of workbenchEntries) {
+			const items = MenuRegistry.getMenuItems(menu);
+			unknown.push(
+				...groups.filter(group =>
+					!items.some(item => item.group === group)),
+				...commands.filter(command => !items.some(item =>
+					isIMenuItem(item) && item.command.id === command))
+			);
+		}
+
+		// The desktop smoke covers these. Registering them here would change
+		// other suites, which share this page.
+		assert.deepStrictEqual(
+			unknown,
+			['workbench.view.extensions', '2_editor_nav']
+		);
 	});
 
 	test('shows either its own menu or a native one, as the main process does', () => {

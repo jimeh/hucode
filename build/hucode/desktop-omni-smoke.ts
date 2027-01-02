@@ -69,6 +69,8 @@ const commandPaletteWaitMs = 20_000;
 const maximumLaunchAttempts = 3;
 const maximumLogLength = 64 * 1024;
 const pollIntervalMs = 100;
+// Bounds one page, so that a hung one cannot use up the wait for a new window.
+const windowProbeWaitMs = 5_000;
 // Bounds the wait for stdio to close after the process group is gone; output
 // that arrived before then is still checked.
 const outputStreamEndWaitMs = 5_000;
@@ -232,6 +234,7 @@ export const desktopOmniLifecyclePhases = [
 	'hosted quick switch to Charlie',
 	'reopen Charlie in regular window',
 	'close regular Charlie window',
+	'close workspace in Bravo',
 	'open second Omni window',
 	'close second Omni window',
 	'hosted unload Bravo',
@@ -339,6 +342,7 @@ export function createDesktopOmniLifecycleExpectations(
 			createBravoActive([alphaPath, bravoPath, charliePath]),
 		'hosted quick switch to Charlie': charlieActive,
 		'close regular Charlie window': createBravoActive([alphaPath, bravoPath]),
+		'close workspace in Bravo': createBravoActive([alphaPath, bravoPath]),
 		'close second Omni window': createBravoActive([alphaPath, bravoPath]),
 		'initial restore': {
 			rows: [
@@ -1627,6 +1631,62 @@ export async function runDesktopOmniSmoke(
 			)
 		);
 
+		// Opens an empty window and leaves the Omni window as it is.
+		const alphaBeforeCloseWorkspace = getWorkbenchTarget(runtime, alphaPath);
+		const bravoBeforeCloseWorkspace = getWorkbenchTarget(runtime, bravoPath);
+		hostedPage = getTargetPage(runtime, bravoBeforeCloseWorkspace);
+		reportDesktopOmniPhaseProgress(
+			'close workspace in Bravo',
+			'starting',
+			deadline
+		);
+		await runHostedWorkbenchSmokeCommand(
+			hostedPage,
+			hostedPage,
+			hostedWorkbenchSmokeCommands.closeWorkspace,
+			getRemainingTimeout(deadline),
+			{ surfaceMayClose: true }
+		);
+		const emptyWindowPage = await waitForDesktopWindow(
+			launch,
+			deadline,
+			'close workspace in Bravo',
+			({ isOmniWindow, isHostedOmniWorkspace, workspace }) =>
+				!isOmniWindow && !isHostedOmniWorkspace && !workspace
+		);
+		await settleDesktopOmniServiceRegistrationOutput(
+			serviceRegistrationScanner,
+			emptyWindowPage,
+			deadline,
+			'empty window'
+		);
+		await closeDesktopWindow(
+			emptyWindowPage,
+			deadline,
+			'closing the empty window'
+		);
+		runtime = await waitForDesktopOmniPhase(
+			launch,
+			deadline,
+			'close workspace in Bravo',
+			expectedPaths,
+			crashedPages,
+			getLifecycleExpectation(
+				lifecycleExpectations,
+				'close workspace in Bravo'
+			)
+		);
+		assertSameInstance(
+			'Alpha',
+			alphaBeforeCloseWorkspace,
+			getWorkbenchTarget(runtime, alphaPath)
+		);
+		assertSameInstance(
+			'Bravo',
+			bravoBeforeCloseWorkspace,
+			getWorkbenchTarget(runtime, bravoPath)
+		);
+
 		hostedPage = getTargetPage(runtime, getWorkbenchTarget(
 			runtime,
 			bravoPath
@@ -1680,6 +1740,10 @@ export async function runDesktopOmniSmoke(
 		);
 		await captureWindow('application-menu');
 		await closeApplicationMenu(
+			secondShellPage,
+			getRemainingTimeout(deadline)
+		);
+		await assertLandingSubmenus(
 			secondShellPage,
 			getRemainingTimeout(deadline)
 		);
@@ -2624,7 +2688,7 @@ async function waitForDesktopWindow(
 			.flatMap(context => context.pages())) {
 			try {
 				const configuration = await runDesktopOmniBoundedProbe(
-					deadline,
+					Math.min(deadline, Date.now() + windowProbeWaitMs),
 					`${phase} configuration probe`,
 					() => resolveDesktopOmniConfiguration(page)
 				);
@@ -2684,13 +2748,11 @@ async function assertLandingFileMenu(
 ): Promise<void> {
 	const enabled: { [label: string]: boolean } = {};
 	for (const label of ['Close Workspace', 'Close Window', 'Exit']) {
-		const entry = getApplicationMenuEntry(
+		enabled[label] = await isApplicationMenuEntryEnabled(
 			shellPage,
-			new RegExp(`^${label}`)
+			new RegExp(`^${label}`),
+			timeoutMs
 		);
-		await entry.waitFor({ state: 'visible', timeout: timeoutMs });
-		enabled[label] = await entry.evaluate(element =>
-			!element.classList.contains('disabled'));
 	}
 	if (
 		enabled['Close Workspace']
@@ -2703,16 +2765,53 @@ async function assertLandingFileMenu(
 	}
 }
 
+/**
+ * Asserts that entries of submenus are disabled that would change the hidden
+ * workbench of the shell. Unit tests cannot load what registers these.
+ */
+async function assertLandingSubmenus(
+	shellPage: Page,
+	timeoutMs: number
+): Promise<void> {
+	for (const [path, label] of [
+		[[/^File/, /^Preferences/], /^Extensions/],
+		[[/^Go/, /^Switch Group/], /^Group 2/],
+	] as const) {
+		await chooseApplicationMenuEntry(shellPage, path, timeoutMs);
+		if (await isApplicationMenuEntryEnabled(shellPage, label, timeoutMs)) {
+			throw new Error(
+				`${path.join(' > ')} > ${label} is enabled without a workbench`
+			);
+		}
+		await closeApplicationMenu(shellPage, timeoutMs);
+	}
+}
+
+async function isApplicationMenuEntryEnabled(
+	shellPage: Page,
+	label: RegExp,
+	timeoutMs: number
+): Promise<boolean> {
+	const entry = getApplicationMenuEntry(shellPage, label);
+	await entry.waitFor({ state: 'visible', timeout: timeoutMs });
+	return entry.evaluate(element => !element.classList.contains('disabled'));
+}
+
 /** Closes the menu, unless taking its picture already did. */
 async function closeApplicationMenu(
 	shellPage: Page,
 	timeoutMs: number
 ): Promise<void> {
-	// Once for the submenu and once for the menu.
-	await shellPage.keyboard.press('Escape');
-	await shellPage.keyboard.press('Escape');
-	await shellPage.locator('.menubar .monaco-menu').first()
-		.waitFor({ state: 'detached', timeout: timeoutMs });
+	const menus = shellPage.locator('.menubar .monaco-menu');
+	const deadline = Date.now() + timeoutMs;
+	// Each press closes one menu, and the pointer can open a submenu again.
+	while (await menus.count()) {
+		if (Date.now() >= deadline) {
+			throw new Error('Timed out closing the application menu');
+		}
+		await shellPage.keyboard.press('Escape');
+		await delay(pollIntervalMs);
+	}
 }
 
 async function closeDesktopWindow(
@@ -2899,7 +2998,7 @@ function assertSameInstance(
 ): void {
 	if (before.hostedInstanceId !== after.hostedInstanceId) {
 		throw new Error(
-			`${label} was recreated while switching: ` +
+			`${label} was recreated: ` +
 				`${before.hostedInstanceId} -> ${after.hostedInstanceId}`
 		);
 	}

@@ -707,6 +707,25 @@ suite('Omni Parts', () => {
 		assert.deepStrictEqual(landingContexts, [[true], [false], [true]]);
 	});
 
+	test('OmniHostPart publishes no landing view before the window state is known', () => {
+		const harness = createOmniHostRenderHarness({
+			projectsSidebarVisible: true,
+			projectSwitcherCanGoBack: false,
+			projectSwitcherCanGoForward: false,
+			instances: [],
+		});
+		Reflect.set(harness.host, 'didHydrateShellState', false);
+		renderOmniHostState(harness.host);
+		const beforeHydration = [...harness.landingContexts];
+		Reflect.set(harness.host, 'didHydrateShellState', true);
+		renderOmniHostState(harness.host);
+
+		assert.deepStrictEqual(
+			{ beforeHydration, afterHydration: harness.landingContexts },
+			{ beforeHydration: [], afterHydration: [true] }
+		);
+	});
+
 	test('OmniHostPart rejects crashed active state and re-shows an empty sidebar', () => {
 		const harness = createOmniHostLandingHarness({
 			activeInstanceId: 'active',

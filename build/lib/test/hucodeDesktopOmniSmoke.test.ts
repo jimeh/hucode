@@ -77,6 +77,7 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			reloadDesktop: 'Reload Hosted Workbench',
 			reloadWindow: 'Reload Window',
 			newOmniWindow: 'New Omni Window',
+			closeWorkspace: 'Close Workspace',
 			reopenInRegularWindow:
 				'Omni-Window: Re-open Current Worktree In New Window',
 			reloadWeb: 'Omni-Window: Reload Workbench',
@@ -648,6 +649,7 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			'hosted quick switch to Charlie',
 			'reopen Charlie in regular window',
 			'close regular Charlie window',
+			'close workspace in Bravo',
 			'open second Omni window',
 			'close second Omni window',
 			'hosted unload Bravo',
@@ -772,6 +774,7 @@ suite('Hucode desktop Omni lifecycle smoke', () => {
 			'hosted last active from Charlie': 'none,none',
 			'hosted quick switch to Charlie': 'none,none',
 			'close regular Charlie window': 'none,none',
+			'close workspace in Bravo': 'none,none',
 			'close second Omni window': 'none,none',
 			'hosted unload Bravo': 'none,none',
 			'last unload': 'none,none',

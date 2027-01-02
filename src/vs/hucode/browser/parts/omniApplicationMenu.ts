@@ -88,9 +88,9 @@ interface IWorkbenchEntries {
 /**
  * The entries of the application menu that do nothing, or harm, without a
  * workbench. Rules by menu and group also cover the entries that VS Code adds
- * to them later.
+ * to them later. Exported for its test.
  */
-const workbenchEntries: ReadonlyMap<MenuId, IWorkbenchEntries> = new Map([
+export const workbenchEntries: ReadonlyMap<MenuId, IWorkbenchEntries> = new Map([
 	[MenuId.MenubarFileMenu, {
 		groups: ['3_workspace'],
 	}],
@@ -98,6 +98,7 @@ const workbenchEntries: ReadonlyMap<MenuId, IWorkbenchEntries> = new Map([
 		commands: ['workbench.view.extensions'],
 	}],
 	[MenuId.MenubarEditMenu, { groups: ['4_find_global'] }],
+	[MenuId.MenubarGoMenu, { groups: ['2_editor_nav'] }],
 	[MenuId.MenubarViewMenu, {
 		// Views, and the browser, which would open in the hidden editor part.
 		groups: ['3_sidebar', '4_auxbar', '5_panel'],

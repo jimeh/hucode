@@ -344,7 +344,10 @@ export class OmniHostPart extends Part {
 		}
 
 		const activeInstance = this.getAvailableActiveInstance();
-		this.landingVisibleContext.set(!activeInstance);
+		if (this.didHydrateShellState) {
+			// Until then, a workbench may be about to show.
+			this.landingVisibleContext.set(!activeInstance);
+		}
 		const activeInstanceId = activeInstance?.instanceId;
 		const activeInstanceChanged = this.activeInstanceId !== activeInstanceId;
 		this.activeInstanceId = activeInstanceId;

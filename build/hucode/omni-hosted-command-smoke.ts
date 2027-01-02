@@ -19,6 +19,7 @@ export const hostedWorkbenchSmokeCommands = Object.freeze({
 	reloadDesktop: 'Reload Hosted Workbench',
 	reloadWindow: 'Reload Window',
 	newOmniWindow: 'New Omni Window',
+	closeWorkspace: 'Close Workspace',
 	reopenInRegularWindow:
 		'Omni-Window: Re-open Current Worktree In New Window',
 	reloadWeb: 'Omni-Window: Reload Workbench',
