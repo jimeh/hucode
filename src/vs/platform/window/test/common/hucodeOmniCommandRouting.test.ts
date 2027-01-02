@@ -12,7 +12,7 @@ import {
 	HucodeOmniCommandForwardingContext,
 	IMPORT_EDITOR_SETUP_COMMAND_ID,
 	isHucodeForwardedFromOmniShell,
-	isHucodeHostedWorkbenchProfileAction,
+	isHucodeHostedWorkbenchAction,
 	isHucodeOmniListAction,
 	isHucodeOmniShellAction,
 	isHucodeOmniShellLayoutAction,
@@ -88,8 +88,9 @@ suite('HucodeOmniCommandRouting', () => {
 		);
 	});
 
-	test('identifies hosted and regular-window profile actions', () => {
+	test('identifies actions that only apply to a hosted workbench', () => {
 		assert.deepStrictEqual([
+			'workbench.action.closeFolder',
 			'workbench.profiles.actions.switchProfile',
 			'workbench.profiles.actions.profileEntry.work',
 			'workbench.profiles.actions.manageProfiles',
@@ -100,8 +101,9 @@ suite('HucodeOmniCommandRouting', () => {
 			'workbench.profiles.actions.profileEntry',
 			'workbench.profiles.actions.profileEntry.',
 		].map(commandId =>
-			isHucodeHostedWorkbenchProfileAction(commandId)
+			isHucodeHostedWorkbenchAction(commandId)
 		), [
+			true,
 			true,
 			true,
 			true,

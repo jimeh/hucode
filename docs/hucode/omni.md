@@ -166,9 +166,9 @@ shows a landing view in place of the workbench. It offers **Add Project** and
 **Open Folder as Workbench**, or says how to reopen the crashed workbench.
 
 On Windows and Linux, the title bar then starts with a button for the
-application menu. Click it, press `Alt`, or open a menu directly with its
-mnemonic such as `Alt+F`. It contains the full VS Code menus. Once a workbench
-is open, the workbench's own menu replaces the button.
+application menu. Click it, press `Alt` and then `Enter`, or open a menu directly
+with its mnemonic such as `Alt+F`. It contains the full VS Code menus. Once a
+workbench is open, the workbench's own menu replaces the button.
 
 Entries that need a workbench are greyed out: the workspace entries of **File**,
 the **Run** and **Terminal** menus, searching and replacing in files, profiles,
@@ -185,7 +185,7 @@ until you press `Alt`.
 With `window.titleBarStyle` set to `native`, the window has its native menu bar
 instead of the button, unless `window.menuStyle` is `custom`. The native menu bar
 is there from the first launch, before any workbench has opened. It does not
-grey out the entries that need a workbench. macOS always uses its own menu bar,
+grey out the entries that need a workbench, which then mostly do nothing. macOS always uses its own menu bar,
 and the browser has no application menu here.
 
 ## Profiles and Appearance

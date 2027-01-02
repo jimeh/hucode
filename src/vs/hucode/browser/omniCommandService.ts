@@ -9,7 +9,7 @@ import { IInstantiationService } from '../../platform/instantiation/common/insta
 import { ILogService } from '../../platform/log/common/log.js';
 import {
 	IHucodeOmniCommandForwardingContext,
-	isHucodeHostedWorkbenchProfileAction,
+	isHucodeHostedWorkbenchAction,
 	isHucodeOmniListAction,
 	isHucodeOmniShellAction,
 	isHucodeOmniShellLayoutAction,
@@ -44,15 +44,15 @@ export class OmniCommandService extends CommandService {
 	}
 
 	override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
-		const hostedProfileAction =
-			isHucodeHostedWorkbenchProfileAction(id);
+		const hostedWorkbenchAction =
+			isHucodeHostedWorkbenchAction(id);
 		if (
 			!this.environmentService.isOmniShellWindow ||
 			this.commandForwardingContext.isForwardingDisabledFor(id) ||
 			isHucodeOmniShellAction(id) ||
 			isHucodeOmniListAction(id) ||
 			(
-				!hostedProfileAction &&
+				!hostedWorkbenchAction &&
 				(
 					!isHucodeOmniProjectsFocus() ||
 					isHucodeOmniLocalInputFocus()
@@ -65,7 +65,7 @@ export class OmniCommandService extends CommandService {
 		const forwarded = await this.tryForwardCommand(id, args);
 		if (
 			forwarded ||
-			hostedProfileAction ||
+			hostedWorkbenchAction ||
 			isHucodeOmniShellLayoutAction(id)
 		) {
 			return undefined as T;

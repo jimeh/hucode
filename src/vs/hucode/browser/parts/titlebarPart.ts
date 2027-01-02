@@ -32,6 +32,8 @@ import { IConfigurationService } from
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { IColorTheme, IThemeService } from
 	'../../../platform/theme/common/themeService.js';
+import { foreground } from
+	'../../../platform/theme/common/colors/baseColors.js';
 import {
 	TITLE_BAR_ACTIVE_BACKGROUND,
 	TITLE_BAR_INACTIVE_BACKGROUND,
@@ -442,8 +444,11 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 				: projectedAppearance?.colors['titleBar.activeForeground']
 			: projectedAppearance?.colors['hucodeOmniTitle.foreground'] ??
 			projectedAppearance?.colors['titleBar.activeForeground'];
+		// Not every theme defines the title color. The native window controls
+		// need the one that the title bar would otherwise inherit.
 		const titleForeground = projectedTitleForeground ??
-			this.getColor(hucodeOmniTitleForeground);
+			this.getColor(hucodeOmniTitleForeground) ??
+			this.getColor(foreground);
 		this.element.style.color = titleForeground || '';
 	}
 

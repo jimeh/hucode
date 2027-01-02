@@ -14,7 +14,8 @@ const HUCODE_OMNI_SHELL_ACTION_PREFIXES = [
 	'hucode.projectSwitcher.',
 ];
 
-const HUCODE_HOSTED_WORKBENCH_PROFILE_ACTION_IDS = new Set([
+const HUCODE_HOSTED_WORKBENCH_ACTION_IDS = new Set([
+	'workbench.action.closeFolder',
 	'workbench.profiles.actions.switchProfile',
 	'workbench.profiles.actions.manageProfiles',
 	'workbench.profiles.actions.exportProfile',
@@ -254,13 +255,15 @@ export function isHucodeOmniShellLayoutAction(commandId: string): boolean {
 }
 
 /**
- * Returns whether a profile action belongs to the active hosted workbench.
- * Creating a separate regular window remains an application-level action.
+ * Returns whether an action only applies to the active hosted workbench, so
+ * that the shell must not run it itself. These are closing the workspace and
+ * the profile actions, except for the ones that create a separate regular
+ * window, which remain application-level actions.
  */
-export function isHucodeHostedWorkbenchProfileAction(
+export function isHucodeHostedWorkbenchAction(
 	commandId: string
 ): boolean {
-	return HUCODE_HOSTED_WORKBENCH_PROFILE_ACTION_IDS.has(commandId) ||
+	return HUCODE_HOSTED_WORKBENCH_ACTION_IDS.has(commandId) ||
 		(commandId.length >
 			HUCODE_HOSTED_WORKBENCH_PROFILE_ENTRY_ACTION_PREFIX.length &&
 			commandId.startsWith(

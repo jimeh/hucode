@@ -17,6 +17,8 @@ import { TestConfigurationService } from
 import { ContextKeyService } from
 	'../../../platform/contextkey/browser/contextKeyService.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
+import { foreground } from
+	'../../../platform/theme/common/colors/baseColors.js';
 import { IThemeService } from
 	'../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from
@@ -68,11 +70,15 @@ suite('Omni native title bar', () => {
 			}()
 		);
 
-		const setTheme = (background: string, foreground: string) =>
-			theme.setTheme(new TestColorTheme({
-				[hucodeOmniTitleBackground]: background,
-				[hucodeOmniTitleForeground]: foreground,
-			}));
+		const setTheme = (
+			background: string,
+			titleForeground: string | undefined,
+			textForeground = '#888888'
+		) => theme.setTheme(new TestColorTheme({
+			[hucodeOmniTitleBackground]: background,
+			[hucodeOmniTitleForeground]: titleForeground,
+			[foreground]: textForeground,
+		}));
 		const landing = LandingVisibleContext.bindTo(contextKeys);
 		setTheme('#111111', '#eeeeee');
 		const part = store.add(
@@ -104,6 +110,9 @@ suite('Omni native title bar', () => {
 			['first launch, before the landing view', () => { }],
 			['landing view appears', () => setLanding(true)],
 			['theme changes on it', () => setTheme('#fafafa', '#222222')],
+			['theme without a title color', () =>
+				setTheme('#111111', undefined, '#eeeeee')],
+			['theme with a title color', () => setTheme('#fafafa', '#222222')],
 			['zoom changes on it', () => setZoom(1.5)],
 			['zoom shrinks the page, not the title bar', () => setZoom(0.8)],
 			['nothing changes', () => setZoom(0.8)],
@@ -125,6 +134,8 @@ suite('Omni native title bar', () => {
 			['first launch, before the landing view', []],
 			['landing view appears', [[...dark, 35]]],
 			['theme changes on it', [[...light, 35]]],
+			['theme without a title color', [[...dark, 35]]],
+			['theme with a title color', [[...light, 35]]],
 			['zoom changes on it', [[...light, 53]]],
 			['zoom shrinks the page, not the title bar', [[...light, 35]]],
 			['nothing changes', []],

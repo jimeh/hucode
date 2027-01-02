@@ -36,7 +36,7 @@ import {
 	observableConfigValue,
 	observableContextKey,
 } from '../../../platform/observable/common/platformObservableUtils.js';
-import { isHucodeHostedWorkbenchProfileAction } from
+import { isHucodeHostedWorkbenchAction } from
 	'../../../platform/window/common/hucodeOmniCommandRouting.js';
 import {
 	hasNativeTitlebar,
@@ -93,7 +93,6 @@ interface IWorkbenchEntries {
 const workbenchEntries: ReadonlyMap<MenuId, IWorkbenchEntries> = new Map([
 	[MenuId.MenubarFileMenu, {
 		groups: ['3_workspace'],
-		commands: ['workbench.action.closeFolder'],
 	}],
 	[MenuId.MenubarPreferencesMenu, {
 		commands: ['workbench.view.extensions'],
@@ -211,7 +210,7 @@ export class OmniLandingMenuService implements IMenuService {
 				if (!disableGroup
 					&& !entries?.commands?.includes(action.id)
 					// The shell only ever sends these to a hosted workbench.
-					&& !isHucodeHostedWorkbenchProfileAction(action.id)) {
+					&& !isHucodeHostedWorkbenchAction(action.id)) {
 					return action;
 				}
 				return new MenuItemAction(
