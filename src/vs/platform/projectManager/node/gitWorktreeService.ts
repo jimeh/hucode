@@ -1211,9 +1211,21 @@ export class GitWorktreeService {
 	}
 
 	private static pathsEqual(pathA: string, pathB: string): boolean {
-		// On Windows, Git reports paths with other separators than the file system.
-		return isEqual(normalize(pathA), normalize(pathB), !isLinux);
+		return isEqual(
+			toFileSystemPath(pathA),
+			toFileSystemPath(pathB),
+			!isLinux
+		);
 	}
+}
+
+/**
+ * Returns a path with the separators of the file system, for comparisons. On
+ * Windows, Git reports paths with `/`. Other systems keep the path as it is,
+ * because `normalize()` resolves `..` without following symbolic links.
+ */
+export function toFileSystemPath(path: string): string {
+	return isWindows ? normalize(path) : path;
 }
 
 function normalizeTrackingStatus(

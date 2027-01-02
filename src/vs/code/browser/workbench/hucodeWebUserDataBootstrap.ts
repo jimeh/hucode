@@ -449,12 +449,17 @@ export function toHucodeRemoteUserDataProfile(profile: UriDto<IUserDataProfile>,
 		languageModelsResource: remote(profile.languageModelsResource),
 		cacheHome: remote(profile.cacheHome),
 		agentPluginsHome: remote(profile.agentPluginsHome),
-		// Only folders on the server become remote ones. An association can also
-		// hold another address, and even one that cannot have an authority: Omni
-		// used to open `c:\repo` as an address with the scheme `c`.
+		// Folders on the server get its current address. That includes those that
+		// a browser saved while the server had another one. An association can
+		// also hold an address that cannot have an authority: Omni used to open
+		// `c:\repo` as one with the scheme `c`.
 		workspaces: profile.workspaces
 			?.map(workspace => URI.revive(workspace))
-			.map(workspace => workspace.scheme === Schemas.file ? remote(workspace) : workspace),
+			.map(workspace =>
+				workspace.scheme === Schemas.file ||
+					workspace.scheme === Schemas.vscodeRemote
+					? remote(workspace)
+					: workspace),
 	};
 }
 

@@ -20,7 +20,7 @@ import {
 	MutableDisposable,
 	toDisposable,
 } from '../../../base/common/lifecycle.js';
-import { basename, dirname, join, normalize } from '../../../base/common/path.js';
+import { basename, dirname, join } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { IFileService } from '../../files/common/files.js';
@@ -32,7 +32,7 @@ import {
 } from '../common/projectManager.js';
 import { getProjectManagerPathComparisonKey } from
 	'../common/projectManagerState.js';
-import { GitCommandError, GitWorktreeService } from './gitWorktreeService.js';
+import { GitCommandError, GitWorktreeService, toFileSystemPath } from './gitWorktreeService.js';
 
 const GIT_MONITOR_DEBOUNCE_MS = 1000;
 const GIT_MONITOR_RETRY_DELAYS_MS = [1000, 2000, 5000, 10_000, 30_000] as const;
@@ -700,7 +700,7 @@ export class GitWorktreeMonitor extends Disposable {
 				this.targetConcurrency,
 				token,
 				async (targetPath, operationToken) => {
-					addProbe(normalize(targetPath));
+					addProbe(toFileSystemPath(targetPath));
 					addProbe(join(targetPath, '.git'));
 					try {
 						const projectRoot = await this.gitWorktreeService
@@ -860,9 +860,12 @@ export class GitWorktreeMonitor extends Disposable {
 		worktreeRoot: string,
 		addProbe: (path: string) => void
 	): void {
-		// On Windows, Git reports paths with other separators than the targets.
-		let current = normalize(targetPath);
-		if (!isEqualOrParent(current, normalize(worktreeRoot), !isLinux)) {
+		let current = toFileSystemPath(targetPath);
+		if (!isEqualOrParent(
+			current,
+			toFileSystemPath(worktreeRoot),
+			!isLinux
+		)) {
 			return;
 		}
 		while (true) {
@@ -985,10 +988,11 @@ export class GitWorktreeMonitor extends Disposable {
 		targetPath: string,
 		worktrees: readonly WorktreeRecord[]
 	): WorktreeRecord | undefined {
+		const target = toFileSystemPath(targetPath);
 		return worktrees
 			.filter(worktree => isEqualOrParent(
-				normalize(targetPath),
-				normalize(worktree.path),
+				target,
+				toFileSystemPath(worktree.path),
 				!isLinux
 			))
 			.toSorted((a, b) => b.path.length - a.path.length)[0];

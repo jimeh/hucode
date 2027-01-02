@@ -9069,6 +9069,7 @@ suite('WebHucodeShellService', () => {
 			}]);
 
 			await service.openWorkspace(browser.windowId, 'c:/repo');
+			await service.openWorkspace(browser.windowId, 'c:\\repo');
 
 			assert.deepStrictEqual(hostedFolders(surface), ['/C:/Repo']);
 		});

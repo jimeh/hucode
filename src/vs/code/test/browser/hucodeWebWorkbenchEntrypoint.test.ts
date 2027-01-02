@@ -88,6 +88,8 @@ suite('HucodeWebWorkbenchEntrypoint', () => {
 			{
 				workspaces: [
 					URI.file('/workspace'),
+					// Saved by a browser when the server had another address.
+					URI.parse('vscode-remote://localhost:8000/other'),
 					// What Omni saved for folders on a Windows server.
 					URI.parse('c:\\Users\\me\\repo'),
 					URI.parse('c:/Users/me/repo'),
@@ -108,6 +110,7 @@ suite('HucodeWebWorkbenchEntrypoint', () => {
 			remote.workspaces?.map(workspace => URI.revive(workspace).toString()),
 			[
 				'vscode-remote://server/workspace',
+				'vscode-remote://server/other',
 				'c:%5CUsers%5Cme%5Crepo',
 				'c:/Users/me/repo',
 			]
