@@ -958,6 +958,14 @@ human-facing guides rather than replacing them.
   shell's clipped `.split-view-container` grids by a few pixels of sash and
   moves the iframe. Keyboard input and real clicks do not. Reset that scroll
   before measuring positions in a serve-web smoke.
+- The custom menu bar measures its room only when the title bar is laid out, and
+  the grid lays it out only for a new width. Controls that come and go beside it,
+  such as the Projects buttons, are followed through
+  `HucodeTitlebarCenter.onDidResizeControls`, which fires in hosted workbenches
+  only.
+- The hidden window of the Electron unit runner renders about one animation
+  frame per second. Drive frames and resize notifications by hand, as
+  `hucodeTitlebarMenubar.test.ts` does, instead of waiting for real ones.
 - The quick input stores a center as exactly `0.5`. In a hosted workbench,
   `centered: false` marks a custom place that only reads as the center.
 - Settings opens as a regular editor under `--enable-smoke-test-driver`. To

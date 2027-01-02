@@ -32,6 +32,7 @@ import {
 	withHostedWorkbenchSmokeCommandPalette,
 } from './omni-hosted-command-smoke.ts';
 import { assertOmniLandingSmokeState } from './omni-landing-smoke.ts';
+import { waitForReachableHostedMenus } from './omni-menubar-smoke.ts';
 import { assertHostedSurfacesKeepWindowCenter } from
 	'./omni-window-center-smoke.ts';
 import {
@@ -1218,6 +1219,11 @@ export async function runDesktopOmniSmoke(
 			false,
 			deadline
 		);
+		await waitForReachableHostedMenus(
+			hostedPage,
+			false,
+			getRemainingTimeout(deadline)
+		);
 		await captureWindow('two-workbenches-projects-hidden');
 		await runHostedWorkbenchSmokeCommand(
 			hostedPage,
@@ -1235,6 +1241,11 @@ export async function runDesktopOmniSmoke(
 			hostedPage,
 			true,
 			deadline
+		);
+		await waitForReachableHostedMenus(
+			hostedPage,
+			true,
+			getRemainingTimeout(deadline)
 		);
 		await captureWindow('two-workbenches-projects-visible');
 		if (platform.captureWindow) {
